@@ -1,4 +1,4 @@
-import React, { useLayoutEffect, useMemo, useRef } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import {
@@ -7,6 +7,7 @@ import {
   type SimSnapshot,
   type VisualOptions,
 } from '../sim/types';
+import { getGalvanizedSteelTextures, type PBRTextureSet } from './pbrTextures';
 
 export interface MechazillaTowerProps {
   snapshot: SimSnapshot;
@@ -158,12 +159,22 @@ const HydraulicCylinder: React.FC<HydraulicCylinderProps> = ({ start, end }) => 
       {/* Industrial dark-gunmetal hydraulic barrel */}
       <mesh position={[0, -length * 0.22, 0]} castShadow>
         <cylinderGeometry args={[0.36, 0.36, barrelLen, 12]} />
-        <meshStandardMaterial color="#343d48" metalness={0.65} roughness={0.34} />
+        <meshStandardMaterial
+          color="#303842"
+          metalness={0.78}
+          roughness={0.28}
+          envMapIntensity={1.15}
+        />
       </mesh>
       {/* Gleaming silver chrome piston rod */}
       <mesh position={[0, length * 0.24, 0]}>
         <cylinderGeometry args={[0.2, 0.2, rodLen, 12]} />
-        <meshStandardMaterial color="#e8eff5" metalness={0.88} roughness={0.14} />
+        <meshStandardMaterial
+          color="#eef3f8"
+          metalness={0.96}
+          roughness={0.08}
+          envMapIntensity={1.55}
+        />
       </mesh>
     </group>
   );
@@ -173,6 +184,7 @@ interface ChopsticksArmTrussProps {
   side: -1 | 1;
   rotY: number;
   armStruts: StrutTransform[];
+  galvTex: PBRTextureSet | null;
   shockDepress: number;
   shockStress: number;
   shockRailColor: THREE.Color;
@@ -184,6 +196,7 @@ const ChopsticksArmTruss: React.FC<ChopsticksArmTrussProps> = ({
   side,
   rotY,
   armStruts,
+  galvTex,
   shockDepress,
   shockStress,
   shockRailColor,
@@ -229,14 +242,32 @@ const ChopsticksArmTruss: React.FC<ChopsticksArmTrussProps> = ({
       {/* Heavy Steel Pivot Hinge Knuckle & Gusset Collar */}
       <mesh position={[0, (ARM_Y_TOP + ARM_Y_BOT) * 0.5, 0]} castShadow>
         <cylinderGeometry args={[1.05, 1.05, 3.4, 16]} />
-        <meshStandardMaterial color="#2f3742" metalness={0.7} roughness={0.32} />
+        <meshStandardMaterial
+          color="#3a434f"
+          map={galvTex?.map}
+          roughnessMap={galvTex?.roughnessMap}
+          bumpMap={galvTex?.bumpMap}
+          bumpScale={0.035}
+          metalness={0.68}
+          roughness={0.48}
+          envMapIntensity={1.1}
+        />
       </mesh>
       <mesh position={[0.9, (ARM_Y_TOP + ARM_Y_BOT) * 0.5, 0]} castShadow>
         <boxGeometry args={[2.0, 2.8, 1.85]} />
-        <meshStandardMaterial color="#3b444f" metalness={0.65} roughness={0.35} />
+        <meshStandardMaterial
+          color="#4c5663"
+          map={galvTex?.map}
+          roughnessMap={galvTex?.roughnessMap}
+          bumpMap={galvTex?.bumpMap}
+          bumpScale={0.04}
+          metalness={0.68}
+          roughness={0.48}
+          envMapIntensity={1.1}
+        />
       </mesh>
 
-      {/* Instanced Open Steel Lattice Truss Girder (#3b444f) */}
+      {/* Instanced Open Steel Lattice Truss Girder */}
       <instancedMesh
         ref={trussRef}
         args={[undefined, undefined, armStruts.length]}
@@ -244,7 +275,16 @@ const ChopsticksArmTruss: React.FC<ChopsticksArmTrussProps> = ({
         receiveShadow
       >
         <cylinderGeometry args={[1, 1, 1, 8]} />
-        <meshStandardMaterial color="#3b444f" metalness={0.65} roughness={0.35} />
+        <meshStandardMaterial
+          color="#525d6a"
+          map={galvTex?.map}
+          roughnessMap={galvTex?.roughnessMap}
+          bumpMap={galvTex?.bumpMap}
+          bumpScale={0.04}
+          metalness={0.68}
+          roughness={0.48}
+          envMapIntensity={1.1}
+        />
       </instancedMesh>
 
       {/* Hydraulic Actuator Attachment Lug on Inner Truss Face */}
@@ -284,7 +324,12 @@ const ChopsticksArmTruss: React.FC<ChopsticksArmTrussProps> = ({
         {[-5.2, -2.6, 0, 2.6, 5.2].map((px) => (
           <mesh key={px} position={[px, -0.42 + shockDepress * 0.45, 0]}>
             <cylinderGeometry args={[0.17, 0.21, 0.68, 10]} />
-            <meshStandardMaterial color="#dce4ec" metalness={0.82} roughness={0.18} />
+            <meshStandardMaterial
+              color="#eef3f8"
+              metalness={0.94}
+              roughness={0.1}
+              envMapIntensity={1.45}
+            />
           </mesh>
         ))}
       </group>
@@ -323,6 +368,23 @@ export const MechazillaTower: React.FC<MechazillaTowerProps> = ({
 }) => {
   const latticeRef = useRef<THREE.InstancedMesh>(null);
   const beaconRef = useRef<THREE.MeshStandardMaterial>(null);
+  const galvTex = useMemo(() => getGalvanizedSteelTextures(), []);
+  const amberBeaconMat = useMemo(
+    () =>
+      new THREE.MeshStandardMaterial({
+        color: '#f59e0b',
+        emissive: '#fbbf24',
+        emissiveIntensity: 1.65,
+        toneMapped: false,
+      }),
+    [],
+  );
+
+  useEffect(() => {
+    return () => {
+      amberBeaconMat.dispose();
+    };
+  }, [amberBeaconMat]);
 
   const struts = useMemo<StrutTransform[]>(() => {
     const list: StrutTransform[] = [];
@@ -375,9 +437,11 @@ export const MechazillaTower: React.FC<MechazillaTowerProps> = ({
   }, [struts, visible]);
 
   useFrame(({ clock }) => {
-    if (!beaconRef.current) return;
-    const blink = Math.sin(clock.getElapsedTime() * 3.5) > 0.15 ? 3.2 : 0.25;
-    beaconRef.current.emissiveIntensity = blink;
+    const t = clock.getElapsedTime();
+    if (beaconRef.current) {
+      beaconRef.current.emissiveIntensity = Math.sin(t * 3.5) > 0.15 ? 3.2 : 0.25;
+    }
+    amberBeaconMat.emissiveIntensity = 1.15 + Math.sin(t * 2.4) * 0.65;
   });
 
   const shockDepress = THREE.MathUtils.clamp(snapshot.shockCompressionY, 0, 2.2);
@@ -441,11 +505,20 @@ export const MechazillaTower: React.FC<MechazillaTowerProps> = ({
             receiveShadow
           >
             <cylinderGeometry args={[0.62, 0.68, SIM_CONSTANTS.TOWER_HEIGHT - 2, 12]} />
-            <meshStandardMaterial color="#cad3dc" metalness={0.55} roughness={0.34} />
+            <meshStandardMaterial
+              color="#d4dce4"
+              map={galvTex?.map}
+              roughnessMap={galvTex?.roughnessMap}
+              bumpMap={galvTex?.bumpMap}
+              bumpScale={0.04}
+              metalness={0.68}
+              roughness={0.48}
+              envMapIntensity={1.1}
+            />
           </mesh>
         ))}
 
-        {/* Instanced Bright Silver-Grey Galvanized Steel Lattice Truss (#bfc8d1) */}
+        {/* Instanced Weathered Galvanized Steel Lattice Truss */}
         <instancedMesh
           ref={latticeRef}
           args={[undefined, undefined, struts.length]}
@@ -453,24 +526,60 @@ export const MechazillaTower: React.FC<MechazillaTowerProps> = ({
           receiveShadow
         >
           <cylinderGeometry args={[1, 1, 1, 8]} />
-          <meshStandardMaterial color="#bfc8d1" metalness={0.55} roughness={0.35} />
+          <meshStandardMaterial
+            color="#cad3dc"
+            map={galvTex?.map}
+            roughnessMap={galvTex?.roughnessMap}
+            bumpMap={galvTex?.bumpMap}
+            bumpScale={0.04}
+            metalness={0.68}
+            roughness={0.48}
+            envMapIntensity={1.1}
+          />
         </instancedMesh>
 
         {/* Vertical Carriage Guide Rails on +X face */}
         <mesh position={[TOWER_HALF_W + 0.55, SIM_CONSTANTS.TOWER_HEIGHT / 2 - 1, -3.4]}>
           <boxGeometry args={[0.45, SIM_CONSTANTS.TOWER_HEIGHT - 6, 0.55]} />
-          <meshStandardMaterial color="#dbe3ea" metalness={0.68} roughness={0.26} />
+          <meshStandardMaterial color="#dbe3ea" metalness={0.78} roughness={0.24} envMapIntensity={1.2} />
         </mesh>
         <mesh position={[TOWER_HALF_W + 0.55, SIM_CONSTANTS.TOWER_HEIGHT / 2 - 1, 3.4]}>
           <boxGeometry args={[0.45, SIM_CONSTANTS.TOWER_HEIGHT - 6, 0.55]} />
-          <meshStandardMaterial color="#dbe3ea" metalness={0.68} roughness={0.26} />
+          <meshStandardMaterial color="#dbe3ea" metalness={0.78} roughness={0.24} envMapIntensity={1.2} />
         </mesh>
 
         {/* Tower Crown Deck & Draw-Works Sheave Housing */}
         <mesh position={[0, SIM_CONSTANTS.TOWER_HEIGHT - 1, 0]} castShadow>
           <boxGeometry args={[12.8, 2.4, 12.8]} />
-          <meshStandardMaterial color="#aeb8c2" metalness={0.55} roughness={0.36} />
+          <meshStandardMaterial
+            color="#b8c2cc"
+            map={galvTex?.map}
+            roughnessMap={galvTex?.roughnessMap}
+            bumpMap={galvTex?.bumpMap}
+            bumpScale={0.04}
+            metalness={0.68}
+            roughness={0.48}
+            envMapIntensity={1.1}
+          />
         </mesh>
+
+        {/* 4 Subtle Amber Aviation Obstruction Beacons at Top Corners of 146m Tower */}
+        {[
+          [-TOWER_HALF_W - 0.65, -TOWER_HALF_W - 0.65],
+          [TOWER_HALF_W + 0.65, -TOWER_HALF_W - 0.65],
+          [TOWER_HALF_W + 0.65, TOWER_HALF_W + 0.65],
+          [-TOWER_HALF_W - 0.65, TOWER_HALF_W + 0.65],
+        ].map(([bx, bz], idx) => (
+          <group key={`amber-beacon-${idx}`} position={[bx, SIM_CONSTANTS.TOWER_HEIGHT + 0.45, bz]}>
+            <mesh position={[0, -0.22, 0]}>
+              <cylinderGeometry args={[0.14, 0.18, 0.32, 8]} />
+              <meshStandardMaterial color="#2c333d" metalness={0.72} roughness={0.36} />
+            </mesh>
+            <mesh material={amberBeaconMat}>
+              <sphereGeometry args={[0.24, 10, 10]} />
+            </mesh>
+          </group>
+        ))}
 
         {/* Lightning Arrestor Mast & Aviation Beacon */}
         <mesh position={[0, SIM_CONSTANTS.TOWER_HEIGHT + 6, 0]}>
@@ -513,19 +622,55 @@ export const MechazillaTower: React.FC<MechazillaTowerProps> = ({
         <group position={[SIM_CONSTANTS.TOWER_X, -2.15, 0]}>
           <mesh position={[5.8, 0, 0]} castShadow receiveShadow>
             <boxGeometry args={[2.2, 11.5, 13.8]} />
-            <meshStandardMaterial color="#3b444f" metalness={0.65} roughness={0.35} />
+            <meshStandardMaterial
+              color="#4f5a67"
+              map={galvTex?.map}
+              roughnessMap={galvTex?.roughnessMap}
+              bumpMap={galvTex?.bumpMap}
+              bumpScale={0.04}
+              metalness={0.68}
+              roughness={0.48}
+              envMapIntensity={1.1}
+            />
           </mesh>
           <mesh position={[1.5, 0, -6.4]} castShadow>
             <boxGeometry args={[9.5, 9.5, 1.4]} />
-            <meshStandardMaterial color="#323b46" metalness={0.62} roughness={0.36} />
+            <meshStandardMaterial
+              color="#444e5b"
+              map={galvTex?.map}
+              roughnessMap={galvTex?.roughnessMap}
+              bumpMap={galvTex?.bumpMap}
+              bumpScale={0.04}
+              metalness={0.68}
+              roughness={0.48}
+              envMapIntensity={1.1}
+            />
           </mesh>
           <mesh position={[1.5, 0, 6.4]} castShadow>
             <boxGeometry args={[9.5, 9.5, 1.4]} />
-            <meshStandardMaterial color="#323b46" metalness={0.62} roughness={0.36} />
+            <meshStandardMaterial
+              color="#444e5b"
+              map={galvTex?.map}
+              roughnessMap={galvTex?.roughnessMap}
+              bumpMap={galvTex?.bumpMap}
+              bumpScale={0.04}
+              metalness={0.68}
+              roughness={0.48}
+              envMapIntensity={1.1}
+            />
           </mesh>
           <mesh position={[5.6, 6.2, 0]} castShadow>
             <boxGeometry args={[2.8, 2.2, 7.6]} />
-            <meshStandardMaterial color="#7e8a97" metalness={0.62} roughness={0.32} />
+            <meshStandardMaterial
+              color="#8b97a4"
+              map={galvTex?.map}
+              roughnessMap={galvTex?.roughnessMap}
+              bumpMap={galvTex?.bumpMap}
+              bumpScale={0.035}
+              metalness={0.68}
+              roughness={0.48}
+              envMapIntensity={1.1}
+            />
           </mesh>
         </group>
 
@@ -540,6 +685,7 @@ export const MechazillaTower: React.FC<MechazillaTowerProps> = ({
             side={side}
             rotY={-side * openRad}
             armStruts={armStruts}
+            galvTex={galvTex}
             shockDepress={shockDepress}
             shockStress={shockStress}
             shockRailColor={shockRailColor}

@@ -8,13 +8,18 @@ import {
   type SimSnapshot,
 } from '../sim/types';
 import { getLiveSnapshot } from '../store/useSimStore';
+import { rocketAudio } from '../audio/rocketAudio';
 
 export interface CameraRigProps {
   snapshot: SimSnapshot;
   cameraMode: CameraMode;
 }
 
-const TRANSITION_DURATION = 0.55; // seconds for smooth camera-mode switch
+const BLEND_RAMP_DURATION = 0.75; // seconds to ramp damping from silky glide to tight tracking
+const BLEND_START_RATE = 5.5;
+const TRACK_RATE_DEFAULT = 16.0;
+const TRACK_RATE_MOUNTED = 28.0;
+const FOCUS_TELEPORT_THRESHOLD = 150; // meters: snap instead of flying across space on timeline jump
 
 export const CameraRig: React.FC<CameraRigProps> = ({ snapshot, cameraMode }) => {
   const { camera } = useThree();
@@ -26,12 +31,17 @@ export const CameraRig: React.FC<CameraRigProps> = ({ snapshot, cameraMode }) =>
   // Pre-allocated scratch vectors (zero per-frame GC allocations)
   const desiredPos = useMemo(() => new THREE.Vector3(), []);
   const desiredLook = useMemo(() => new THREE.Vector3(), []);
+  const desiredCamOffset = useMemo(() => new THREE.Vector3(), []);
+  const desiredLookOffset = useMemo(() => new THREE.Vector3(), []);
+
+  // Persistent focus-relative offsets & look target (zero lag at any rocket speed, zero snap)
+  const currentCamOffset = useRef(new THREE.Vector3(58, -12, 74));
+  const currentLookOffset = useRef(new THREE.Vector3(-3, 0, 0));
   const currentLook = useRef(new THREE.Vector3(-4, 74, 0));
-  const startPos = useRef(new THREE.Vector3(58, 60, 72));
-  const startLook = useRef(new THREE.Vector3(-4, 74, 0));
   const prevFocus = useRef(new THREE.Vector3(0, 74, 0));
   const hasPrevFocus = useRef(false);
-  const transitionElapsed = useRef(TRANSITION_DURATION);
+  const initialized = useRef(false);
+  const blendTimer = useRef(BLEND_RAMP_DURATION);
   const prevModeRef = useRef<CameraMode>(cameraMode);
   const prevPhaseRef = useRef<string>('');
 
@@ -42,6 +52,9 @@ export const CameraRig: React.FC<CameraRigProps> = ({ snapshot, cameraMode }) =>
   const tmpOffset = useMemo(() => new THREE.Vector3(), []);
   const tmpLookOffset = useMemo(() => new THREE.Vector3(), []);
   const tmpCom = useMemo(() => new THREE.Vector3(), []);
+  const prevShakeOffset = useRef(new THREE.Vector3());
+  const smoothedShakeAmp = useRef(0);
+  const tmpShake = useMemo(() => new THREE.Vector3(), []);
 
   const computeFocusCenter = (snap: SimSnapshot, out: THREE.Vector3): THREE.Vector3 => {
     if (snap.phase === 'HOT_STAGING' && !snap.ship.attachedToBooster) {
@@ -75,41 +88,63 @@ export const CameraRig: React.FC<CameraRigProps> = ({ snapshot, cameraMode }) =>
     const snap = getLiveSnapshot();
     const focusNow = computeFocusCenter(snap, tmpFocus);
 
+    // Always strip any prior shake offset before handing off camera pose
+    if (prevShakeOffset.current.lengthSq() > 0) {
+      camera.position.sub(prevShakeOffset.current);
+      prevShakeOffset.current.set(0, 0, 0);
+    }
+
     if (prevMode === 'free' && orbitRef.current) {
       currentLook.current.copy(orbitRef.current.target);
     }
 
     if (cameraMode === 'free') {
+      smoothedShakeAmp.current = 0;
       prevFocus.current.copy(focusNow);
       hasPrevFocus.current = true;
-      requestAnimationFrame(() => {
-        if (orbitRef.current) {
-          orbitRef.current.target.copy(focusNow);
-          orbitRef.current.update();
-        }
-      });
+      // OrbitControls stays mounted continuously: sync target synchronously for ZERO 1-frame snap
+      if (orbitRef.current) {
+        orbitRef.current.target.copy(currentLook.current);
+        orbitRef.current.update();
+      }
       return;
     }
 
-    startPos.current.copy(camera.position);
-    startLook.current.copy(currentLook.current);
-    transitionElapsed.current = 0;
+    // Re-anchor focus-relative offsets to current camera pose and ramp damping smoothly
+    currentCamOffset.current.copy(camera.position).sub(focusNow);
+    currentLookOffset.current.copy(currentLook.current).sub(focusNow);
+    prevFocus.current.copy(focusNow);
+    hasPrevFocus.current = true;
+    initialized.current = true;
+    blendTimer.current = 0;
   }, [camera, cameraMode, tmpFocus]);
 
-  useFrame((_, rawDelta) => {
+  useFrame(({ clock }, rawDelta) => {
     // Always read the exact live 60-144 FPS snapshot updated by SimTicker (matches imperative 3D meshes!)
     const snap = getLiveSnapshot();
+    rocketAudio.update(snap);
     const focus = computeFocusCenter(snap, tmpFocus);
     const phase = snap.phase;
 
-    // Detect phase jumps (e.g., clicking timeline)
+    // Detect phase transitions / timeline jumps
     const phaseChanged = prevPhaseRef.current !== '' && prevPhaseRef.current !== phase;
     prevPhaseRef.current = phase;
+    const focusJumpDist = hasPrevFocus.current
+      ? focus.distanceTo(prevFocus.current)
+      : 0;
+    const focusTeleported = phaseChanged && focusJumpDist > FOCUS_TELEPORT_THRESHOLD;
+
+    // Remove previous frame's shake cleanly before updating pose or offsets
+    if (prevShakeOffset.current.lengthSq() > 0) {
+      camera.position.sub(prevShakeOffset.current);
+      prevShakeOffset.current.set(0, 0, 0);
+    }
 
     if (cameraMode === 'free') {
+      smoothedShakeAmp.current = 0;
       if (orbitRef.current) {
-        if (!hasPrevFocus.current || phaseChanged) {
-          // Re-center cleanly on rocket if user jumped to another phase while in free cam
+        if (!hasPrevFocus.current || focusTeleported) {
+          // Re-center cleanly on rocket if user jumped across space while in free cam
           const offset = tmpDelta.copy(camera.position).sub(orbitRef.current.target);
           if (offset.lengthSq() < 100 || offset.lengthSq() > 400000) {
             offset.set(58, 34, 72);
@@ -118,7 +153,7 @@ export const CameraRig: React.FC<CameraRigProps> = ({ snapshot, cameraMode }) =>
           camera.position.copy(focus).add(offset);
           orbitRef.current.update();
         } else {
-          // Track moving rocket continuously while allowing full 360° manual orbit!
+          // Track moving rocket continuously while allowing full 360° manual orbit
           tmpDelta.copy(focus).sub(prevFocus.current);
           if (tmpDelta.lengthSq() > 1e-8) {
             camera.position.add(tmpDelta);
@@ -132,15 +167,12 @@ export const CameraRig: React.FC<CameraRigProps> = ({ snapshot, cameraMode }) =>
       return;
     }
 
-    prevFocus.current.copy(focus);
-    hasPrevFocus.current = true;
-
     const dt = Math.min(rawDelta, 0.05);
 
-    if (phaseChanged) {
-      startPos.current.copy(camera.position);
-      startLook.current.copy(currentLook.current);
-      transitionElapsed.current = 0;
+    if (!initialized.current) {
+      currentCamOffset.current.copy(camera.position).sub(focus);
+      currentLookOffset.current.copy(currentLook.current).sub(focus);
+      initialized.current = true;
     }
 
     if (cameraMode === 'overview') {
@@ -263,42 +295,94 @@ export const CameraRig: React.FC<CameraRigProps> = ({ snapshot, cameraMode }) =>
     const isVehicleMounted =
       cameraMode === 'booster_onboard' || cameraMode === 'flap_cam';
 
-    if (transitionElapsed.current < TRANSITION_DURATION) {
-      transitionElapsed.current = Math.min(
-        TRANSITION_DURATION,
-        transitionElapsed.current + dt,
-      );
-      const rawT = transitionElapsed.current / TRANSITION_DURATION;
-      const eased = 1 - Math.pow(1 - rawT, 3);
-      camera.position.lerpVectors(startPos.current, desiredPos, eased);
-      currentLook.current.lerpVectors(startLook.current, desiredLook, eased);
-    } else if (isVehicleMounted) {
-      camera.position.copy(desiredPos);
-      currentLook.current.copy(desiredLook);
+    // Focus-relative desired offsets (camera rides continuously with focus at any speed)
+    desiredCamOffset.copy(desiredPos).sub(focus);
+    desiredLookOffset.copy(desiredLook).sub(focus);
+
+    if (focusTeleported) {
+      // Focus teleported (>150m on timeline jump): snap directly so camera never flies across empty space
+      currentCamOffset.current.copy(desiredCamOffset);
+      currentLookOffset.current.copy(desiredLookOffset);
+      blendTimer.current = BLEND_RAMP_DURATION;
     } else {
-      const smooth = 1 - Math.exp(-dt * 12.0);
-      camera.position.lerp(desiredPos, smooth);
-      currentLook.current.lerp(desiredLook, smooth);
+      if (phaseChanged) {
+        blendTimer.current = 0;
+      }
+      blendTimer.current = Math.min(BLEND_RAMP_DURATION, blendTimer.current + dt);
+      const rampT = blendTimer.current / BLEND_RAMP_DURATION;
+      const smoothRamp = rampT * rampT * (3 - 2 * rampT);
+      const targetRate = isVehicleMounted ? TRACK_RATE_MOUNTED : TRACK_RATE_DEFAULT;
+      const rate = BLEND_START_RATE + (targetRate - BLEND_START_RATE) * smoothRamp;
+      const alpha = 1 - Math.exp(-dt * rate);
+
+      currentCamOffset.current.lerp(desiredCamOffset, alpha);
+      currentLookOffset.current.lerp(desiredLookOffset, alpha);
+    }
+
+    camera.position.copy(focus).add(currentCamOffset.current);
+    currentLook.current.copy(focus).add(currentLookOffset.current);
+
+    prevFocus.current.copy(focus);
+    hasPrevFocus.current = true;
+
+    // Subtle, natural thrust-coupled Camera Shake (zero in Standby / Paused / Mission Complete)
+    let targetShakeAmp = 0;
+    if (snap.isRunning && snap.hasLaunched && phase !== 'MISSION_COMPLETE') {
+      const boosterPower =
+        snap.booster.visible && snap.booster.activeEngines > 0
+          ? snap.booster.throttle *
+            (0.35 + 0.65 * Math.min(1, snap.booster.activeEngines / 33))
+          : 0;
+      const shipPower =
+        snap.ship.visible && snap.ship.activeEngines > 0
+          ? snap.ship.throttle *
+            (0.28 + 0.37 * Math.min(1, snap.ship.activeEngines / 6))
+          : 0;
+      const reentryBuffet = snap.ship.plasmaIntensity * 0.22;
+      const activePower = Math.max(boosterPower, shipPower, reentryBuffet);
+
+      if (activePower > 0.01) {
+        const dist = camera.position.distanceTo(focus);
+        const distAtten = 1 / (1 + Math.pow(dist / 95, 1.35));
+        const maxAmp = isVehicleMounted ? 0.16 : 0.42;
+        targetShakeAmp = activePower * distAtten * maxAmp;
+      }
+    }
+
+    const shakeSmooth = 1 - Math.exp(-dt * 9.0);
+    smoothedShakeAmp.current +=
+      (targetShakeAmp - smoothedShakeAmp.current) * shakeSmooth;
+
+    const amp = smoothedShakeAmp.current;
+    if (amp > 0.0008) {
+      const t = clock.getElapsedTime();
+      tmpShake.set(
+        (Math.sin(t * 13.7) * 0.6 + Math.sin(t * 31.3 + 1.1) * 0.4) * amp,
+        (Math.cos(t * 11.9 + 0.7) * 0.6 + Math.cos(t * 35.9 + 2.4) * 0.4) * amp,
+        (Math.sin(t * 12.5 + 2.1) * 0.6 + Math.cos(t * 28.7 + 0.4) * 0.4) *
+          amp *
+          0.6,
+      );
+      camera.position.add(tmpShake);
+      prevShakeOffset.current.copy(tmpShake);
     }
 
     camera.lookAt(currentLook.current);
   });
 
-  if (cameraMode === 'free') {
-    return (
-      <OrbitControls
-        ref={orbitRef}
-        makeDefault
-        enableDamping
-        dampingFactor={0.08}
-        minDistance={16}
-        maxDistance={900}
-        maxPolarAngle={Math.PI * 0.85}
-      />
-    );
-  }
-
-  return null;
+  // Always keep OrbitControls mounted to prevent unmount/remount [0,0,0] target flashes
+  return (
+    <OrbitControls
+      ref={orbitRef}
+      enabled={cameraMode === 'free'}
+      makeDefault
+      enableDamping
+      dampingFactor={0.08}
+      minDistance={16}
+      maxDistance={900}
+      maxPolarAngle={Math.PI * 0.85}
+    />
+  );
 };
 
 export default CameraRig;

@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import type { SimSnapshot } from '../sim/types';
+import { getLiveSnapshot } from '../store/useSimStore';
 
 /* ============================================================================
  * SHARED GLSL NOISE UTILITIES (Seamless 3D Value Noise + 3-Octave FBM)
@@ -65,6 +66,7 @@ const PLUME_VERTEX_SHADER = /* glsl */ `
 #include <logdepthbuf_pars_vertex>
 
 uniform float uTime;
+uniform float uAtmosphere;
 uniform float uVacuum;
 uniform float uTurbulence;
 uniform float uIsCore;
@@ -78,17 +80,18 @@ void main() {
   vUv = uv;
   // t = 0 at nozzle top (uv.y = 1), t = 1 at plume tail (uv.y = 0)
   float t = 1.0 - uv.y;
+  float vac = max(uVacuum, 1.0 - clamp(uAtmosphere, 0.0, 1.0));
 
   vec3 pos = position;
 
-  // Realistic paraboloid expansion near nozzle then gentle taper (or wide flare in vacuum)
-  float atmoShape = mix(1.0 + 0.32 * sin(min(t * 2.4, 1.0) * 3.14159), 0.34, pow(t, 1.32));
-  float vacShape = 1.0 + pow(t, 0.85) * (uIsCore > 0.5 ? 0.85 : 1.75);
-  float radialProfile = mix(atmoShape, vacShape, uVacuum);
+  // Sea-level: tight paraboloid compression with Mach collar; Vacuum: wide under-expanded bell bloom
+  float atmoShape = mix(1.0 + 0.24 * sin(min(t * 2.6, 1.0) * 3.14159), 0.30, pow(t, 1.28));
+  float vacShape = 1.0 + pow(t, 0.78) * (uIsCore > 0.5 ? 0.92 : 1.85);
+  float radialProfile = mix(atmoShape, vacShape, smoothstep(0.0, 1.0, vac));
   pos.xz *= radialProfile;
 
   // Animated roaring flame sway & flutter along plume tail (anchored at nozzle t = 0)
-  float swayWeight = t * t * uTurbulence;
+  float swayWeight = t * t * uTurbulence * mix(1.0, 0.55, vac);
   float angle = uv.x * 6.2831853;
   float ripple = sin(t * 15.0 - uTime * 30.0 + angle * 2.0) * 0.16
                + cos(t * 25.0 - uTime * 42.0 - angle * 3.0) * 0.09;
@@ -114,6 +117,7 @@ const PLUME_FRAGMENT_SHADER = /* glsl */ `
 
 uniform float uTime;
 uniform float uThrottle;
+uniform float uAtmosphere;
 uniform float uVacuum;
 uniform float uIsCore;
 uniform float uOpacity;
@@ -127,18 +131,24 @@ varying vec3 vAxisView;
 ${GLSL_NOISE_3D}
 
 void main() {
-  // Soft Fresnel radial falloff from side, PLUS axial-view lift so flame NEVER vanishes when viewed top-down!
+  float atmo = clamp(uAtmosphere, 0.0, 1.0);
+  float vac = max(uVacuum, 1.0 - atmo);
+
+  // Soft Fresnel radial falloff from side (softer feathered edges in vacuum),
+  // PLUS axial-view lift so flame NEVER vanishes when viewed top-down!
   float ndotv = abs(dot(normalize(vNormalView), normalize(vViewDir)));
   float axialView = abs(dot(normalize(vAxisView), normalize(vViewDir)));
-  float sideFresnel = pow(clamp(ndotv, 0.0, 1.0), uFresnelPower);
+  float dynFresnelPow = mix(uFresnelPower, uFresnelPower + 0.72, vac);
+  float sideFresnel = pow(clamp(ndotv, 0.0, 1.0), dynFresnelPow);
   float fresnel = mix(sideFresnel, 0.78 + 0.22 * ndotv, smoothstep(0.52, 0.90, axialView));
 
   // Seamless 360-degree coordinates around cylinder circumference
   float angle = vUv.x * 6.2831853;
   vec2 ringPos = vec2(cos(angle), sin(angle));
 
-  // Fast downward-scrolling 3D FBM fire turbulence (uv.y decreases downward, so +uTime scrolls down)
-  vec3 noiseCoord = vec3(ringPos * (uIsCore > 0.5 ? 1.8 : 2.35), vUv.y * 6.0 + uTime * 18.0);
+  // Fast downward-scrolling 3D FBM fire turbulence (softer & wider in vacuum)
+  float turbScale = mix(uIsCore > 0.5 ? 1.85 : 2.4, 1.35, vac);
+  vec3 noiseCoord = vec3(ringPos * turbScale, vUv.y * mix(6.2, 3.8, vac) + uTime * mix(18.5, 13.0, vac));
   float fbm = fbm3(noiseCoord);
 
   // Secondary finer roaring streak layer
@@ -146,53 +156,67 @@ void main() {
   float streaks = noise3D(fineCoord);
 
   // Smooth axial envelope: soft fade-in right at nozzle (no hard flat cap ring!)
-  float nozzleFade = smoothstep(1.0, 0.92, vUv.y);
-  // Turbulent wispy feather-out toward the plume tail
-  float tailErosion = (fbm - 0.48) * (uIsCore > 0.5 ? 0.22 : 0.42);
-  float tailFade = smoothstep(0.0, 0.48, vUv.y + tailErosion);
+  float nozzleFade = smoothstep(1.0, mix(0.92, 0.87, vac), vUv.y);
+  // Turbulent wispy feather-out toward the plume tail (more gossamer in vacuum)
+  float tailErosion = (fbm - 0.48) * mix(uIsCore > 0.5 ? 0.22 : 0.42, 0.52, vac);
+  float tailFade = smoothstep(0.0, mix(0.46, 0.62, vac), vUv.y + tailErosion);
   float axialEnvelope = nozzleFade * tailFade;
 
-  // Pulsing Methalox Mach Shock Diamonds along inner core (fades out in vacuum)
-  float machWave = pow(max(0.0, sin(vUv.y * 30.0 - uTime * 10.0)), 6.0)
-                 * smoothstep(0.22, 0.90, vUv.y)
-                 * (1.0 - uVacuum * 0.85);
-  float machBoost = machWave * (uIsCore > 0.5 ? 1.35 : 0.35);
+  // Crisp standing Methalox Mach Shock Diamonds along inner core at sea level (fades out cleanly in vacuum)
+  float machJitter = sin(uTime * 36.0) * 0.22 + cos(uTime * 58.0) * 0.10;
+  float machCoord = (1.0 - vUv.y) * 30.0 - machJitter;
+  float machNodePrimary = pow(0.5 + 0.5 * cos(machCoord), 11.0);
+  float machNodeHalo = pow(0.5 + 0.5 * cos(machCoord), 3.2) * 0.38;
+  float machAtmoVis = smoothstep(0.16, 0.72, atmo);
+  float machEnvelope = smoothstep(0.18, 0.88, vUv.y) * smoothstep(0.99, 0.90, vUv.y) * machAtmoVis;
+  float machWave = (machNodePrimary + machNodeHalo) * machEnvelope;
+  float machBoost = machWave * (uIsCore > 0.5 ? 1.85 : 0.36);
 
-  // Realistic Blackbody Methalox Color Ramp (richer incandescent core & vibrant fiery outer licks)
+  // Sea-level Blackbody Methalox Color Ramp (blue-white methane core -> solar gold -> fiery golden-orange)
   float flicker = 0.93 + 0.07 * sin(uTime * 52.0 + vUv.y * 12.0);
-  vec3 colNozzle = vec3(2.15, 1.92, 2.55);  // Blinding white-violet methalox throat
-  vec3 colMid    = vec3(2.35, 1.68, 0.88);  // Intense solar white-gold
-  vec3 colOuter  = vec3(1.95, 0.72, 0.14);  // Roaring fiery orange-amber
-  vec3 colTail   = vec3(1.30, 0.34, 0.05);  // Ember wisps
+  vec3 colNozzle = vec3(1.96, 2.24, 2.92);  // Blinding blue-white methane throat
+  vec3 colMid    = vec3(2.46, 1.80, 0.90);  // Intense solar white-gold
+  vec3 colOuter  = vec3(2.12, 0.78, 0.14);  // Roaring golden-orange outer fire
+  vec3 colTail   = vec3(1.38, 0.36, 0.05);  // Ember wisps
 
-  // Vacuum Methalox palette (luminous lavender-violet expanding gas)
-  vec3 vacNozzle = vec3(2.05, 1.88, 2.55);
-  vec3 vacOuter  = vec3(1.18, 0.78, 2.15);
-  vec3 vacTail   = vec3(0.62, 0.36, 1.38);
+  // High-Altitude SpaceX Vacuum Ionized Plume Palette (cyan-white throat -> electric violet-blue -> luminous magenta-violet bloom)
+  vec3 vacNozzle = vec3(2.15, 2.42, 3.10);  // Incandescent cyan-white ionized throat
+  vec3 vacMid    = vec3(1.48, 1.32, 2.85);  // Electric blue-violet expansion zone
+  vec3 vacOuter  = vec3(1.72, 0.58, 2.48);  // Luminous SpaceX violet-magenta glow
+  vec3 vacTail   = vec3(0.76, 0.34, 1.72);  // Feathered ultraviolet-magenta mist
 
   // Temperature parameter along plume + turbulence modulation
-  float heat = clamp(vUv.y * 0.92 + (fbm - 0.5) * 0.38 + (uIsCore > 0.5 ? 0.28 : 0.0), 0.0, 1.0);
+  float heat = clamp(vUv.y * 0.92 + (fbm - 0.5) * 0.38 + (uIsCore > 0.5 ? 0.30 : 0.0), 0.0, 1.0);
 
   vec3 atmoColor = mix(colTail, colOuter, smoothstep(0.08, 0.42, heat));
   atmoColor = mix(atmoColor, colMid, smoothstep(0.42, 0.76, heat));
   atmoColor = mix(atmoColor, colNozzle, smoothstep(0.76, 0.98, heat));
 
-  vec3 vacColor = mix(vacTail, vacOuter, smoothstep(0.10, 0.58, heat));
-  vacColor = mix(vacColor, vacNozzle, smoothstep(0.58, 0.95, heat));
+  vec3 vacColor = mix(vacTail, vacOuter, smoothstep(0.08, 0.42, heat));
+  vacColor = mix(vacColor, vacMid, smoothstep(0.42, 0.74, heat));
+  vacColor = mix(vacColor, vacNozzle, smoothstep(0.74, 0.96, heat));
 
-  vec3 color = mix(atmoColor, vacColor, uVacuum) * flicker;
+  // Subtle cyan-violet ionized edge shimmer as the plume blooms in high altitude
+  float vacEdgeShimmer = pow(1.0 - clamp(ndotv, 0.0, 1.0), 1.6) * vac * smoothstep(0.15, 0.85, vUv.y);
+  vacColor += vec3(0.55, 0.85, 1.65) * vacEdgeShimmer * 0.45;
 
-  // Add crisp incandescent violet-white Mach shock diamond highlights
-  vec3 machColor = vec3(1.9, 1.75, 2.5);
+  float colorBlend = smoothstep(0.08, 0.92, vac);
+  vec3 color = mix(atmoColor, vacColor, colorBlend) * flicker;
+
+  // Add crisp incandescent blue-white Mach shock diamond standing nodes at sea level
+  vec3 machColor = vec3(1.92, 2.22, 3.05);
   color += machColor * machBoost * fresnel;
 
-  // Break up outer sheath with roaring longitudinal fire streaks
-  float fireDensity = uIsCore > 0.5
+  // Break up outer sheath with roaring longitudinal fire streaks (softer gaseous veil in vacuum)
+  float atmoDensity = uIsCore > 0.5
     ? mix(0.78, 1.15, fbm)
     : mix(0.42, 1.22, fbm * 0.68 + streaks * 0.32);
+  float vacDensity = mix(0.55, 1.05, fbm * 0.78 + streaks * 0.22);
+  float fireDensity = mix(atmoDensity, vacDensity, vac);
 
   float throttleVis = smoothstep(0.01, 0.18, uThrottle);
-  float alpha = fresnel * axialEnvelope * fireDensity * uOpacity * throttleVis;
+  float vacAlphaSoft = mix(1.0, uIsCore > 0.5 ? 0.92 : 0.76, vac);
+  float alpha = fresnel * axialEnvelope * fireDensity * uOpacity * vacAlphaSoft * throttleVis;
   alpha = clamp(alpha + machBoost * fresnel * axialEnvelope * 0.45 * throttleVis, 0.0, 1.0);
 
   if (alpha < 0.004) discard;
@@ -215,6 +239,7 @@ export function createRocketPlumeMaterial(options: {
     uniforms: {
       uTime: { value: 0 },
       uThrottle: { value: 1 },
+      uAtmosphere: { value: 1 },
       uVacuum: { value: 0 },
       uIsCore: { value: options.isCore ? 1.0 : 0.0 },
       uOpacity: { value: options.opacity },
@@ -250,13 +275,18 @@ export const BoosterExhaustFX: React.FC<BoosterExhaustFXProps> = ({
   visible,
 }) => {
   const lightRef = useRef<THREE.PointLight>(null);
+  const outerPlumeRef = useRef<THREE.Mesh>(null);
+  const corePlumeRef = useRef<THREE.Mesh>(null);
+  const skirtPlumeRef = useRef<THREE.Mesh>(null);
+  const disc1Ref = useRef<THREE.Mesh>(null);
+  const disc2Ref = useRef<THREE.Mesh>(null);
+  const lightColorTmp = useMemo(() => new THREE.Color(), []);
+  const seaLightColor = useMemo(() => new THREE.Color('#ffaa55'), []);
+  const vacLightColor = useMemo(() => new THREE.Color('#c084fc'), []);
 
   const isActive = visible && activeEngines > 0 && throttle > 0.015;
   const isFullStack = activeEngines >= 20; // 33-engine liftoff
   const isBoostback = activeEngines >= 10 && activeEngines < 20; // 13-engine boostback
-
-  const vacuumFactor = 1 - THREE.MathUtils.clamp(atmosphereFactor, 0, 1);
-  const vacExpand = 1 + vacuumFactor * 0.9;
 
   const baseLength = isFullStack
     ? 52 + throttle * 52
@@ -264,11 +294,14 @@ export const BoosterExhaustFX: React.FC<BoosterExhaustFXProps> = ({
       ? 28 + throttle * 26
       : 14 + throttle * (activeEngines >= 3 ? 21 : 13);
 
+  // Base sea-level radius; dynamically blooms radially up to 1.85x in useFrame as uAtmosphere -> 0
   const baseRadius = isFullStack
-    ? 4.45 * vacExpand
+    ? 4.45
     : isBoostback
-      ? 2.85 * vacExpand
-      : (activeEngines >= 3 ? 1.55 : 0.95) * vacExpand;
+      ? 2.85
+      : activeEngines >= 3
+        ? 1.55
+        : 0.95;
 
   const outerMat = useMemo(
     () =>
@@ -310,6 +343,7 @@ export const BoosterExhaustFX: React.FC<BoosterExhaustFXProps> = ({
         uniforms: {
           uTime: { value: 0 },
           uThrottle: { value: 1 },
+          uAtmosphere: { value: 1 },
           uVacuum: { value: 0 },
         },
         vertexShader: /* glsl */ `
@@ -327,6 +361,7 @@ export const BoosterExhaustFX: React.FC<BoosterExhaustFXProps> = ({
           #include <logdepthbuf_pars_fragment>
           uniform float uTime;
           uniform float uThrottle;
+          uniform float uAtmosphere;
           uniform float uVacuum;
           varying vec2 vUv;
           ${GLSL_NOISE_3D}
@@ -334,12 +369,13 @@ export const BoosterExhaustFX: React.FC<BoosterExhaustFXProps> = ({
             vec2 c = vUv * 2.0 - 1.0;
             float r = length(c);
             if (r > 1.0) discard;
+            float vac = max(uVacuum, 1.0 - clamp(uAtmosphere, 0.0, 1.0));
             float n = fbm3(vec3(c * 2.8, uTime * 14.0));
-            float radial = pow(1.0 - r, 1.65) * (0.76 + 0.48 * n);
-            vec3 core = mix(vec3(2.3, 1.9, 2.6), vec3(1.9, 1.4, 2.5), uVacuum);
-            vec3 rim = mix(vec3(1.95, 0.72, 0.14), vec3(1.1, 0.65, 2.1), uVacuum);
+            float radial = pow(1.0 - r, mix(1.65, 2.05, vac)) * (0.76 + 0.48 * n);
+            vec3 core = mix(vec3(2.3, 1.9, 2.6), vec3(2.05, 2.32, 3.05), vac);
+            vec3 rim = mix(vec3(1.95, 0.72, 0.14), vec3(1.55, 0.56, 2.38), vac);
             vec3 col = mix(rim, core, smoothstep(0.75, 0.12, r));
-            float alpha = clamp(radial * smoothstep(0.01, 0.15, uThrottle) * 0.95, 0.0, 1.0);
+            float alpha = clamp(radial * smoothstep(0.01, 0.15, uThrottle) * mix(0.95, 0.82, vac), 0.0, 1.0);
             if (alpha < 0.005) discard;
             #include <logdepthbuf_fragment>
             gl_FragColor = vec4(col, alpha);
@@ -380,29 +416,57 @@ export const BoosterExhaustFX: React.FC<BoosterExhaustFXProps> = ({
   useFrame(({ clock }) => {
     if (!isActive) return;
     const t = clock.getElapsedTime();
-    const vac = 1 - THREE.MathUtils.clamp(atmosphereFactor, 0, 1);
+    const liveAtmo = THREE.MathUtils.clamp(
+      getLiveSnapshot().atmosphereFactor ?? atmosphereFactor,
+      0,
+      1,
+    );
+    const vac = 1 - liveAtmo;
+    // Dynamic high-altitude plume under-expansion: blooms radially up to 1.85x in vacuum
+    const radialBloom = 1 + vac * 0.85;
+    const coreBloom = 1 + vac * 0.52;
 
     outerMat.uniforms.uTime.value = t;
     outerMat.uniforms.uThrottle.value = throttle;
+    outerMat.uniforms.uAtmosphere.value = liveAtmo;
     outerMat.uniforms.uVacuum.value = vac;
 
     coreMat.uniforms.uTime.value = t * 1.15;
     coreMat.uniforms.uThrottle.value = throttle;
+    coreMat.uniforms.uAtmosphere.value = liveAtmo;
     coreMat.uniforms.uVacuum.value = vac;
 
     skirtGlowMat.uniforms.uTime.value = t * 0.92 + 4.2;
     skirtGlowMat.uniforms.uThrottle.value = throttle;
+    skirtGlowMat.uniforms.uAtmosphere.value = liveAtmo;
     skirtGlowMat.uniforms.uVacuum.value = vac;
 
     nozzleDiscMat.uniforms.uTime.value = t;
     nozzleDiscMat.uniforms.uThrottle.value = throttle;
+    nozzleDiscMat.uniforms.uAtmosphere.value = liveAtmo;
     nozzleDiscMat.uniforms.uVacuum.value = vac;
+
+    if (outerPlumeRef.current) {
+      outerPlumeRef.current.scale.set(radialBloom, 1 + vac * 0.14, radialBloom);
+    }
+    if (corePlumeRef.current) {
+      corePlumeRef.current.scale.set(coreBloom, 1 + vac * 0.08, coreBloom);
+    }
+    if (skirtPlumeRef.current) {
+      skirtPlumeRef.current.scale.set(radialBloom * 1.05, 1 + vac * 0.18, radialBloom * 1.05);
+    }
+    if (disc1Ref.current) {
+      disc1Ref.current.scale.set(radialBloom, radialBloom, 1);
+    }
+    if (disc2Ref.current) {
+      disc2Ref.current.scale.set(radialBloom, radialBloom, 1);
+    }
 
     if (emberRef.current) {
       for (let i = 0; i < emberSeeds.length; i++) {
         const s = emberSeeds[i];
         const age = (t * s.speed + s.phase) % 1.0;
-        const spread = baseRadius * s.radFrac * (0.65 + age * 0.95);
+        const spread = baseRadius * radialBloom * s.radFrac * (0.65 + age * 0.95);
         emberDummy.position.set(
           Math.cos(s.angle + age * 2.2) * spread,
           -age * baseLength * 0.92,
@@ -420,6 +484,8 @@ export const BoosterExhaustFX: React.FC<BoosterExhaustFXProps> = ({
       const flicker = 0.92 + Math.sin(t * 54) * 0.05 + Math.cos(t * 87) * 0.03;
       const peakIntensity = isFullStack ? 300 : isBoostback ? 145 : 88;
       lightRef.current.intensity = peakIntensity * throttle * flicker;
+      lightColorTmp.copy(seaLightColor).lerp(vacLightColor, vac);
+      lightRef.current.color.copy(lightColorTmp);
     }
   });
 
@@ -432,6 +498,7 @@ export const BoosterExhaustFX: React.FC<BoosterExhaustFXProps> = ({
     <group position={[0, -0.3, 0]} rotation={[effGimbalRoll, 0, effGimbalPitch]}>
       {/* Radial Nozzle Glow Discs (ensures blazing fire is visible even looking 90° straight down from tower_top!) */}
       <mesh
+        ref={disc1Ref}
         position={[0, -0.4, 0]}
         rotation={[-Math.PI / 2, 0, 0]}
         material={nozzleDiscMat}
@@ -440,6 +507,7 @@ export const BoosterExhaustFX: React.FC<BoosterExhaustFXProps> = ({
         <circleGeometry args={[baseRadius * 1.45, 32]} />
       </mesh>
       <mesh
+        ref={disc2Ref}
         position={[0, -baseLength * 0.18, 0]}
         rotation={[-Math.PI / 2, 0, 0]}
         material={nozzleDiscMat}
@@ -450,6 +518,7 @@ export const BoosterExhaustFX: React.FC<BoosterExhaustFXProps> = ({
 
       {/* Outer Turbulent Roaring Methalox Sheath (open-ended cylinder, soft Fresnel + axial visibility) */}
       <mesh
+        ref={outerPlumeRef}
         position={[0, -baseLength * 0.5, 0]}
         material={outerMat}
         frustumCulled={false}
@@ -461,6 +530,7 @@ export const BoosterExhaustFX: React.FC<BoosterExhaustFXProps> = ({
 
       {/* Inner Incandescent White-Violet Mach-Diamond Core Shell */}
       <mesh
+        ref={corePlumeRef}
         position={[0, -baseLength * 0.36, 0]}
         material={coreMat}
         frustumCulled={false}
@@ -486,6 +556,7 @@ export const BoosterExhaustFX: React.FC<BoosterExhaustFXProps> = ({
       {/* Wide Soft Ambient Fire Halo for 33-Raptor Full-Stack Liftoff */}
       {isFullStack && (
         <mesh
+          ref={skirtPlumeRef}
           position={[0, -baseLength * 0.32, 0]}
           material={skirtGlowMat}
           frustumCulled={false}
@@ -529,15 +600,21 @@ export const ShipExhaustFX: React.FC<ShipExhaustFXProps> = ({
   visible,
 }) => {
   const lightRef = useRef<THREE.PointLight>(null);
+  const outerPlumeRef = useRef<THREE.Mesh>(null);
+  const corePlumeRef = useRef<THREE.Mesh>(null);
+  const discRef = useRef<THREE.Mesh>(null);
+  const lightColorTmp = useMemo(() => new THREE.Color(), []);
+  const seaLightColor = useMemo(() => new THREE.Color('#ffae5c'), []);
+  const vacLightColor = useMemo(() => new THREE.Color('#d8b4fe'), []);
 
   const isActive = visible && activeEngines > 0 && throttle > 0.015;
   const vac = 1 - THREE.MathUtils.clamp(atmosphereFactor, 0, 1);
   const inVacuum = vac > 0.65;
   const isSixEngine = activeEngines >= 4;
 
-  const vacSpread = 1 + vac * 1.15;
   const plumeLen = isSixEngine ? 30 + throttle * 34 : 13 + throttle * 18;
-  const plumeRad = (isSixEngine ? 2.45 : 1.25) * vacSpread;
+  // Base sea-level radius; dynamically blooms radially up to 1.85x in useFrame as uAtmosphere -> 0
+  const plumeRad = isSixEngine ? 2.45 : 1.25;
 
   const outerMat = useMemo(
     () =>
@@ -567,6 +644,7 @@ export const ShipExhaustFX: React.FC<ShipExhaustFXProps> = ({
         uniforms: {
           uTime: { value: 0 },
           uThrottle: { value: 1 },
+          uAtmosphere: { value: 1 },
           uVacuum: { value: 0 },
         },
         vertexShader: /* glsl */ `
@@ -584,6 +662,7 @@ export const ShipExhaustFX: React.FC<ShipExhaustFXProps> = ({
           #include <logdepthbuf_pars_fragment>
           uniform float uTime;
           uniform float uThrottle;
+          uniform float uAtmosphere;
           uniform float uVacuum;
           varying vec2 vUv;
           ${GLSL_NOISE_3D}
@@ -591,12 +670,13 @@ export const ShipExhaustFX: React.FC<ShipExhaustFXProps> = ({
             vec2 c = vUv * 2.0 - 1.0;
             float r = length(c);
             if (r > 1.0) discard;
+            float vac = max(uVacuum, 1.0 - clamp(uAtmosphere, 0.0, 1.0));
             float n = fbm3(vec3(c * 2.8, uTime * 14.0));
-            float radial = pow(1.0 - r, 1.65) * (0.76 + 0.48 * n);
-            vec3 core = mix(vec3(2.3, 1.9, 2.6), vec3(1.9, 1.4, 2.5), uVacuum);
-            vec3 rim = mix(vec3(1.95, 0.72, 0.14), vec3(1.1, 0.65, 2.1), uVacuum);
+            float radial = pow(1.0 - r, mix(1.65, 2.05, vac)) * (0.76 + 0.48 * n);
+            vec3 core = mix(vec3(2.3, 1.9, 2.6), vec3(2.05, 2.32, 3.05), vac);
+            vec3 rim = mix(vec3(1.95, 0.72, 0.14), vec3(1.55, 0.56, 2.38), vac);
             vec3 col = mix(rim, core, smoothstep(0.75, 0.12, r));
-            float alpha = clamp(radial * smoothstep(0.01, 0.15, uThrottle) * 0.95, 0.0, 1.0);
+            float alpha = clamp(radial * smoothstep(0.01, 0.15, uThrottle) * mix(0.95, 0.82, vac), 0.0, 1.0);
             if (alpha < 0.005) discard;
             #include <logdepthbuf_fragment>
             gl_FragColor = vec4(col, alpha);
@@ -622,23 +702,45 @@ export const ShipExhaustFX: React.FC<ShipExhaustFXProps> = ({
   useFrame(({ clock }) => {
     if (!isActive) return;
     const t = clock.getElapsedTime();
-    const curVac = 1 - THREE.MathUtils.clamp(atmosphereFactor, 0, 1);
+    const liveAtmo = THREE.MathUtils.clamp(
+      getLiveSnapshot().atmosphereFactor ?? atmosphereFactor,
+      0,
+      1,
+    );
+    const curVac = 1 - liveAtmo;
+    const radialBloom = 1 + curVac * 0.85;
+    const coreBloom = 1 + curVac * 0.52;
 
     outerMat.uniforms.uTime.value = t;
     outerMat.uniforms.uThrottle.value = throttle;
+    outerMat.uniforms.uAtmosphere.value = liveAtmo;
     outerMat.uniforms.uVacuum.value = curVac;
 
     coreMat.uniforms.uTime.value = t * 1.12;
     coreMat.uniforms.uThrottle.value = throttle;
+    coreMat.uniforms.uAtmosphere.value = liveAtmo;
     coreMat.uniforms.uVacuum.value = curVac;
 
     shipDiscMat.uniforms.uTime.value = t;
     shipDiscMat.uniforms.uThrottle.value = throttle;
+    shipDiscMat.uniforms.uAtmosphere.value = liveAtmo;
     shipDiscMat.uniforms.uVacuum.value = curVac;
+
+    if (outerPlumeRef.current) {
+      outerPlumeRef.current.scale.set(radialBloom, 1 + curVac * 0.15, radialBloom);
+    }
+    if (corePlumeRef.current) {
+      corePlumeRef.current.scale.set(coreBloom, 1 + curVac * 0.08, coreBloom);
+    }
+    if (discRef.current) {
+      discRef.current.scale.set(radialBloom, radialBloom, 1);
+    }
 
     if (lightRef.current) {
       const flick = 0.93 + Math.sin(t * 60) * 0.05;
       lightRef.current.intensity = (isSixEngine ? 135 : 85) * throttle * flick;
+      lightColorTmp.copy(seaLightColor).lerp(vacLightColor, curVac);
+      lightRef.current.color.copy(lightColorTmp);
     }
   });
 
@@ -648,6 +750,7 @@ export const ShipExhaustFX: React.FC<ShipExhaustFXProps> = ({
     <group position={[0, -0.3, 0]} rotation={[gimbalRoll, 0, gimbalPitch]}>
       {/* Radial Nozzle Glow Disc (visible straight from above in tower_top / onboard cam!) */}
       <mesh
+        ref={discRef}
         position={[0, -0.45, 0]}
         rotation={[-Math.PI / 2, 0, 0]}
         material={shipDiscMat}
@@ -657,6 +760,7 @@ export const ShipExhaustFX: React.FC<ShipExhaustFXProps> = ({
       </mesh>
       {/* Outer Volumetric Methalox / Vacuum Sheath */}
       <mesh
+        ref={outerPlumeRef}
         position={[0, -plumeLen * 0.5, 0]}
         material={outerMat}
         frustumCulled={false}
@@ -668,6 +772,7 @@ export const ShipExhaustFX: React.FC<ShipExhaustFXProps> = ({
 
       {/* Inner Bright Mach-Diamond Core */}
       <mesh
+        ref={corePlumeRef}
         position={[0, -plumeLen * 0.34, 0]}
         material={coreMat}
         frustumCulled={false}
@@ -775,8 +880,8 @@ void main() {
 }
 `;
 
-const GROUND_SMOKE_COUNT = 84;
-const TRAIL_SMOKE_COUNT = 32;
+const GROUND_SMOKE_COUNT = 68;
+const TRAIL_SMOKE_COUNT = 28;
 
 interface SmokeParticle {
   layer: 'core_steam' | 'mid_billow' | 'outer_dust';
@@ -809,6 +914,7 @@ export const GroundSmokePlume: React.FC<GroundSmokePlumeProps> = ({
 }) => {
   const groundMeshRef = useRef<THREE.InstancedMesh>(null);
   const trailMeshRef = useRef<THREE.InstancedMesh>(null);
+  const padBounceLightRef = useRef<THREE.PointLight>(null);
   const dummy = useMemo(() => new THREE.Object3D(), []);
   const colorTmp = useMemo(() => new THREE.Color(), []);
 
@@ -853,20 +959,20 @@ export const GroundSmokePlume: React.FC<GroundSmokePlumeProps> = ({
     const list: SmokeParticle[] = [];
     for (let i = 0; i < GROUND_SMOKE_COUNT; i++) {
       const layer: SmokeParticle['layer'] =
-        i < 28 ? 'core_steam' : i < 58 ? 'mid_billow' : 'outer_dust';
+        i < 24 ? 'core_steam' : i < 48 ? 'mid_billow' : 'outer_dust';
       const a = (i / GROUND_SMOKE_COUNT) * Math.PI * 2 + (i % 11) * 0.23;
       const isCore = layer === 'core_steam';
       const isOuter = layer === 'outer_dust';
       list.push({
         layer,
         angle: a,
-        radius: isCore ? 2 + (i % 9) * 1.1 : isOuter ? 6 + (i % 15) * 1.9 : 3.5 + (i % 13) * 1.5,
-        speed: isCore ? 15 + (i % 11) * 2.1 : isOuter ? 28 + (i % 13) * 3.4 : 21 + (i % 12) * 2.8,
-        y: isCore ? 2.2 + (i % 6) * 1.3 : isOuter ? 1.5 + (i % 5) * 1.0 : 2.6 + (i % 7) * 1.5,
-        vy: isCore ? 3.2 + (i % 6) * 0.85 : isOuter ? 1.4 + (i % 5) * 0.55 : 2.4 + (i % 6) * 0.75,
+        radius: isCore ? 2 + (i % 9) * 1.15 : isOuter ? 6.5 + (i % 15) * 2.0 : 3.8 + (i % 13) * 1.6,
+        speed: isCore ? 17 + (i % 11) * 2.3 : isOuter ? 31 + (i % 13) * 3.6 : 23 + (i % 12) * 3.0,
+        y: isCore ? 2.4 + (i % 6) * 1.35 : isOuter ? 1.6 + (i % 5) * 1.05 : 2.8 + (i % 7) * 1.55,
+        vy: isCore ? 3.5 + (i % 6) * 0.9 : isOuter ? 1.5 + (i % 5) * 0.6 : 2.6 + (i % 6) * 0.8,
         life: (i / GROUND_SMOKE_COUNT) * 3.8,
         maxLife: isCore ? 2.3 + (i % 6) * 0.28 : isOuter ? 3.4 + (i % 8) * 0.38 : 2.9 + (i % 7) * 0.34,
-        baseScale: isCore ? 11.0 + (i % 6) * 2.6 : isOuter ? 14.5 + (i % 7) * 3.6 : 12.8 + (i % 7) * 3.2,
+        baseScale: isCore ? 12.6 + (i % 6) * 2.9 : isOuter ? 16.5 + (i % 7) * 3.8 : 14.5 + (i % 7) * 3.4,
         seed: i * 1.37,
       });
     }
@@ -885,40 +991,90 @@ export const GroundSmokePlume: React.FC<GroundSmokePlumeProps> = ({
   useFrame(({ clock }, rawDelta) => {
     const dt = Math.min(rawDelta, 0.05);
     const t = clock.getElapsedTime();
+    const liveSnap = getLiveSnapshot();
 
     groundCloudMat.uniforms.uTime.value = t;
     trailCloudMat.uniforms.uTime.value = t;
 
-    const isPadOrLiftoff =
-      snapshot.phase === 'PAD_IGNITION' || snapshot.phase === 'LIFTOFF_ASCENT';
-    const isCatchPhase =
-      snapshot.phase === 'BOOSTER_CATCH' ||
-      snapshot.phase === 'SHIP_CATCH' ||
-      snapshot.phase === 'SHIP_BELLYFLOP_FLIP';
+    // -------- Dynamic Pad / Tower / Hull Firelight Bounce PointLight --------
+    const bounceLight = padBounceLightRef.current;
+    if (bounceLight) {
+      let activeThrust = 0;
+      let lx = 0;
+      let ly = 16;
+      let lz = 0;
 
-    // -------- A. 180-INSTANCE SOFT BILLOWING GROUND SMOKE CLOUDS --------
+      if (visible && liveSnap.hasLaunched) {
+        const boosterLit =
+          liveSnap.booster.visible &&
+          liveSnap.booster.activeEngines > 0 &&
+          liveSnap.booster.throttle > 0.015;
+        const shipLit =
+          liveSnap.ship.visible &&
+          liveSnap.ship.activeEngines > 0 &&
+          liveSnap.ship.throttle > 0.015;
+
+        if (boosterLit) {
+          const engScale =
+            liveSnap.booster.activeEngines >= 20
+              ? 1.0
+              : liveSnap.booster.activeEngines >= 10
+                ? 0.76
+                : 0.58;
+          activeThrust = liveSnap.booster.throttle * engScale;
+          lx = THREE.MathUtils.clamp(liveSnap.booster.pos.x, -48, 48);
+          ly = THREE.MathUtils.clamp(liveSnap.booster.pos.y - 4, 6, 175);
+          lz = THREE.MathUtils.clamp(liveSnap.booster.pos.z, -48, 48);
+        } else if (shipLit) {
+          const engScale = liveSnap.ship.activeEngines >= 4 ? 0.78 : 0.56;
+          activeThrust = liveSnap.ship.throttle * engScale;
+          lx = THREE.MathUtils.clamp(liveSnap.ship.pos.x, -56, 56);
+          ly = THREE.MathUtils.clamp(liveSnap.ship.pos.y - 4, 6, 175);
+          lz = THREE.MathUtils.clamp(liveSnap.ship.pos.z, -56, 56);
+        }
+      }
+
+      const flicker = 0.91 + Math.sin(t * 47.0) * 0.06 + Math.cos(t * 79.0) * 0.03;
+      bounceLight.position.set(lx, ly, lz);
+      bounceLight.intensity = THREE.MathUtils.clamp(activeThrust * 28.0 * flicker, 0, 28);
+    }
+
+    const isPadOrLiftoff =
+      liveSnap.phase === 'PAD_IGNITION' || liveSnap.phase === 'LIFTOFF_ASCENT';
+    const isCatchPhase =
+      liveSnap.phase === 'BOOSTER_CATCH' ||
+      liveSnap.phase === 'SHIP_CATCH' ||
+      liveSnap.phase === 'SHIP_BELLYFLOP_FLIP';
+
+    // -------- A. 68-INSTANCE SOFT BILLOWING GROUND SMOKE & WATER DELUGE STEAM --------
     const gMesh = groundMeshRef.current;
     if (gMesh) {
       let emissionStrength = 0;
+      let delugeBoost = 0;
       let originX = 0;
       let originZ = 0;
       let warmCoreTint = false;
 
-      if (visible && snapshot.atmosphereFactor >= 0.35) {
+      if (visible && liveSnap.atmosphereFactor >= 0.35) {
         if (isPadOrLiftoff) {
           const altFade = THREE.MathUtils.clamp(
-            1 - (snapshot.booster.pos.y - 22) / 225,
+            1 - (liveSnap.booster.pos.y - 22) / 245,
             0,
             1,
           );
+          const earlyLiftoffDeluge =
+            liveSnap.phase === 'PAD_IGNITION'
+              ? Math.max(liveSnap.waterDelugeIntensity, 0.78)
+              : Math.max(liveSnap.waterDelugeIntensity, altFade * 0.92);
+          delugeBoost = earlyLiftoffDeluge;
           emissionStrength = Math.max(
-            snapshot.waterDelugeIntensity,
-            snapshot.booster.throttle * altFade,
+            earlyLiftoffDeluge * 1.12,
+            liveSnap.booster.throttle * altFade * 1.08,
           );
-          warmCoreTint = snapshot.booster.throttle > 0.2;
+          warmCoreTint = liveSnap.booster.throttle > 0.18;
         } else if (isCatchPhase) {
           const activeVeh =
-            snapshot.focusVehicle === 'SHIP' ? snapshot.ship : snapshot.booster;
+            liveSnap.focusVehicle === 'SHIP' ? liveSnap.ship : liveSnap.booster;
           if (
             activeVeh.visible &&
             activeVeh.activeEngines > 0 &&
@@ -935,16 +1091,16 @@ export const GroundSmokePlume: React.FC<GroundSmokePlumeProps> = ({
 
       for (let i = 0; i < GROUND_SMOKE_COUNT; i++) {
         const p = groundParticles[i];
-        p.life += dt * (0.85 + emissionStrength * 1.05);
+        p.life += dt * (0.88 + emissionStrength * 1.12);
 
         if (p.life >= p.maxLife) {
           p.life = 0;
           p.radius = p.layer === 'core_steam'
-            ? 2.0 + ((p.seed * 13.7) % 4.5)
-            : 3.5 + ((p.seed * 17.3) % 7.5);
+            ? 2.0 + ((p.seed * 13.7) % 4.8)
+            : 3.8 + ((p.seed * 17.3) % 8.2);
           p.y = p.layer === 'outer_dust'
-            ? 1.4 + ((p.seed * 5.3) % 2.5)
-            : 2.2 + ((p.seed * 7.1) % 3.8);
+            ? 1.5 + ((p.seed * 5.3) % 2.6)
+            : 2.3 + ((p.seed * 7.1) % 4.0);
         }
 
         if (emissionStrength <= 0.02) {
@@ -956,14 +1112,17 @@ export const GroundSmokePlume: React.FC<GroundSmokePlumeProps> = ({
         }
 
         const tNorm = p.life / p.maxLife;
-        const radialBoost = p.layer === 'outer_dust' ? 1.55 : p.layer === 'core_steam' ? 0.95 : 1.28;
+        const delugeOutward = 1.0 + delugeBoost * 0.42;
+        const radialBoost =
+          (p.layer === 'outer_dust' ? 1.62 : p.layer === 'core_steam' ? 1.05 : 1.35) *
+          delugeOutward;
         const radialDist =
-          p.radius + tNorm * p.speed * radialBoost * (1.2 + emissionStrength * 2.1);
-        const riseBoost = p.layer === 'core_steam' ? 1.35 : p.layer === 'outer_dust' ? 0.65 : 1.05;
+          p.radius + tNorm * p.speed * radialBoost * (1.22 + emissionStrength * 2.15);
+        const riseBoost = p.layer === 'core_steam' ? 1.42 : p.layer === 'outer_dust' ? 0.70 : 1.12;
         const curlY =
           p.y +
-          tNorm * p.vy * riseBoost * (3.2 + emissionStrength * 5.4) +
-          Math.pow(tNorm, 1.95) * (isPadOrLiftoff ? 28 : 14) * riseBoost;
+          tNorm * p.vy * riseBoost * (3.4 + emissionStrength * 5.6) +
+          Math.pow(tNorm, 1.9) * (isPadOrLiftoff ? 32 : 14) * riseBoost;
 
         const x = originX + Math.cos(p.angle) * radialDist;
         const z = originZ + Math.sin(p.angle) * radialDist;
@@ -971,44 +1130,44 @@ export const GroundSmokePlume: React.FC<GroundSmokePlumeProps> = ({
         const envelope = Math.sin(tNorm * Math.PI);
         const rawScale =
           p.baseScale *
-          (0.72 + tNorm * 1.65) *
+          (0.76 + tNorm * 1.75) *
           Math.max(0.01, envelope) *
-          (0.8 + emissionStrength * 0.72);
-        const scale = THREE.MathUtils.clamp(rawScale, 0.01, 48);
+          (0.84 + emissionStrength * 0.78);
+        const scale = THREE.MathUtils.clamp(rawScale, 0.01, 54);
 
         dummy.position.set(x, curlY, z);
         dummy.rotation.set(p.seed + tNorm * 0.65, p.angle, tNorm * 0.45);
         dummy.scale.set(
-          scale * (p.layer === 'outer_dust' ? 1.18 : 1.0),
-          scale * (p.layer === 'outer_dust' ? 0.68 : 0.82),
-          scale * (p.layer === 'outer_dust' ? 1.18 : 1.0),
+          scale * (p.layer === 'outer_dust' ? 1.2 : 1.04),
+          scale * (p.layer === 'outer_dust' ? 0.7 : 0.85),
+          scale * (p.layer === 'outer_dust' ? 1.2 : 1.04),
         );
         dummy.updateMatrix();
         gMesh.setMatrixAt(i, dummy.matrix);
 
-        // Multi-layered sunlit palette: bright white inner steam core -> warm cream billows -> light-taupe outer dust
+        // Multi-layered sunlit palette: bright white deluge steam -> warm fire-lit billows -> light-taupe outer dust
         if (p.layer === 'core_steam') {
-          if (warmCoreTint && tNorm < 0.28) {
-            colorTmp.setRGB(1.0, 0.91, 0.74); // warm fire-lit inner steam
+          if (warmCoreTint && tNorm < 0.30) {
+            colorTmp.setRGB(1.0, 0.89, 0.70); // warm fire-lit inner steam
           } else {
-            const r = THREE.MathUtils.lerp(0.99, 0.94, tNorm);
-            const g = THREE.MathUtils.lerp(0.99, 0.93, tNorm);
-            const b = THREE.MathUtils.lerp(0.98, 0.91, tNorm);
-            colorTmp.setRGB(r, g, b); // bright sunlit white steam core
+            const r = THREE.MathUtils.lerp(0.995, 0.95, tNorm);
+            const g = THREE.MathUtils.lerp(0.995, 0.945, tNorm);
+            const b = THREE.MathUtils.lerp(0.99, 0.935, tNorm);
+            colorTmp.setRGB(r, g, b); // bright sunlit white deluge steam
           }
         } else if (p.layer === 'mid_billow') {
-          if (warmCoreTint && tNorm < 0.2) {
-            colorTmp.setRGB(0.99, 0.88, 0.71);
+          if (warmCoreTint && tNorm < 0.22) {
+            colorTmp.setRGB(0.99, 0.87, 0.69);
           } else {
-            const r = THREE.MathUtils.lerp(0.96, 0.88, tNorm);
-            const g = THREE.MathUtils.lerp(0.94, 0.84, tNorm);
-            const b = THREE.MathUtils.lerp(0.90, 0.78, tNorm);
+            const r = THREE.MathUtils.lerp(0.97, 0.89, tNorm);
+            const g = THREE.MathUtils.lerp(0.95, 0.85, tNorm);
+            const b = THREE.MathUtils.lerp(0.92, 0.80, tNorm);
             colorTmp.setRGB(r, g, b); // warm cream billows
           }
         } else {
-          const r = THREE.MathUtils.lerp(0.89, 0.79, tNorm);
-          const g = THREE.MathUtils.lerp(0.84, 0.73, tNorm);
-          const b = THREE.MathUtils.lerp(0.77, 0.65, tNorm);
+          const r = THREE.MathUtils.lerp(0.90, 0.80, tNorm);
+          const g = THREE.MathUtils.lerp(0.85, 0.74, tNorm);
+          const b = THREE.MathUtils.lerp(0.78, 0.66, tNorm);
           colorTmp.setRGB(r, g, b); // light-taupe Boca Chica dust skirt
         }
         gMesh.setColorAt(i, colorTmp);
@@ -1020,15 +1179,15 @@ export const GroundSmokePlume: React.FC<GroundSmokePlumeProps> = ({
       }
     }
 
-    // -------- B. 50-INSTANCE ASCENDING EXHAUST SMOKE COLUMN (LIFTOFF_ASCENT) --------
+    // -------- B. 28-INSTANCE ASCENDING EXHAUST SMOKE COLUMN (LIFTOFF_ASCENT) --------
     const tMesh = trailMeshRef.current;
     if (tMesh) {
       const showTrail =
         visible &&
-        snapshot.phase === 'LIFTOFF_ASCENT' &&
-        snapshot.atmosphereFactor >= 0.35 &&
-        snapshot.booster.throttle > 0.2 &&
-        snapshot.booster.pos.y > 26;
+        liveSnap.phase === 'LIFTOFF_ASCENT' &&
+        liveSnap.atmosphereFactor >= 0.35 &&
+        liveSnap.booster.throttle > 0.2 &&
+        liveSnap.booster.pos.y > 26;
 
       for (let i = 0; i < TRAIL_SMOKE_COUNT; i++) {
         if (!showTrail) {
@@ -1041,16 +1200,16 @@ export const GroundSmokePlume: React.FC<GroundSmokePlumeProps> = ({
 
         const tp = trailParticles[i];
         const age = (tp.offsetFrac + t * 0.42) % 1;
-        const maxColLen = Math.min(220, Math.max(20, snapshot.booster.pos.y - 2));
+        const maxColLen = Math.min(220, Math.max(20, liveSnap.booster.pos.y - 2));
         const dropY = 26 + age * maxColLen;
-        const py = Math.max(4, snapshot.booster.pos.y - dropY);
+        const py = Math.max(4, liveSnap.booster.pos.y - dropY);
 
         const spread = 2.5 + age * 14.5 * (tp.driftSpeed * 0.35);
-        const px = snapshot.booster.pos.x + Math.cos(tp.driftAngle + age * 2.0) * spread;
-        const pz = snapshot.booster.pos.z + Math.sin(tp.driftAngle + age * 2.0) * spread;
+        const px = liveSnap.booster.pos.x + Math.cos(tp.driftAngle + age * 2.0) * spread;
+        const pz = liveSnap.booster.pos.z + Math.sin(tp.driftAngle + age * 2.0) * spread;
 
         const env = Math.sin(age * Math.PI);
-        const sc = (7.0 + age * 19.0) * Math.max(0.05, env);
+        const sc = (7.4 + age * 19.5) * Math.max(0.05, env);
 
         dummy.position.set(px, py, pz);
         dummy.rotation.set(tp.seed + age, tp.driftAngle, age * 0.5);
@@ -1076,13 +1235,24 @@ export const GroundSmokePlume: React.FC<GroundSmokePlumeProps> = ({
     }
   });
 
-  if (!visible || snapshot.atmosphereFactor < 0.35) return null;
+  const showAtmoSmoke = visible && snapshot.atmosphereFactor >= 0.35;
 
   return (
     <group>
-      {/* 180-instance Soft Fresnel-Feathered Billowing Ground Smoke & Deluge Steam */}
+      {/* Dynamic Warm Firelight Bounce on OLM Pad, Mechazilla Tower & Steel Hull */}
+      <pointLight
+        ref={padBounceLightRef}
+        position={[0, 16, 0]}
+        color="#ff8c38"
+        intensity={0}
+        distance={240}
+        decay={1.6}
+      />
+
+      {/* 68-instance Soft Fresnel-Feathered Billowing Ground Smoke & Deluge Steam */}
       <instancedMesh
         ref={groundMeshRef}
+        visible={showAtmoSmoke}
         args={[undefined, undefined, GROUND_SMOKE_COUNT]}
         material={groundCloudMat}
         frustumCulled={false}
@@ -1090,9 +1260,10 @@ export const GroundSmokePlume: React.FC<GroundSmokePlumeProps> = ({
         <sphereGeometry args={[0.5, 16, 12]} />
       </instancedMesh>
 
-      {/* 50-instance Soft Fresnel-Feathered Ascending Smoke Column */}
+      {/* 28-instance Soft Fresnel-Feathered Ascending Smoke Column (Total = 96 <= 96) */}
       <instancedMesh
         ref={trailMeshRef}
+        visible={showAtmoSmoke}
         args={[undefined, undefined, TRAIL_SMOKE_COUNT]}
         material={trailCloudMat}
         frustumCulled={false}

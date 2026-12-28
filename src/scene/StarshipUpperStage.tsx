@@ -10,6 +10,7 @@ import {
 } from '../sim/types';
 import { getLiveSnapshot } from '../store/useSimStore';
 import { ShipExhaustFX } from './ExhaustFX';
+import { getSteel304LTextures, getTPSTileTextures } from './pbrTextures';
 
 export interface StarshipUpperStageProps {
   snapshot: SimSnapshot;
@@ -34,95 +35,11 @@ function buildOgivePoints(radius: number, height: number, steps = 20): THREE.Vec
   return pts;
 }
 
-/**
- * Generates procedural hexagonal charcoal-black TPS heatshield tile textures
- * (albedo color map + subtle bump map for realistic tile seams).
- */
-function createHexTileTextures(): {
-  map: THREE.CanvasTexture;
-  bumpMap: THREE.CanvasTexture;
-} | null {
-  if (typeof document === 'undefined') return null;
-  const size = 256;
-
-  const colCanvas = document.createElement('canvas');
-  colCanvas.width = size;
-  colCanvas.height = size;
-  const colCtx = colCanvas.getContext('2d');
-
-  const bumpCanvas = document.createElement('canvas');
-  bumpCanvas.width = size;
-  bumpCanvas.height = size;
-  const bumpCtx = bumpCanvas.getContext('2d');
-
-  if (!colCtx || !bumpCtx) return null;
-
-  colCtx.fillStyle = '#14171c';
-  colCtx.fillRect(0, 0, size, size);
-  bumpCtx.fillStyle = '#303030';
-  bumpCtx.fillRect(0, 0, size, size);
-
-  const hexR = 12;
-  const dx = hexR * 1.5;
-  const dy = hexR * Math.sqrt(3);
-
-  const drawHex = (
-    ctx: CanvasRenderingContext2D,
-    cx: number,
-    cy: number,
-    rad: number,
-    fill: string,
-    stroke: string,
-  ) => {
-    ctx.beginPath();
-    for (let i = 0; i < 6; i++) {
-      const a = (i * Math.PI) / 3;
-      const vx = cx + Math.cos(a) * rad;
-      const vy = cy + Math.sin(a) * rad;
-      if (i === 0) ctx.moveTo(vx, vy);
-      else ctx.lineTo(vx, vy);
-    }
-    ctx.closePath();
-    ctx.fillStyle = fill;
-    ctx.fill();
-    ctx.strokeStyle = stroke;
-    ctx.lineWidth = 1.4;
-    ctx.stroke();
-  };
-
-  let idx = 0;
-  for (let col = -1; col < size / dx + 2; col++) {
-    for (let row = -1; row < size / dy + 2; row++) {
-      const cx = col * dx;
-      const cy = row * dy + (col % 2 !== 0 ? dy / 2 : 0);
-      const shade = 24 + ((idx * 17) % 10);
-      const tileFill = `rgb(${shade}, ${shade + 3}, ${shade + 8})`;
-      drawHex(colCtx, cx, cy, hexR - 0.8, tileFill, '#0b0d11');
-      drawHex(bumpCtx, cx, cy, hexR - 0.8, '#d4d4d4', '#181818');
-      idx++;
-    }
-  }
-
-  const map = new THREE.CanvasTexture(colCanvas);
-  map.wrapS = THREE.RepeatWrapping;
-  map.wrapT = THREE.RepeatWrapping;
-  map.repeat.set(5, 10);
-  map.colorSpace = THREE.SRGBColorSpace;
-  map.needsUpdate = true;
-
-  const bumpMap = new THREE.CanvasTexture(bumpCanvas);
-  bumpMap.wrapS = THREE.RepeatWrapping;
-  bumpMap.wrapT = THREE.RepeatWrapping;
-  bumpMap.repeat.set(5, 10);
-  bumpMap.needsUpdate = true;
-
-  return { map, bumpMap };
-}
-
 /* ============================================================================
  * GLSL SHADERS FOR STARSHIP UPPER STAGE:
- * 1. Soft Feathered Max-Q Airflow Vapor/Heating Shader (replaces ugly white collar!)
- * 2. Vivid Re-entry Bow-Shock Ionized Plasma Shader (#ff6e2e -> #e848c0 -> 0 alpha)
+ * 1. Prandtl-Glauert Max-Q Supersonic Vapor Cone + Soft Airflow Condensation Mist
+ * 2. SpaceX IFT-4/5 Hypersonic Re-entry Bow-Shock Ionized Plasma Sheath
+ * 3. Streaming Hypersonic Meteor Plasma Wake Tail (trailing aft along -X)
  * ========================================================================== */
 const SHIP_GLSL_NOISE = /* glsl */ `
 float hash31(vec3 p) {
@@ -165,6 +82,9 @@ float fbm3(vec3 p) {
 const SHIP_SHELL_VERTEX = /* glsl */ `
 #include <common>
 #include <logdepthbuf_pars_vertex>
+uniform float uTime;
+uniform float uRipple;
+
 varying vec2 vUv;
 varying vec3 vNormalView;
 varying vec3 vViewDir;
@@ -172,8 +92,17 @@ varying vec3 vLocalPos;
 
 void main() {
   vUv = uv;
-  vLocalPos = position;
-  vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
+  vec3 pos = position;
+
+  if (uRipple > 0.001) {
+    float angle = uv.x * 6.2831853;
+    float wave = sin(uv.y * 14.0 + uTime * 22.0 + angle * 3.0) * 0.14
+               + cos(uv.y * 23.0 - uTime * 31.0 - angle * 2.0) * 0.08;
+    pos += normal * wave * uRipple * (1.0 - uv.y * 0.4);
+  }
+
+  vLocalPos = pos;
+  vec4 mvPosition = modelViewMatrix * vec4(pos, 1.0);
   vNormalView = normalize(normalMatrix * normal);
   vViewDir = normalize(-mvPosition.xyz);
   gl_Position = projectionMatrix * mvPosition;
@@ -181,7 +110,57 @@ void main() {
 }
 `;
 
-// Soft feathered Max-Q supersonic vapor & subtle aerodynamic heating — ZERO hard white collar!
+// Prandtl-Glauert Supersonic Vapor Cone (Max-Q Condensation Collar) — translucent Fresnel-faded mist
+const SHIP_VAPOR_CONE_FRAGMENT = /* glsl */ `
+#include <common>
+#include <logdepthbuf_pars_fragment>
+uniform float uTime;
+uniform float uIntensity;
+
+varying vec2 vUv;
+varying vec3 vNormalView;
+varying vec3 vViewDir;
+varying vec3 vLocalPos;
+
+${SHIP_GLSL_NOISE}
+
+void main() {
+  float ndotv = abs(dot(normalize(vNormalView), normalize(vViewDir)));
+  // Grazing-angle lift + soft center-weighted Fresnel so cone reads as luminous misty veil with zero hard edge
+  float edgeSoft = pow(clamp(ndotv, 0.0, 1.0), 1.25);
+  float rimSheen = pow(1.0 - clamp(ndotv, 0.0, 1.0), 2.0) * 0.55;
+  float fresnel = clamp(edgeSoft * 0.78 + rimSheen * edgeSoft, 0.0, 1.0);
+
+  float angle = vUv.x * 6.2831853;
+  vec2 ring = vec2(cos(angle), sin(angle));
+
+  // Fast supersonic condensation turbulence streaming aft along the Mach cone (uv.y: 1 = apex, 0 = skirt)
+  float fbm = fbm3(vec3(ring * 3.4, vUv.y * 6.5 + uTime * 17.5));
+  float fine = noise3D(vec3(ring * 7.2, vUv.y * 12.0 + uTime * 26.0));
+  float mist = smoothstep(0.20, 0.86, fbm * 0.72 + fine * 0.28);
+
+  // Smooth fade at nose/shoulder leading apex & turbulent wispy feather-out at trailing skirt
+  float apexFade = smoothstep(1.0, 0.82, vUv.y);
+  float skirtErosion = (fbm - 0.45) * 0.38;
+  float skirtFade = smoothstep(0.0, 0.52, vUv.y + skirtErosion);
+
+  // Authentic sunlit Prandtl-Glauert condensation white with faint icy-cyan diffraction & warm shock crest
+  vec3 coolMist = vec3(0.84, 0.94, 1.12);
+  vec3 brightCloud = vec3(1.18, 1.24, 1.32);
+  vec3 shockCrest = vec3(1.26, 1.18, 1.06);
+
+  vec3 col = mix(coolMist, brightCloud, smoothstep(0.25, 0.75, mist));
+  col = mix(col, shockCrest, smoothstep(0.68, 0.94, vUv.y) * 0.42);
+
+  float alpha = fresnel * apexFade * skirtFade * (0.35 + mist * 0.85) * 0.54 * uIntensity;
+  if (alpha < 0.004) discard;
+
+  #include <logdepthbuf_fragment>
+  gl_FragColor = vec4(col, alpha);
+}
+`;
+
+// Soft feathered Max-Q supersonic vapor hugging nosecone smoothly
 const SHIP_MAXQ_VAPOR_FRAGMENT = /* glsl */ `
 #include <common>
 #include <logdepthbuf_pars_fragment>
@@ -196,26 +175,22 @@ ${SHIP_GLSL_NOISE}
 
 void main() {
   float ndotv = abs(dot(normalize(vNormalView), normalize(vViewDir)));
-  // Soft center-weighted Fresnel so outer silhouette fades cleanly to 0.0
-  float fresnel = pow(clamp(ndotv, 0.0, 1.0), 1.9);
+  float fresnel = pow(clamp(ndotv, 0.0, 1.0), 1.85);
 
   float angle = vUv.x * 6.2831853;
   vec2 ring = vec2(cos(angle), sin(angle));
 
-  // Streaming supersonic condensation wisps flowing smoothly down the ogive nosecone
-  float wisps = fbm3(vec3(ring * 3.2, vUv.y * 5.0 + uTime * 15.0));
-  float flow = smoothstep(0.28, 0.84, wisps);
+  float wisps = fbm3(vec3(ring * 3.2, vUv.y * 5.0 + uTime * 16.0));
+  float flow = smoothstep(0.26, 0.84, wisps);
 
-  // Smooth fade at nose tip (vUv.y = 1) and lower trailing edge (vUv.y = 0)
   float tipFade = smoothstep(1.0, 0.78, vUv.y);
   float baseFade = smoothstep(0.0, 0.36, vUv.y);
 
-  // Delicate translucent vapor-white with faint warm compression tint near nose
-  vec3 coolVapor = vec3(0.86, 0.94, 1.08);
-  vec3 warmComp  = vec3(1.18, 1.05, 0.88);
+  vec3 coolVapor = vec3(0.88, 0.96, 1.12);
+  vec3 warmComp  = vec3(1.22, 1.08, 0.92);
   vec3 col = mix(coolVapor, warmComp, smoothstep(0.45, 0.92, vUv.y));
 
-  float alpha = fresnel * tipFade * baseFade * flow * 0.28 * uIntensity;
+  float alpha = fresnel * tipFade * baseFade * flow * 0.34 * uIntensity;
   if (alpha < 0.004) discard;
 
   #include <logdepthbuf_fragment>
@@ -223,7 +198,8 @@ void main() {
 }
 `;
 
-// Vivid Re-entry Bow-Shock Plasma Shader (#ff6e2e hot orange core -> #e848c0 ionized magenta-pink edge -> 0 alpha)
+// SpaceX IFT-4/5 Hypersonic Re-entry Bow-Shock Ionized Plasma Envelope
+// Incandescent white-gold stagnation core -> electric magenta-violet (#e855ff / #ff4d94) -> fiery amber-orange (#ff7a18)
 const SHIP_REENTRY_PLASMA_FRAGMENT = /* glsl */ `
 #include <common>
 #include <logdepthbuf_pars_fragment>
@@ -240,34 +216,46 @@ ${SHIP_GLSL_NOISE}
 
 void main() {
   float ndotv = abs(dot(normalize(vNormalView), normalize(vViewDir)));
-  // Soft Fresnel falloff so plasma wraps organically with zero hard edges
-  float fresnel = pow(clamp(ndotv, 0.0, 1.0), 1.55);
+  // Soft center Fresnel + subtle ionized limb glow so bow-shock wraps organically from every camera angle
+  float fresnel = pow(clamp(ndotv, 0.0, 1.0), 1.35);
+  float limbGlow = pow(1.0 - clamp(ndotv, 0.0, 1.0), 2.2) * 0.42 * clamp(ndotv * 3.5, 0.0, 1.0);
 
-  // Smooth feathering along circumferential span (vUv.x = 0..1 on half-shell -> 0 at leeward edges)
+  // Smooth feathering along circumferential span (vUv.x = 0..1 on windward half-shell -> 0 at leeward edges)
   float arcMask = uEdgeFeather > 0.5
-    ? pow(sin(clamp(vUv.x, 0.0, 1.0) * 3.14159265), 1.35)
+    ? pow(sin(clamp(vUv.x, 0.0, 1.0) * 3.14159265), 1.2)
     : 1.0;
 
   // Smooth axial feathering at top & bottom boundaries
-  float axialMask = smoothstep(0.0, 0.16, vUv.y) * smoothstep(1.0, 0.84, vUv.y);
+  float axialMask = smoothstep(0.0, 0.14, vUv.y) * smoothstep(1.0, 0.84, vUv.y);
 
-  // High-speed scrolling FBM ionized plasma turbulence sweeping from windward belly toward wake
-  vec3 flowCoord = vec3(vLocalPos.x * 0.35 + uTime * 7.5, vLocalPos.y * 0.14, vLocalPos.z * 0.35);
+  // Fast hypersonic FBM plasma streaks sweeping aft from windward (+X) around flanks toward wake (-X)
+  vec3 flowCoord = vec3(vLocalPos.x * 0.42 + uTime * 12.5, vLocalPos.y * 0.16, vLocalPos.z * 0.34);
   float fbm = fbm3(flowCoord);
-  float fine = noise3D(flowCoord * 2.3 + vec3(uTime * 11.0, 0.0, 0.0));
+  float streaks = noise3D(vec3(vLocalPos.x * 0.95 + uTime * 21.0, vLocalPos.y * 0.28, vLocalPos.z * 0.85));
 
-  // Center of windward heatshield is hottest (#ff6e2e -> white-amber); flanks ionize to vivid magenta-pink (#e848c0)
-  float coreHeat = clamp(arcMask * 0.82 + (fbm - 0.42) * 0.55, 0.0, 1.0);
+  // Windward stagnation core (center of arcMask) is incandescent white-gold;
+  // Mid shock layer glows electric magenta-violet (#e855ff / #ff4d94);
+  // Trailing flanks blaze fiery amber-orange (#ff7a18)
+  float coreHeat = clamp(arcMask * 0.88 + (fbm - 0.40) * 0.52 + (streaks - 0.5) * 0.22, 0.0, 1.0);
+  float flicker = 0.92 + 0.08 * sin(uTime * 48.0 + vLocalPos.y * 0.7);
 
-  vec3 colMagenta = vec3(1.85, 0.44, 1.48);  // #e848c0 ionized nitrogen/oxygen plasma edge
-  vec3 colOrange  = vec3(2.15, 0.88, 0.32);  // #ff6e2e blazing bow-shock orange
-  vec3 colWhite   = vec3(2.45, 1.95, 1.45);  // Superheated stagnation core
+  vec3 colAmber   = vec3(2.25, 0.92, 0.18);  // #ff7a18 fiery amber-orange trailing plasma
+  vec3 colMagenta = vec3(1.96, 0.42, 2.28);  // #e855ff electric ionized nitrogen/oxygen violet-magenta
+  vec3 colRose    = vec3(2.18, 0.38, 1.24);  // #ff4d94 hot ionized rose-magenta shock
+  vec3 colWhite   = vec3(2.68, 2.38, 1.72);  // Incandescent white-gold stagnation core
 
-  vec3 col = mix(colMagenta, colOrange, smoothstep(0.18, 0.62, coreHeat));
-  col = mix(col, colWhite, smoothstep(0.68, 0.96, coreHeat));
+  // Rich SpaceX IFT-4/5 plasma spectrum: trailing amber-orange -> electric magenta-violet -> hot rose -> white-gold core
+  vec3 col = mix(colAmber, colMagenta, smoothstep(0.06, 0.38, coreHeat));
+  col = mix(col, colRose, smoothstep(0.38, 0.68, coreHeat));
+  col = mix(col, colWhite, smoothstep(0.70, 0.96, coreHeat));
 
-  float turbDensity = mix(0.42, 1.28, fbm * 0.65 + fine * 0.35);
-  float alpha = fresnel * arcMask * axialMask * turbDensity * 0.78 * uPlasma;
+  // Electric violet-magenta ionization along grazing bow-shock limb
+  col += colMagenta * limbGlow * 0.85;
+  col *= flicker;
+
+  float turbDensity = mix(0.46, 1.34, fbm * 0.62 + streaks * 0.38);
+  float alpha = (fresnel + limbGlow * 0.45) * arcMask * axialMask * turbDensity * 0.88 * uPlasma;
+  alpha = clamp(alpha, 0.0, 1.0);
 
   if (alpha < 0.004) discard;
   #include <logdepthbuf_fragment>
@@ -275,7 +263,104 @@ void main() {
 }
 `;
 
-const SPARK_COUNT = 80;
+// Streaming Hypersonic Ionized Plasma Wake Tail (trails behind leeward/aft edge like a meteor)
+const SHIP_PLASMA_WAKE_VERTEX = /* glsl */ `
+#include <common>
+#include <logdepthbuf_pars_vertex>
+
+uniform float uTime;
+uniform float uPlasma;
+
+varying vec2 vUv;
+varying vec3 vNormalView;
+varying vec3 vViewDir;
+varying vec3 vAxisView;
+
+void main() {
+  vUv = uv;
+  // uv.y = 1 near ship leeward edge (t = 0), uv.y = 0 at far meteor tail tip (t = 1)
+  float t = 1.0 - uv.y;
+  vec3 pos = position;
+
+  // Dynamic hypersonic wake flutter & turbulent plasma whip trailing far aft
+  float angle = uv.x * 6.2831853;
+  float whip = t * t * (0.65 + 0.55 * uPlasma);
+  float ripple = sin(t * 14.0 - uTime * 24.0 + angle * 2.0) * 0.22
+               + cos(t * 22.0 - uTime * 34.0 - angle * 3.0) * 0.12;
+  pos.xz *= (1.0 + ripple * whip);
+
+  // Subtle curved aerodynamic drift along tail
+  pos.x += sin(t * 5.0 - uTime * 14.0) * whip * 1.45;
+  pos.z += cos(t * 4.5 - uTime * 12.5) * whip * 1.45;
+
+  vec4 mvPosition = modelViewMatrix * vec4(pos, 1.0);
+  vNormalView = normalize(normalMatrix * normal);
+  vViewDir = normalize(-mvPosition.xyz);
+  vAxisView = normalize(normalMatrix * vec3(0.0, 1.0, 0.0));
+  gl_Position = projectionMatrix * mvPosition;
+  #include <logdepthbuf_vertex>
+}
+`;
+
+const SHIP_PLASMA_WAKE_FRAGMENT = /* glsl */ `
+#include <common>
+#include <logdepthbuf_pars_fragment>
+
+uniform float uTime;
+uniform float uPlasma;
+uniform float uIsCore;
+
+varying vec2 vUv;
+varying vec3 vNormalView;
+varying vec3 vViewDir;
+varying vec3 vAxisView;
+
+${SHIP_GLSL_NOISE}
+
+void main() {
+  float ndotv = abs(dot(normalize(vNormalView), normalize(vViewDir)));
+  float axialView = abs(dot(normalize(vAxisView), normalize(vViewDir)));
+  float sideFresnel = pow(clamp(ndotv, 0.0, 1.0), uIsCore > 0.5 ? 1.35 : 1.75);
+  float fresnel = mix(sideFresnel, 0.68 + 0.32 * ndotv, smoothstep(0.55, 0.92, axialView));
+
+  float angle = vUv.x * 6.2831853;
+  vec2 ring = vec2(cos(angle), sin(angle));
+
+  // High-speed streaming ionized plasma ribbons shooting aft along the meteor wake
+  float fbm = fbm3(vec3(ring * (uIsCore > 0.5 ? 2.2 : 2.8), vUv.y * 5.5 + uTime * 18.0));
+  float streaks = noise3D(vec3(ring * 5.5, vUv.y * 12.0 + uTime * 30.0));
+
+  // Smooth fade-in near ship leeward edge (uv.y = 1) & wispy turbulent dissipation at far tail (uv.y = 0)
+  float rootFade = smoothstep(1.0, 0.86, vUv.y);
+  float tailErosion = (fbm - 0.46) * 0.44;
+  float tailFade = smoothstep(0.0, 0.58, vUv.y + tailErosion);
+  float envelope = rootFade * tailFade;
+
+  // Color progression down the wake: bright white-gold/rose root -> electric magenta-violet -> fiery amber-orange tail
+  float heat = clamp(vUv.y * 0.95 + (fbm - 0.48) * 0.36 + (uIsCore > 0.5 ? 0.22 : 0.0), 0.0, 1.0);
+  vec3 colAmber   = vec3(2.15, 0.78, 0.14);  // #ff7a18 fiery amber-orange wake tips
+  vec3 colMagenta = vec3(1.92, 0.40, 2.22);  // #e855ff electric ionized violet-magenta
+  vec3 colRose    = vec3(2.22, 0.42, 1.26);  // #ff4d94 intense magenta-pink inner wake
+  vec3 colGold    = vec3(2.55, 2.15, 1.45);  // Hot white-gold near ship leeward flank
+
+  vec3 col = mix(colAmber, colMagenta, smoothstep(0.10, 0.46, heat));
+  col = mix(col, colRose, smoothstep(0.46, 0.78, heat));
+  col = mix(col, colGold, smoothstep(0.78, 0.98, heat));
+
+  float flicker = 0.91 + 0.09 * sin(uTime * 42.0 + vUv.y * 10.0);
+  col *= flicker;
+
+  float density = mix(0.32, 1.28, fbm * 0.58 + streaks * 0.42);
+  float baseOp = uIsCore > 0.5 ? 0.82 : 0.68;
+  float alpha = clamp(fresnel * envelope * density * baseOp * uPlasma, 0.0, 1.0);
+
+  if (alpha < 0.004) discard;
+  #include <logdepthbuf_fragment>
+  gl_FragColor = vec4(col * alpha, alpha);
+}
+`;
+
+const SPARK_COUNT = 110;
 
 interface SparkSeed {
   zone: 'nose' | 'belly' | 'flap';
@@ -286,7 +371,7 @@ interface SparkSeed {
   rad: number;
   speed: number;
   phase: number;
-  colorHex: '#ffaa44' | '#ffffff' | '#f472b6';
+  colorHex: '#ff7a18' | '#fff4d4' | '#e855ff' | '#ff4d94';
   colorGain: number;
 }
 
@@ -299,13 +384,15 @@ export const StarshipUpperStage: React.FC<StarshipUpperStageProps> = ({
 
   const sparkMeshRef = useRef<THREE.InstancedMesh>(null);
   const shipRcsRef = useRef<THREE.Group>(null);
+  const vaporConeGroupRef = useRef<THREE.Group>(null);
   const attachedPosRef = useRef<THREE.Group>(null);
   const attachedRotRef = useRef<THREE.Group>(null);
   const freePosRef = useRef<THREE.Group>(null);
   const freeRotRef = useRef<THREE.Group>(null);
   const sparkDummy = useMemo(() => new THREE.Object3D(), []);
   const sparkColorTmp = useMemo(() => new THREE.Color(), []);
-  const hexTextures = useMemo(() => createHexTileTextures(), []);
+  const steelTex = useMemo(() => getSteel304LTextures(), []);
+  const tpsTex = useMemo(() => getTPSTileTextures(), []);
 
   const noseGeo = useMemo(() => {
     const pts = buildOgivePoints(R, NOSE_H, 24);
@@ -336,13 +423,48 @@ export const StarshipUpperStage: React.FC<StarshipUpperStageProps> = ({
     return new THREE.LatheGeometry(pts, 36);
   }, []);
 
+  // Flared Prandtl-Glauert Supersonic Mach Vapor Cone anchored around forward nosecone/shoulder
+  const vaporConeGeo = useMemo(() => {
+    const pts: THREE.Vector2[] = [];
+    const steps = 18;
+    // y goes from -9.5 (trailing flared skirt) up to +6.5 (leading shoulder apex) relative to BARREL_H
+    for (let i = 0; i <= steps; i++) {
+      const f = i / steps; // 0 = trailing skirt (uv.y = 0), 1 = leading apex (uv.y = 1)
+      const y = -9.5 + f * 16.0;
+      // Sleek curved Mach shock flare: tight around nosecone shoulder -> wide swept condensation skirt
+      const flare = Math.pow(1 - f, 1.18);
+      const r = R + 0.25 + flare * 7.6;
+      pts.push(new THREE.Vector2(r, y));
+    }
+    return new THREE.LatheGeometry(pts, 44);
+  }, []);
+
   // Bow-shock plasma LatheGeometry wrapping windward nosecone
   const plasmaNoseGeo = useMemo(() => {
-    const pts = buildOgivePoints(R + 0.95, NOSE_H + 1.25, 22);
-    return new THREE.LatheGeometry(pts, 26, -0.22, Math.PI + 0.44);
+    const pts = buildOgivePoints(R + 0.98, NOSE_H + 1.35, 22);
+    return new THREE.LatheGeometry(pts, 26, -0.24, Math.PI + 0.48);
   }, []);
 
   // Custom GLSL Materials
+  const vaporConeMat = useMemo(
+    () =>
+      new THREE.ShaderMaterial({
+        vertexShader: SHIP_SHELL_VERTEX,
+        fragmentShader: SHIP_VAPOR_CONE_FRAGMENT,
+        uniforms: {
+          uTime: { value: 0 },
+          uIntensity: { value: 0 },
+          uRipple: { value: 0.45 },
+        },
+        transparent: true,
+        blending: THREE.NormalBlending,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+        toneMapped: false,
+      }),
+    [],
+  );
+
   const maxQVaporMat = useMemo(
     () =>
       new THREE.ShaderMaterial({
@@ -350,7 +472,8 @@ export const StarshipUpperStage: React.FC<StarshipUpperStageProps> = ({
         fragmentShader: SHIP_MAXQ_VAPOR_FRAGMENT,
         uniforms: {
           uTime: { value: 0 },
-          uIntensity: { value: 1 },
+          uIntensity: { value: 0 },
+          uRipple: { value: 0.0 },
         },
         transparent: true,
         blending: THREE.AdditiveBlending,
@@ -370,6 +493,7 @@ export const StarshipUpperStage: React.FC<StarshipUpperStageProps> = ({
           uTime: { value: 0 },
           uPlasma: { value: 0 },
           uEdgeFeather: { value: 1.0 },
+          uRipple: { value: 0.28 },
         },
         transparent: true,
         blending: THREE.AdditiveBlending,
@@ -389,6 +513,45 @@ export const StarshipUpperStage: React.FC<StarshipUpperStageProps> = ({
           uTime: { value: 0 },
           uPlasma: { value: 0 },
           uEdgeFeather: { value: 0.0 },
+          uRipple: { value: 0.18 },
+        },
+        transparent: true,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+        toneMapped: false,
+      }),
+    [],
+  );
+
+  const plasmaTailOuterMat = useMemo(
+    () =>
+      new THREE.ShaderMaterial({
+        vertexShader: SHIP_PLASMA_WAKE_VERTEX,
+        fragmentShader: SHIP_PLASMA_WAKE_FRAGMENT,
+        uniforms: {
+          uTime: { value: 0 },
+          uPlasma: { value: 0 },
+          uIsCore: { value: 0.0 },
+        },
+        transparent: true,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+        toneMapped: false,
+      }),
+    [],
+  );
+
+  const plasmaTailCoreMat = useMemo(
+    () =>
+      new THREE.ShaderMaterial({
+        vertexShader: SHIP_PLASMA_WAKE_VERTEX,
+        fragmentShader: SHIP_PLASMA_WAKE_FRAGMENT,
+        uniforms: {
+          uTime: { value: 0 },
+          uPlasma: { value: 0 },
+          uIsCore: { value: 1.0 },
         },
         transparent: true,
         blending: THREE.AdditiveBlending,
@@ -404,22 +567,27 @@ export const StarshipUpperStage: React.FC<StarshipUpperStageProps> = ({
       noseGeo.dispose();
       heatshieldNoseGeo.dispose();
       maxQVaporGeo.dispose();
+      vaporConeGeo.dispose();
       plasmaNoseGeo.dispose();
+      vaporConeMat.dispose();
       maxQVaporMat.dispose();
       plasmaShellMat.dispose();
       plasmaWakeMat.dispose();
-      hexTextures?.map.dispose();
-      hexTextures?.bumpMap.dispose();
+      plasmaTailOuterMat.dispose();
+      plasmaTailCoreMat.dispose();
     };
   }, [
     noseGeo,
     heatshieldNoseGeo,
     maxQVaporGeo,
+    vaporConeGeo,
     plasmaNoseGeo,
+    vaporConeMat,
     maxQVaporMat,
     plasmaShellMat,
     plasmaWakeMat,
-    hexTextures,
+    plasmaTailOuterMat,
+    plasmaTailCoreMat,
   ]);
 
   const rVacEngines = useMemo(() => {
@@ -436,16 +604,18 @@ export const StarshipUpperStage: React.FC<StarshipUpperStageProps> = ({
     });
   }, []);
 
-  // 80-particle glowing friction spark & plasma streak shower (nosecone, heatshield belly, flaps)
+  // 110-particle glowing friction spark & ionized plasma streak shower (nosecone, heatshield belly, forward & aft flaps)
   const sparkSeeds = useMemo<SparkSeed[]>(() => {
-    const palette: Array<{ hex: '#ffaa44' | '#ffffff' | '#f472b6'; gain: number }> = [
-      { hex: '#ffaa44', gain: 1.95 },
-      { hex: '#ffffff', gain: 2.25 },
-      { hex: '#f472b6', gain: 1.9 },
+    const palette: Array<{ hex: '#ff7a18' | '#fff4d4' | '#e855ff' | '#ff4d94'; gain: number }> = [
+      { hex: '#ff7a18', gain: 2.1 },
+      { hex: '#fff4d4', gain: 2.4 },
+      { hex: '#e855ff', gain: 2.05 },
+      { hex: '#ff4d94', gain: 2.15 },
     ];
     return Array.from({ length: SPARK_COUNT }, (_, i) => {
       const mod = i % 10;
-      const zone: SparkSeed['zone'] = mod < 3 ? 'nose' : mod < 8 ? 'belly' : 'flap';
+      // 40% flap streaks so friction sparks visibly stream past forward & aft flaps
+      const zone: SparkSeed['zone'] = mod < 2 ? 'nose' : mod < 6 ? 'belly' : 'flap';
       let y0 = 2 + ((i * 3.73) % 32);
       let z0 = (((i * 7) % 19) - 9) * 0.5;
       let x0 = R + 0.35 + (i % 4) * 0.28;
@@ -455,14 +625,14 @@ export const StarshipUpperStage: React.FC<StarshipUpperStageProps> = ({
         y0 = BARREL_H + t * (NOSE_H - 0.5);
         const noseR = R * Math.pow(1 - Math.pow(t, 1.85), 0.62);
         const a = (((i * 13) % 11) - 5) * 0.28;
-        x0 = Math.cos(a) * (noseR + 0.35);
-        z0 = Math.sin(a) * (noseR + 0.35);
+        x0 = Math.cos(a) * (noseR + 0.42);
+        z0 = Math.sin(a) * (noseR + 0.42);
       } else if (zone === 'flap') {
         const side = i % 2 === 0 ? 1 : -1;
         const isFwd = i % 4 < 2;
-        y0 = isFwd ? 36 + (i % 5) * 1.15 : 2.5 + (i % 9) * 1.25;
-        z0 = side * (R + (isFwd ? 1.1 + (i % 3) * 0.85 : 1.6 + (i % 4) * 1.05));
-        x0 = 0.55 + (i % 3) * 0.25;
+        y0 = isFwd ? 35.8 + (i % 6) * 1.05 : 1.8 + (i % 10) * 1.25;
+        z0 = side * (R + (isFwd ? 0.95 + (i % 4) * 0.85 : 1.45 + (i % 5) * 1.08));
+        x0 = 0.85 + (i % 3) * 0.32;
       }
 
       const pal = palette[i % palette.length];
@@ -471,9 +641,9 @@ export const StarshipUpperStage: React.FC<StarshipUpperStageProps> = ({
         y0,
         z0,
         x0,
-        len: 2.6 + (i % 6) * 1.45,
-        rad: 0.045 + (i % 4) * 0.022,
-        speed: 26 + (i % 7) * 5.2,
+        len: 3.4 + (i % 6) * 1.85,
+        rad: 0.052 + (i % 4) * 0.024,
+        speed: 30 + (i % 7) * 5.8,
         phase: (i * 0.6180339) % 1,
         colorHex: pal.hex,
         colorGain: pal.gain,
@@ -496,39 +666,68 @@ export const StarshipUpperStage: React.FC<StarshipUpperStageProps> = ({
     if (sMesh.instanceColor) sMesh.instanceColor.needsUpdate = true;
   }, [sparkDummy, sparkColorTmp, sparkSeeds]);
 
-  const showAscentShock =
-    visuals.showExhaustFX && snapshot.phase === 'MAX_Q_SPACE';
+  const showAscentVaporGroup =
+    visuals.showExhaustFX &&
+    (snapshot.phase === 'LIFTOFF_ASCENT' || snapshot.phase === 'MAX_Q_SPACE');
   const plasma = THREE.MathUtils.clamp(ship.plasmaIntensity, 0, 1);
-  const showReentrySparks = visuals.showExhaustFX && plasma > 0.05;
-  const showSparks = showReentrySparks || showAscentShock;
+  const showReentrySparks = visuals.showExhaustFX && plasma > 0.08;
 
   useFrame(({ clock }) => {
     const t = clock.getElapsedTime();
+    const liveSnap = getLiveSnapshot();
+    const liveAtmo = THREE.MathUtils.clamp(liveSnap.atmosphereFactor, 0, 1);
+    const liveSpeed = liveSnap.displaySpeedKmh;
+    const livePlasma = THREE.MathUtils.clamp(liveSnap.ship.plasmaIntensity, 0, 1);
 
-    if (showAscentShock) {
+    // Prandtl-Glauert Max-Q Supersonic Vapor Cone intensity:
+    // Smoothly forms during LIFTOFF_ASCENT (atmosphereFactor in 0.42..0.88 & speed > 260)
+    // and smoothly dissolves as Starship exits into vacuum during early MAX_Q_SPACE
+    let vaporIntensity = 0;
+    if (visuals.showExhaustFX) {
+      if (liveSnap.phase === 'LIFTOFF_ASCENT' && liveSpeed > 260) {
+        const speedEnv = THREE.MathUtils.smoothstep(liveSpeed, 260, 780);
+        const lowAtmoIn = THREE.MathUtils.smoothstep(liveAtmo, 0.42, 0.56);
+        const highAtmoOut = 1 - THREE.MathUtils.smoothstep(liveAtmo, 0.74, 0.88);
+        vaporIntensity = speedEnv * lowAtmoIn * highAtmoOut;
+      } else if (liveSnap.phase === 'MAX_Q_SPACE' && liveSpeed > 260) {
+        // Tail end of Max-Q condensation mist smoothly vanishing as rocket exits into vacuum
+        vaporIntensity = THREE.MathUtils.smoothstep(liveAtmo, 0.06, 0.34) * 0.78;
+      }
+    }
+
+    if (vaporConeGroupRef.current) {
+      vaporConeGroupRef.current.visible = vaporIntensity > 0.006;
+      const shimmerScale = 0.96 + Math.sin(t * 14.0) * 0.03 + vaporIntensity * 0.08;
+      vaporConeGroupRef.current.scale.set(shimmerScale, 1.0, shimmerScale);
+    }
+
+    if (vaporIntensity > 0.005) {
+      vaporConeMat.uniforms.uTime.value = t;
+      vaporConeMat.uniforms.uIntensity.value = vaporIntensity;
       maxQVaporMat.uniforms.uTime.value = t;
-      maxQVaporMat.uniforms.uIntensity.value = THREE.MathUtils.clamp(
-        snapshot.atmosphereFactor * 1.35,
-        0.2,
-        1.0,
-      );
+      maxQVaporMat.uniforms.uIntensity.value = vaporIntensity * 0.92;
     }
 
-    if (plasma > 0.02) {
+    if (livePlasma > 0.02) {
       plasmaShellMat.uniforms.uTime.value = t;
-      plasmaShellMat.uniforms.uPlasma.value = plasma;
+      plasmaShellMat.uniforms.uPlasma.value = livePlasma;
 
-      plasmaWakeMat.uniforms.uTime.value = t * 1.1;
-      plasmaWakeMat.uniforms.uPlasma.value = plasma * 0.65;
+      plasmaWakeMat.uniforms.uTime.value = t * 1.12;
+      plasmaWakeMat.uniforms.uPlasma.value = livePlasma * 0.82;
+
+      plasmaTailOuterMat.uniforms.uTime.value = t;
+      plasmaTailOuterMat.uniforms.uPlasma.value = livePlasma;
+
+      plasmaTailCoreMat.uniforms.uTime.value = t * 1.18;
+      plasmaTailCoreMat.uniforms.uPlasma.value = livePlasma;
     }
 
-    if (shipRcsRef.current && snapshot.rcsVentIntensity > 0.02) {
+    if (shipRcsRef.current && liveSnap.rcsVentIntensity > 0.02) {
       const pulse = 0.86 + Math.sin(t * 26) * 0.14;
       shipRcsRef.current.scale.set(pulse, 1, 0.92 + Math.cos(t * 20) * 0.1);
     }
 
     // Imperative 60-144 FPS transform sync directly from liveSnapshot (zero React stutter!)
-    const liveSnap = getLiveSnapshot();
     if (liveSnap.ship.attachedToBooster) {
       const lb = liveSnap.booster;
       if (attachedPosRef.current) attachedPosRef.current.position.set(lb.pos.x, lb.pos.y, lb.pos.z);
@@ -541,7 +740,10 @@ export const StarshipUpperStage: React.FC<StarshipUpperStageProps> = ({
 
     const sMesh = sparkMeshRef.current;
     if (sMesh) {
-      if (!showSparks) {
+      const activeReentrySparks = visuals.showExhaustFX && livePlasma > 0.08;
+      const activeAscentStreaks = !activeReentrySparks && vaporIntensity > 0.08;
+
+      if (!activeReentrySparks && !activeAscentStreaks) {
         for (let i = 0; i < SPARK_COUNT; i++) {
           sparkDummy.position.set(0, -999, 0);
           sparkDummy.scale.setScalar(0.0001);
@@ -549,34 +751,33 @@ export const StarshipUpperStage: React.FC<StarshipUpperStageProps> = ({
           sMesh.setMatrixAt(i, sparkDummy.matrix);
         }
         sMesh.instanceMatrix.needsUpdate = true;
-      } else if (showReentrySparks) {
-        // 80 glowing re-entry friction sparks & plasma streaks streaming rapidly off nosecone, belly, and flaps along -X
+      } else if (activeReentrySparks) {
+        // 110 glowing re-entry friction sparks & plasma streaks streaming visibly past flaps, belly, and nose along -X
         for (let i = 0; i < SPARK_COUNT; i++) {
           const sp = sparkSeeds[i];
-          const life = (sp.phase + t * (sp.speed / 22)) % 1;
-          const travel = life * (14 + sp.len * 1.4);
+          const life = (sp.phase + t * (sp.speed / 21)) % 1;
+          const travel = life * (19 + sp.len * 1.85);
           const x = sp.x0 - travel;
-          const y = sp.y0 + Math.sin(t * 7 + i) * 0.35 + life * 1.2;
-          const z = sp.z0 + Math.sign(sp.z0 || 1) * life * 1.85 + Math.cos(t * 6 + i) * 0.25;
+          const y = sp.y0 + Math.sin(t * 8 + i) * 0.38 + life * 1.45;
+          const z = sp.z0 + Math.sign(sp.z0 || 1) * life * (sp.zone === 'flap' ? 2.6 : 1.85) + Math.cos(t * 7 + i) * 0.28;
           const env = Math.sin(life * Math.PI);
-          const streakLen = sp.len * (0.65 + plasma * 0.85) * Math.max(0.15, env);
-          const streakRad = sp.rad * (0.7 + plasma * 0.6) * Math.max(0.12, env);
+          const streakLen = sp.len * (0.75 + livePlasma * 1.05) * Math.max(0.18, env);
+          const streakRad = sp.rad * (0.75 + livePlasma * 0.65) * Math.max(0.14, env);
 
           sparkDummy.position.set(x, y, z);
           // Orient cylinder along -X airflow with subtle pitch/yaw streak angle
-          sparkDummy.rotation.set(0, Math.sign(sp.z0 || 1) * 0.09, Math.PI / 2 - 0.06);
+          sparkDummy.rotation.set(0, Math.sign(sp.z0 || 1) * 0.11, Math.PI / 2 - 0.06);
           sparkDummy.scale.set(streakRad, streakLen, streakRad);
           sparkDummy.updateMatrix();
           sMesh.setMatrixAt(i, sparkDummy.matrix);
 
-          sparkColorTmp.set(sp.colorHex).multiplyScalar(sp.colorGain * (0.55 + plasma * 0.65));
+          sparkColorTmp.set(sp.colorHex).multiplyScalar(sp.colorGain * (0.65 + livePlasma * 0.72));
           sMesh.setColorAt(i, sparkColorTmp);
         }
         sMesh.instanceMatrix.needsUpdate = true;
         if (sMesh.instanceColor) sMesh.instanceColor.needsUpdate = true;
       } else {
-        // Subtle bright supersonic friction streaks during MAX_Q_SPACE streaming down along -Y
-        const atmBoost = THREE.MathUtils.clamp(snapshot.atmosphereFactor * 1.25, 0.25, 1.0);
+        // Subtle supersonic condensation & airflow streaks during Max-Q ascent streaming down along -Y
         for (let i = 0; i < SPARK_COUNT; i++) {
           if (i >= 36) {
             sparkDummy.position.set(0, -999, 0);
@@ -586,10 +787,10 @@ export const StarshipUpperStage: React.FC<StarshipUpperStageProps> = ({
             continue;
           }
           const sp = sparkSeeds[i];
-          const life = (sp.phase + t * 1.95) % 1;
+          const life = (sp.phase + t * 2.15) % 1;
           const angle = (i / 36) * Math.PI * 2 + Math.sin(t * 1.2 + i) * 0.08;
-          const ringR = R + 0.55 + life * 1.35;
-          const y = BARREL_H + NOSE_H * 0.72 - life * 26;
+          const ringR = R + 0.65 + life * 2.4;
+          const y = BARREL_H + NOSE_H * 0.62 - life * 24;
           const x = Math.cos(angle) * ringR;
           const z = Math.sin(angle) * ringR;
           const env = Math.sin(life * Math.PI);
@@ -598,15 +799,15 @@ export const StarshipUpperStage: React.FC<StarshipUpperStageProps> = ({
           sparkDummy.rotation.set(0, 0, 0);
           sparkDummy.scale.set(
             0.032 * env,
-            (2.8 + (i % 4) * 1.1) * env * atmBoost,
+            (2.8 + (i % 4) * 1.15) * env * vaporIntensity,
             0.032 * env,
           );
           sparkDummy.updateMatrix();
           sMesh.setMatrixAt(i, sparkDummy.matrix);
 
           sparkColorTmp
-            .set(i % 3 === 0 ? '#ffaa44' : '#ffffff')
-            .multiplyScalar(1.35 * atmBoost);
+            .set(i % 4 === 0 ? '#dbeafe' : '#ffffff')
+            .multiplyScalar(1.35 * vaporIntensity);
           sMesh.setColorAt(i, sparkColorTmp);
         }
         sMesh.instanceMatrix.needsUpdate = true;
@@ -643,13 +844,18 @@ export const StarshipUpperStage: React.FC<StarshipUpperStageProps> = ({
 
   const shipBody = (
     <group>
-      {/* ===================== GLEAMING SILVER 304L STAINLESS HULL (#e4ebf2) ===================== */}
+      {/* ===================== GLEAMING SILVER 304L STAINLESS HULL ===================== */}
       <mesh position={[0, BARREL_H / 2, 0]} castShadow={!showXRay} receiveShadow={!showXRay}>
         <cylinderGeometry args={[R, R, BARREL_H, 36]} />
         <meshStandardMaterial
           color="#e4ebf2"
-          metalness={0.72}
-          roughness={0.22}
+          map={steelTex?.map}
+          roughnessMap={steelTex?.roughnessMap}
+          bumpMap={steelTex?.bumpMap}
+          bumpScale={0.03}
+          metalness={0.92}
+          roughness={0.26}
+          envMapIntensity={1.4}
           transparent={showXRay}
           opacity={showXRay ? 0.22 : 1}
           depthWrite={!showXRay}
@@ -664,8 +870,13 @@ export const StarshipUpperStage: React.FC<StarshipUpperStageProps> = ({
       >
         <meshStandardMaterial
           color="#e8eff6"
-          metalness={0.74}
-          roughness={0.2}
+          map={steelTex?.map}
+          roughnessMap={steelTex?.roughnessMap}
+          bumpMap={steelTex?.bumpMap}
+          bumpScale={0.03}
+          metalness={0.92}
+          roughness={0.26}
+          envMapIntensity={1.4}
           transparent={showXRay}
           opacity={showXRay ? 0.22 : 1}
           depthWrite={!showXRay}
@@ -808,12 +1019,14 @@ export const StarshipUpperStage: React.FC<StarshipUpperStageProps> = ({
         <mesh position={[0, BARREL_H / 2, 0]} castShadow={!showXRay} receiveShadow={!showXRay}>
           <cylinderGeometry args={[R + 0.055, R + 0.055, BARREL_H, 24, 1, true, 0, Math.PI]} />
           <meshStandardMaterial
-            color="#1a1e24"
-            map={hexTextures?.map}
-            bumpMap={hexTextures?.bumpMap}
-            bumpScale={0.08}
-            roughness={0.82}
-            metalness={0.12}
+            color="#d8dde4"
+            map={tpsTex?.map}
+            roughnessMap={tpsTex?.roughnessMap}
+            bumpMap={tpsTex?.bumpMap}
+            bumpScale={0.06}
+            roughness={0.62}
+            metalness={0.18}
+            envMapIntensity={0.95}
             emissive="#ff6e2e"
             emissiveIntensity={plasma * 0.72}
             transparent={showXRay}
@@ -830,12 +1043,14 @@ export const StarshipUpperStage: React.FC<StarshipUpperStageProps> = ({
           castShadow={!showXRay}
         >
           <meshStandardMaterial
-            color="#1a1e24"
-            map={hexTextures?.map}
-            bumpMap={hexTextures?.bumpMap}
-            bumpScale={0.08}
-            roughness={0.82}
-            metalness={0.12}
+            color="#d8dde4"
+            map={tpsTex?.map}
+            roughnessMap={tpsTex?.roughnessMap}
+            bumpMap={tpsTex?.bumpMap}
+            bumpScale={0.06}
+            roughness={0.62}
+            metalness={0.18}
+            envMapIntensity={0.95}
             emissive="#ff6e2e"
             emissiveIntensity={plasma * 0.85}
             transparent={showXRay}
@@ -874,15 +1089,28 @@ export const StarshipUpperStage: React.FC<StarshipUpperStageProps> = ({
                 </mesh>
                 <mesh position={[-0.08, 0, side * 1.9]} castShadow>
                   <boxGeometry args={[0.32, 5.4, 3.8]} />
-                  <meshStandardMaterial color="#dce4ec" metalness={0.7} roughness={0.24} />
+                  <meshStandardMaterial
+                    color="#dce4ec"
+                    map={steelTex?.map}
+                    roughnessMap={steelTex?.roughnessMap}
+                    bumpMap={steelTex?.bumpMap}
+                    bumpScale={0.025}
+                    metalness={0.92}
+                    roughness={0.26}
+                    envMapIntensity={1.4}
+                  />
                 </mesh>
                 <mesh position={[0.12, 0, side * 1.9]}>
                   <boxGeometry args={[0.14, 5.3, 3.72]} />
                   <meshStandardMaterial
-                    color="#1a1e24"
-                    map={hexTextures?.map}
-                    roughness={0.82}
-                    metalness={0.12}
+                    color="#d8dde4"
+                    map={tpsTex?.map}
+                    roughnessMap={tpsTex?.roughnessMap}
+                    bumpMap={tpsTex?.bumpMap}
+                    bumpScale={0.06}
+                    roughness={0.62}
+                    metalness={0.18}
+                    envMapIntensity={0.95}
                     emissive="#ff6e2e"
                     emissiveIntensity={plasma * 0.82}
                   />
@@ -897,15 +1125,28 @@ export const StarshipUpperStage: React.FC<StarshipUpperStageProps> = ({
                 </mesh>
                 <mesh position={[-0.1, 0, side * 2.85]} castShadow>
                   <boxGeometry args={[0.45, 13.0, 5.7]} />
-                  <meshStandardMaterial color="#dce4ec" metalness={0.7} roughness={0.24} />
+                  <meshStandardMaterial
+                    color="#dce4ec"
+                    map={steelTex?.map}
+                    roughnessMap={steelTex?.roughnessMap}
+                    bumpMap={steelTex?.bumpMap}
+                    bumpScale={0.025}
+                    metalness={0.92}
+                    roughness={0.26}
+                    envMapIntensity={1.4}
+                  />
                 </mesh>
                 <mesh position={[0.16, 0, side * 2.85]}>
                   <boxGeometry args={[0.16, 12.85, 5.6]} />
                   <meshStandardMaterial
-                    color="#1a1e24"
-                    map={hexTextures?.map}
-                    roughness={0.82}
-                    metalness={0.12}
+                    color="#d8dde4"
+                    map={tpsTex?.map}
+                    roughnessMap={tpsTex?.roughnessMap}
+                    bumpMap={tpsTex?.bumpMap}
+                    bumpScale={0.06}
+                    roughness={0.62}
+                    metalness={0.18}
+                    envMapIntensity={0.95}
                     emissive="#ff6e2e"
                     emissiveIntensity={plasma * 0.82}
                   />
@@ -1010,7 +1251,16 @@ export const StarshipUpperStage: React.FC<StarshipUpperStageProps> = ({
         {/* Animated sliding stainless-steel Pez Dispenser door */}
         <mesh position={[-0.08, pezOpen * 2.15, 0]} castShadow>
           <boxGeometry args={[0.14, 2.02, 4.42]} />
-          <meshStandardMaterial color="#d7e0ea" metalness={0.76} roughness={0.22} />
+          <meshStandardMaterial
+            color="#dfe7f0"
+            map={steelTex?.map}
+            roughnessMap={steelTex?.roughnessMap}
+            bumpMap={steelTex?.bumpMap}
+            bumpScale={0.025}
+            metalness={0.92}
+            roughness={0.26}
+            envMapIntensity={1.4}
+          />
         </mesh>
       </group>
 
@@ -1079,91 +1329,128 @@ export const StarshipUpperStage: React.FC<StarshipUpperStageProps> = ({
         ))}
       </group>
 
-      {/* ===================== MAX-Q SOFT FEATHERED GLSL AIRFLOW VAPOR (NO HARD WHITE COLLAR!) ===================== */}
-      {showAscentShock && (
-        <mesh
-          geometry={maxQVaporGeo}
-          position={[0, BARREL_H, 0]}
-          material={maxQVaporMat}
-          frustumCulled={false}
-        />
+      {/* ===================== ATMOSPHERE EXIT: MAX-Q PRANDTL-GLAUERT SUPERSONIC VAPOR CONE ===================== */}
+      {showAscentVaporGroup && (
+        <group ref={vaporConeGroupRef} visible={false}>
+          {/* Flared Prandtl-Glauert Condensation Collar around forward nosecone/shoulder */}
+          <mesh
+            geometry={vaporConeGeo}
+            position={[0, BARREL_H, 0]}
+            material={vaporConeMat}
+            frustumCulled={false}
+          />
+          {/* Soft Feathered Nosecone Compression Mist */}
+          <mesh
+            geometry={maxQVaporGeo}
+            position={[0, BARREL_H, 0]}
+            material={maxQVaporMat}
+            frustumCulled={false}
+          />
+        </group>
       )}
 
-      {/* ===================== VIVID GLSL RE-ENTRY IONIZED PLASMA SHADER ===================== */}
+      {/* ===================== HYPERSONIC RE-ENTRY IONIZED PLASMA SHEATH + METEOR WAKE TAIL ===================== */}
       {plasma > 0.02 && (
         <group>
-          {/* Windward Heatshield Barrel Bow-Shock Plasma Envelope (GLSL FBM + Fresnel) */}
+          {/* Windward Heatshield Barrel Bow-Shock Plasma Envelope (White-Gold -> Magenta-Violet -> Amber) */}
           <mesh
-            position={[0.58, BARREL_H / 2, 0]}
+            position={[0.62, BARREL_H / 2, 0]}
             material={plasmaShellMat}
             frustumCulled={false}
           >
             <cylinderGeometry
-              args={[R + 0.92, R + 1.05, BARREL_H + 3.2, 32, 24, true, -0.22, Math.PI + 0.44]}
+              args={[R + 0.96, R + 1.12, BARREL_H + 3.6, 32, 24, true, -0.24, Math.PI + 0.48]}
             />
           </mesh>
 
-          {/* Outer Ionized Magenta-Orange Sheath */}
+          {/* Outer Electric Magenta-Violet Ionized Bow-Shock Sheath */}
           <mesh
-            position={[1.05, BARREL_H / 2 + 1.5, 0]}
+            position={[1.15, BARREL_H / 2 + 1.5, 0]}
             material={plasmaShellMat}
             frustumCulled={false}
           >
             <cylinderGeometry
-              args={[R + 1.55, R + 1.78, BARREL_H + 6.5, 28, 20, true, -0.28, Math.PI + 0.56]}
+              args={[R + 1.68, R + 1.95, BARREL_H + 7.2, 28, 22, true, -0.32, Math.PI + 0.64]}
             />
           </mesh>
 
           {/* Ogive Nosecone Bow-Shock Plasma Cap */}
           <mesh
             geometry={plasmaNoseGeo}
-            position={[0.55, BARREL_H, 0]}
+            position={[0.58, BARREL_H, 0]}
             rotation={[0, -Math.PI / 2, 0]}
             material={plasmaShellMat}
             frustumCulled={false}
           />
 
-          {/* Soft GLSL Plasma Envelopes around Windward Flap Leading Edges */}
+          {/* Incandescent Plasma Envelopes around Windward Flap Leading Edges */}
           {([-1, 1] as const).map((side) => (
             <group key={`flap-plasma-${side}`}>
               <mesh
-                position={[0.65, 7.5, side * (R + 2.85)]}
+                position={[0.72, 7.5, side * (R + 2.85)]}
                 material={plasmaWakeMat}
                 frustumCulled={false}
               >
-                <cylinderGeometry args={[1.45, 1.75, 13.8, 16, 12, true]} />
+                <cylinderGeometry args={[1.55, 1.92, 14.4, 16, 12, true]} />
               </mesh>
               <mesh
-                position={[0.55, 38.5, side * (R + 1.55)]}
+                position={[0.62, 38.5, side * (R + 1.55)]}
                 material={plasmaWakeMat}
                 frustumCulled={false}
               >
-                <cylinderGeometry args={[1.1, 1.35, 6.2, 16, 8, true]} />
+                <cylinderGeometry args={[1.18, 1.48, 6.6, 16, 8, true]} />
               </mesh>
             </group>
           ))}
 
-          {/* Trailing Soft GLSL Ionized Plasma Wake */}
+          {/* Streaming Hypersonic Meteor Plasma Wake Tail (Outer Wide Ionized Envelope trailing -X) */}
           <mesh
-            position={[-5.2, BARREL_H / 2 + 2, 0]}
-            rotation={[0, 0, Math.PI / 2]}
-            material={plasmaWakeMat}
+            position={[-28.5, BARREL_H / 2 + 4.5, 0]}
+            rotation={[0, 0, -Math.PI / 2]}
+            material={plasmaTailOuterMat}
             frustumCulled={false}
           >
-            <cylinderGeometry args={[2.2, 7.8, 18, 24, 16, true]} />
+            <cylinderGeometry args={[7.8, 1.9, 54, 28, 24, true]} />
+          </mesh>
+
+          {/* Streaming Hypersonic Meteor Plasma Wake Tail (Inner Bright Magenta-Amber Core) */}
+          <mesh
+            position={[-19.0, BARREL_H / 2 + 3.0, 0]}
+            rotation={[0, 0, -Math.PI / 2]}
+            material={plasmaTailCoreMat}
+            frustumCulled={false}
+          >
+            <cylinderGeometry args={[4.4, 0.9, 36, 22, 18, true]} />
+          </mesh>
+
+          {/* Secondary Aft-Flap & Nosecone Trailing Plasma Ribbons (visible from wide orbital camera angles) */}
+          <mesh
+            position={[-16.5, BARREL_H + 8.0, 0]}
+            rotation={[0, 0, -Math.PI / 2 + 0.08]}
+            material={plasmaTailCoreMat}
+            frustumCulled={false}
+          >
+            <cylinderGeometry args={[2.8, 0.55, 32, 18, 14, true]} />
           </mesh>
 
           <pointLight
             position={[9, 24, 0]}
-            color="#ff7a3d"
-            intensity={145 * plasma}
-            distance={105}
-            decay={1.75}
+            color="#ff66b2"
+            intensity={185 * plasma}
+            distance={125}
+            decay={1.65}
+          />
+          <pointLight
+            position={[-14, 22, 0]}
+            color="#d946ef"
+            intensity={95 * plasma}
+            distance={110}
+            decay={1.7}
           />
         </group>
       )}
 
-      {/* ===================== 80-PARTICLE GLOWING FRICTION SPARK & PLASMA STREAK SHOWER ===================== */}
+      {/* ===================== 110-PARTICLE GLOWING FRICTION SPARK & PLASMA STREAK SHOWER ===================== */}
       <instancedMesh
         ref={sparkMeshRef}
         args={[undefined, undefined, SPARK_COUNT]}
@@ -1174,7 +1461,7 @@ export const StarshipUpperStage: React.FC<StarshipUpperStageProps> = ({
           color="#ffffff"
           toneMapped={false}
           transparent
-          opacity={showReentrySparks ? 0.88 : 0.55}
+          opacity={showReentrySparks ? 0.94 : 0.58}
           blending={THREE.AdditiveBlending}
           depthWrite={false}
         />

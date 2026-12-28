@@ -9,6 +9,7 @@ import {
 } from '../sim/types';
 import { getLiveSnapshot } from '../store/useSimStore';
 import { BoosterExhaustFX } from './ExhaustFX';
+import { getSteel304LTextures } from './pbrTextures';
 
 export interface SuperHeavyBoosterProps {
   snapshot: SimSnapshot;
@@ -207,6 +208,7 @@ export const SuperHeavyBooster: React.FC<SuperHeavyBoosterProps> = ({
   const rcsPlumeRef = useRef<THREE.Group>(null);
   const rootPosRef = useRef<THREE.Group>(null);
   const comPivotRef = useRef<THREE.Group>(null);
+  const steelTex = useMemo(() => getSteel304LTextures(), []);
 
   // Accurate 33-Raptor layout: 20 outer + 10 middle + 3 center gimbaling
   const raptors = useMemo<RaptorPos[]>(() => {
@@ -390,9 +392,14 @@ export const SuperHeavyBooster: React.FC<SuperHeavyBoosterProps> = ({
             <mesh position={[0, 10, 0]} castShadow={!showXRay} receiveShadow={!showXRay}>
               <cylinderGeometry args={[R, R, 20, 36]} />
               <meshStandardMaterial
-                color="#c8d2dc"
-                metalness={0.72}
-                roughness={0.27}
+                color="#cfd8e2"
+                map={steelTex?.map}
+                roughnessMap={steelTex?.roughnessMap}
+                bumpMap={steelTex?.bumpMap}
+                bumpScale={0.035}
+                metalness={0.92}
+                roughness={0.28}
+                envMapIntensity={1.35}
                 transparent={showXRay}
                 opacity={showXRay ? 0.2 : 1}
                 depthWrite={!showXRay}
@@ -403,14 +410,58 @@ export const SuperHeavyBooster: React.FC<SuperHeavyBoosterProps> = ({
             <mesh position={[0, 44, 0]} castShadow={!showXRay} receiveShadow={!showXRay}>
               <cylinderGeometry args={[R, R, 48, 36]} />
               <meshStandardMaterial
-                color="#dce4ec"
-                metalness={0.72}
-                roughness={0.25}
+                color="#e4ebf2"
+                map={steelTex?.map}
+                roughnessMap={steelTex?.roughnessMap}
+                bumpMap={steelTex?.bumpMap}
+                bumpScale={0.035}
+                metalness={0.92}
+                roughness={0.28}
+                envMapIntensity={1.35}
                 transparent={showXRay}
                 opacity={showXRay ? 0.2 : 1}
                 depthWrite={!showXRay}
               />
             </mesh>
+
+            {/* Subtle Cryo Frost Band near LOX Tank Section (y = 7..30m, feathered edges) */}
+            {!showXRay && fuelFrac > 0.08 && (
+              <group>
+                <mesh position={[0, 18.5, 0]}>
+                  <cylinderGeometry args={[R + 0.016, R + 0.016, 17, 36, 1, true]} />
+                  <meshStandardMaterial
+                    color="#eef6ff"
+                    metalness={0.05}
+                    roughness={0.86}
+                    transparent
+                    opacity={0.15 * fuelFrac}
+                    depthWrite={false}
+                  />
+                </mesh>
+                <mesh position={[0, 28.5, 0]}>
+                  <cylinderGeometry args={[R + 0.015, R + 0.015, 3, 36, 1, true]} />
+                  <meshStandardMaterial
+                    color="#eef6ff"
+                    metalness={0.05}
+                    roughness={0.86}
+                    transparent
+                    opacity={0.065 * fuelFrac}
+                    depthWrite={false}
+                  />
+                </mesh>
+                <mesh position={[0, 8.5, 0]}>
+                  <cylinderGeometry args={[R + 0.015, R + 0.015, 3, 36, 1, true]} />
+                  <meshStandardMaterial
+                    color="#eef6ff"
+                    metalness={0.05}
+                    roughness={0.86}
+                    transparent
+                    opacity={0.065 * fuelFrac}
+                    depthWrite={false}
+                  />
+                </mesh>
+              </group>
+            )}
           </group>
 
           {/* Internal X-Ray Cutaway Propellant Tanks (LOX lower + CH4 upper) */}
@@ -540,9 +591,14 @@ export const SuperHeavyBooster: React.FC<SuperHeavyBoosterProps> = ({
             <mesh key={side} position={[side * (R + 0.18), 34, 0]} castShadow={!showXRay}>
               <boxGeometry args={[0.42, 60, 0.78]} />
               <meshStandardMaterial
-                color="#ccd6e0"
-                metalness={0.7}
-                roughness={0.25}
+                color="#d8e0e8"
+                map={steelTex?.map}
+                roughnessMap={steelTex?.roughnessMap}
+                bumpMap={steelTex?.bumpMap}
+                bumpScale={0.025}
+                metalness={0.9}
+                roughness={0.28}
+                envMapIntensity={1.3}
                 transparent={showXRay}
                 opacity={showXRay ? 0.25 : 1}
                 depthWrite={!showXRay}
@@ -668,7 +724,7 @@ export const SuperHeavyBooster: React.FC<SuperHeavyBoosterProps> = ({
             )}
           </group>
 
-          {/* ===================== 4 METALLIC WAFFLE GRID FINS (y = 66.5m, Clickable -> 'gridfins') ===================== */}
+          {/* ===================== 4 DARK TITANIUM WAFFLE GRID FINS (y = 66.5m, Clickable -> 'gridfins') ===================== */}
           <group
             position={[0, SIM_CONSTANTS.GRID_FIN_LOCAL_Y, 0]}
             onClick={(e) => {
@@ -687,7 +743,12 @@ export const SuperHeavyBooster: React.FC<SuperHeavyBoosterProps> = ({
               <group key={idx} rotation={[0, angle, 0]}>
                 <mesh position={[R + 0.35, 0, 0]} castShadow>
                   <boxGeometry args={[1.1, 1.35, 1.1]} />
-                  <meshStandardMaterial color="#677380" metalness={0.68} roughness={0.34} />
+                  <meshStandardMaterial
+                    color="#2f353f"
+                    metalness={0.84}
+                    roughness={0.36}
+                    envMapIntensity={1.15}
+                  />
                 </mesh>
                 <group
                   position={[R + 0.9, 0, 0]}
@@ -696,9 +757,10 @@ export const SuperHeavyBooster: React.FC<SuperHeavyBoosterProps> = ({
                   <mesh position={[2.25, 0, 0]} castShadow>
                     <boxGeometry args={[4.5, 0.34, 3.1]} />
                     <meshStandardMaterial
-                      color="#5e6a77"
-                      metalness={0.72}
+                      color="#383f49"
+                      metalness={0.86}
                       roughness={0.34}
+                      envMapIntensity={1.2}
                       emissive="#ff7b24"
                       emissiveIntensity={showEntryHeating ? 0.65 : 0}
                     />
@@ -706,13 +768,23 @@ export const SuperHeavyBooster: React.FC<SuperHeavyBoosterProps> = ({
                   {[-0.95, 0, 0.95].map((wz) => (
                     <mesh key={`wz-${wz}`} position={[2.25, 0, wz]}>
                       <boxGeometry args={[4.3, 0.42, 0.12]} />
-                      <meshStandardMaterial color="#7d8996" metalness={0.72} roughness={0.32} />
+                      <meshStandardMaterial
+                        color="#4b5461"
+                        metalness={0.86}
+                        roughness={0.32}
+                        envMapIntensity={1.2}
+                      />
                     </mesh>
                   ))}
                   {[0.9, 1.8, 2.7, 3.6].map((wx) => (
                     <mesh key={`wx-${wx}`} position={[wx, 0, 0]}>
                       <boxGeometry args={[0.12, 0.42, 2.95]} />
-                      <meshStandardMaterial color="#7d8996" metalness={0.72} roughness={0.32} />
+                      <meshStandardMaterial
+                        color="#4b5461"
+                        metalness={0.86}
+                        roughness={0.32}
+                        envMapIntensity={1.2}
+                      />
                     </mesh>
                   ))}
                 </group>
@@ -785,12 +857,25 @@ export const SuperHeavyBooster: React.FC<SuperHeavyBoosterProps> = ({
                   <mesh castShadow>
                     <cylinderGeometry args={[0.28, 0.52, 1.15, 12, 1, true]} />
                     <meshStandardMaterial
-                      color={highlightInner ? '#e0f2fe' : '#39424e'}
+                      color={highlightInner ? '#e0f2fe' : '#4a484e'}
                       emissive={highlightInner ? '#38bdf8' : '#000000'}
                       emissiveIntensity={highlightInner ? 0.9 : 0}
-                      metalness={0.74}
-                      roughness={0.34}
+                      metalness={0.88}
+                      roughness={0.32}
+                      envMapIntensity={1.25}
                       side={THREE.DoubleSide}
+                    />
+                  </mesh>
+                  {/* Copper-Inconel regenerative cooling manifold collar */}
+                  <mesh position={[0, 0.36, 0]}>
+                    <cylinderGeometry args={[0.31, 0.35, 0.24, 12]} />
+                    <meshStandardMaterial
+                      color={highlightInner ? '#bae6fd' : '#b87344'}
+                      emissive={highlightInner ? '#38bdf8' : '#000000'}
+                      emissiveIntensity={highlightInner ? 0.7 : 0}
+                      metalness={0.88}
+                      roughness={0.26}
+                      envMapIntensity={1.25}
                     />
                   </mesh>
                   {isLit && booster.throttle > 0.02 && (

@@ -1,15 +1,18 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   SlidersHorizontal,
   Activity,
   BookOpen,
   Rocket,
   Box,
+  Volume2,
+  VolumeX,
 } from 'lucide-react';
 import {
   MISSION_PHASES,
   type SimSnapshot,
 } from '../sim/types';
+import { rocketAudio } from '../audio/rocketAudio';
 
 export interface TopMissionBarProps {
   snapshot: SimSnapshot;
@@ -37,6 +40,17 @@ export const TopMissionBar: React.FC<TopMissionBarProps> = ({
   onOpenInspector,
   onOpenPrinciples,
 }) => {
+  const [soundEnabled, setSoundEnabled] = useState<boolean>(() =>
+    rocketAudio.isEnabled(),
+  );
+
+  const handleToggleSound = () => {
+    const next = !soundEnabled;
+    rocketAudio.unlock();
+    rocketAudio.setEnabled(next);
+    setSoundEnabled(next);
+  };
+
   const currentPhaseMeta = MISSION_PHASES.find((p) => p.id === snapshot.phase);
 
   const isStandby = !snapshot.hasLaunched;
@@ -93,8 +107,24 @@ export const TopMissionBar: React.FC<TopMissionBarProps> = ({
         </span>
       </div>
 
-      {/* Right: 4 Sleek Tactile Aerospace Pill Buttons */}
+      {/* Right: Sleek Tactile Aerospace Pill Buttons */}
       <nav aria-label="Công cụ chính" className="flex shrink-0 items-center gap-2">
+        <button
+          type="button"
+          onClick={handleToggleSound}
+          aria-pressed={soundEnabled}
+          aria-label={soundEnabled ? 'Tắt âm thanh động cơ' : 'Bật âm thanh động cơ'}
+          title="Bật/tắt âm thanh"
+          className={`${soundEnabled ? 'pill-btn' : 'pill-btn opacity-70'} h-8 px-2.5 text-xs font-medium`}
+        >
+          {soundEnabled ? (
+            <Volume2 className="h-3.5 w-3.5" />
+          ) : (
+            <VolumeX className="h-3.5 w-3.5" />
+          )}
+          <span className="hidden xl:inline">Âm thanh</span>
+        </button>
+
         <button
           type="button"
           onClick={onOpenInspector}

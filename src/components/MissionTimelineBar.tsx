@@ -21,6 +21,7 @@ import {
   type SimSnapshot,
   type VisualOptions,
 } from '../sim/types';
+import { rocketAudio } from '../audio/rocketAudio';
 
 export interface MissionTimelineBarProps {
   snapshot: SimSnapshot;
@@ -392,7 +393,13 @@ export const MissionTimelineBar: React.FC<MissionTimelineBarProps> = ({
   const showStarlink =
     snapshot.phase === 'ORBIT_STARLINK' || snapshot.ship.deployedStarlinkCount > 0;
 
+  const handleLaunchClick = () => {
+    rocketAudio.unlock();
+    onLaunch();
+  };
+
   const handlePlayPause = () => {
+    rocketAudio.unlock();
     if (isStandby) {
       onLaunch();
     } else {
@@ -407,7 +414,7 @@ export const MissionTimelineBar: React.FC<MissionTimelineBarProps> = ({
         <div className="pointer-events-none absolute right-5 bottom-full z-20 mb-4 flex justify-end">
           <button
             type="button"
-            onClick={onLaunch}
+            onClick={handleLaunchClick}
             className="liquid-glass-cta pointer-events-auto inline-flex items-center gap-2.5 rounded-full px-6 py-2.5 text-xs font-bold tracking-[0.12em] text-white uppercase transition-all duration-200 ease-out hover:-translate-y-0.5 active:translate-y-0 active:scale-[0.94] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/80"
           >
             <Rocket className="relative z-10 h-4 w-4 drop-shadow-[0_1px_4px_rgba(0,0,0,0.4)]" />
@@ -456,7 +463,10 @@ export const MissionTimelineBar: React.FC<MissionTimelineBarProps> = ({
                   <button
                     key={phase.id}
                     type="button"
-                    onClick={() => onJumpPhase(phase.id)}
+                    onClick={() => {
+                      rocketAudio.unlock();
+                      onJumpPhase(phase.id);
+                    }}
                     title={`${num}. ${phase.title}`}
                     className={`group relative z-10 flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] transition-all duration-200 ease-out active:scale-[0.94] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-white/60 ${
                       isCurrent

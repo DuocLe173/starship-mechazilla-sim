@@ -1,11 +1,13 @@
-import React, { useEffect, useMemo, useRef } from 'react';
+import React, { Suspense, useEffect, useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
+import { useTexture } from '@react-three/drei';
 import * as THREE from 'three';
 import {
   SIM_CONSTANTS,
   type InspectablePartId,
   type SimSnapshot,
 } from '../sim/types';
+import { getSeamlessNoiseTexture } from './noiseTexture';
 
 export interface StarbaseTerrainProps {
   snapshot: SimSnapshot;
@@ -13,580 +15,206 @@ export interface StarbaseTerrainProps {
 }
 
 const TERRAIN_VERTEX_SHADER = `
+  #include <common>
+  #include <logdepthbuf_pars_vertex>
   varying vec3 vWorldPos;
   void main() {
     vec4 worldPosition = modelMatrix * vec4(position, 1.0);
     vWorldPos = worldPosition.xyz;
     gl_Position = projectionMatrix * viewMatrix * worldPosition;
+    #include <logdepthbuf_vertex>
   }
 `;
 
 const TERRAIN_FRAGMENT_SHADER = `
+  #include <common>
+  #include <logdepthbuf_pars_fragment>
   uniform float uTime;
   uniform float uAtmosphere;
   uniform vec3 uHorizonColor;
+  uniform sampler2D uNoiseTex;
   varying vec3 vWorldPos;
-
-  float hash21(vec2 p) {
-    p = fract(p * vec2(123.34, 456.21));
-    p += dot(p, p + 45.32);
-    return fract(p.x * p.y);
-  }
-
-  float valueNoise(vec2 p) {
-    vec2 i = floor(p);
-    vec2 f = fract(p);
-    vec2 u = f * f * (3.0 - 2.0 * f);
-    float a = hash21(i);
-    float b = hash21(i + vec2(1.0, 0.0));
-    float c = hash21(i + vec2(0.0, 1.0));
-    float d = hash21(i + vec2(1.0, 1.0));
-    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
-  }
-
-  float fbm(vec2 p) {
-    float v = 0.0;
-    float a = 0.5;
-    mat2 rot = mat2(0.80, -0.60, 0.60, 0.80);
-    for (int i = 0; i < 4; i++) {
-      v += a * valueNoise(p);
-      p = rot * p * 2.03 + vec2(17.1, 31.7);
-      a *= 0.5;
-    }
-    return v;
-  }
 
   void main() {
     vec2 p = vWorldPos.xz;
     float dist = length(p);
+    vec3 viewDir = normalize(cameraPosition - vWorldPos);
+    vec3 sunDir = normalize(vec3(260.0, 115.0, 190.0));
+
+    // Hardware-sampled macro/mid noise (1 fetch instead of 20 FBM loops!)
+    vec4 nMacro = texture2D(uNoiseTex, p * 0.00085);
+    vec4 nMid   = texture2D(uNoiseTex, p * 0.0046 + vec2(0.31, -0.17));
 
     // Natural wavy Boca Chica shoreline (x = shoreX)
-    float shoreNoise = (fbm(p * 0.0022) - 0.5) * 32.0;
+    float shoreNoise = (nMacro.r - 0.5) * 42.0 + (nMid.r - 0.5) * 12.0;
     float shoreX = 240.0 + sin(p.y * 0.004) * 55.0 + sin(p.y * 0.011) * 20.0 + shoreNoise;
     float signedShore = p.x - shoreX; // < 0: land, > 0: Gulf of Mexico ocean
 
-    // ===================== LAND: BOCA CHICA COASTAL DESERT PLAIN =====================
-    float macroNoise = fbm(p * 0.0035);
-    float midNoise = fbm(p * 0.018);
-    float fineNoise = valueNoise(p * 0.14);
+    float waterMask = smoothstep(-2.2, 5.8, signedShore);
+    float detailFade = 1.0 - smoothstep(180.0, 1400.0, dist);
 
-    // Sandy-tan desert base with subtle dune variation
-    vec3 sandLight = vec3(0.75, 0.66, 0.53);
-    vec3 sandMid   = vec3(0.62, 0.53, 0.40);
-    vec3 sandDark  = vec3(0.51, 0.43, 0.32);
-    vec3 landCol = mix(sandDark, sandMid, smoothstep(0.22, 0.72, macroNoise));
-    landCol = mix(landCol, sandLight, smoothstep(0.45, 0.82, midNoise) * 0.65);
+    vec3 landCol = vec3(0.0);
+    vec3 oceanCol = vec3(0.0);
 
-    // Subtle wind-swept dune ripples
-    float duneRipple = sin(p.x * 0.032 + p.y * 0.014 + macroNoise * 5.0) * 0.5 + 0.5;
-    landCol += (duneRipple - 0.5) * 0.05;
+    // ===================== BRANCH 1: LAND (ONLY EVALUATED ON LAND/SHORE PIXELS) =====================
+    if (waterMask < 0.995) {
+      float macroNoise = nMacro.r;
+      float midNoise   = nMid.r;
+      float fineNoise  = nMid.g;
 
-    // Dry coastal scrub grass patches
-    float scrubMask = smoothstep(0.54, 0.74, fbm(p * 0.011 + vec2(4.2, -9.1)));
-    scrubMask *= smoothstep(-25.0, -90.0, signedShore); // keep beach clear of scrub
-    vec3 scrubCol = mix(vec3(0.42, 0.45, 0.29), vec3(0.49, 0.47, 0.31), fineNoise);
-    landCol = mix(landCol, scrubCol, scrubMask * 0.58);
+      // Instant directional dune normal from precomputed texture derivatives (B, A)
+      vec2 gradM = (nMacro.ba * 2.0 - 1.0);
+      vec2 gradF = (nMid.ba * 2.0 - 1.0);
+      float reliefStrength = 0.72 * (1.0 - smoothstep(900.0, 5200.0, dist) * 0.65);
+      vec2 landSlope = (gradM * 0.65 + gradF * 0.35) * reliefStrength;
+      vec3 landNormal = normalize(vec3(-landSlope.x, 1.0, -landSlope.y));
 
-    // Fine surface grain near pad
-    float detailFade = 1.0 - smoothstep(180.0, 900.0, dist);
-    landCol += (fineNoise - 0.5) * 0.045 * detailFade;
+      // Warm Golden Hour coastal sand dunes
+      vec3 sandLight = vec3(0.82, 0.68, 0.50);
+      vec3 sandMid   = vec3(0.67, 0.53, 0.37);
+      vec3 sandDark  = vec3(0.51, 0.40, 0.28);
+      landCol = mix(sandDark, sandMid, smoothstep(0.24, 0.72, macroNoise));
+      landCol = mix(landCol, sandLight, smoothstep(0.42, 0.80, midNoise) * 0.68);
 
-    // Highway 4 access road running West along z ~ -55
-    float roadCenterZ = -55.0 + sin(p.x * 0.0045) * 8.0 * smoothstep(-80.0, -350.0, p.x);
-    float roadDistZ = abs(p.y - roadCenterZ);
-    float roadActiveX = smoothstep(-35.0, -75.0, p.x) * (1.0 - smoothstep(2200.0, 3400.0, -p.x));
-    float roadMask = (1.0 - smoothstep(4.8, 6.2, roadDistZ)) * roadActiveX;
-    vec3 asphaltCol = vec3(0.32, 0.31, 0.29) + (fineNoise - 0.5) * 0.03;
-    // Dashed yellow centerline
-    float dash = step(0.45, fract(p.x * 0.06));
-    float centerStripe = (1.0 - smoothstep(0.18, 0.36, roadDistZ)) * dash * roadActiveX;
-    asphaltCol = mix(asphaltCol, vec3(0.88, 0.72, 0.18), centerStripe * 0.85);
-    // Gravel shoulders
-    float shoulderMask = (1.0 - smoothstep(6.0, 9.2, roadDistZ)) * roadActiveX * (1.0 - roadMask);
-    landCol = mix(landCol, vec3(0.66, 0.61, 0.52), shoulderMask * 0.65);
-    landCol = mix(landCol, asphaltCol, roadMask);
+      // Pale crusty Boca Chica salt flats in low-lying inland basins
+      float saltFlatMask = smoothstep(0.60, 0.78, nMacro.g) * smoothstep(-60.0, -170.0, signedShore);
+      vec3 saltCol = vec3(0.79, 0.74, 0.65) + (fineNoise - 0.5) * 0.05;
+      landCol = mix(landCol, saltCol, saltFlatMask * 0.62);
 
-    // Sunlit Concrete Launch Pad Apron (dist < 95m around Stage 0)
-    float padApronMask = 1.0 - smoothstep(78.0, 96.0, dist);
-    vec3 concreteCol = vec3(0.71, 0.70, 0.67) + (midNoise - 0.5) * 0.04;
-    // Subtle concrete expansion joints near pad
-    vec2 gridUv = abs(fract(p * 0.08) - 0.5);
-    float jointLine = 1.0 - smoothstep(0.47, 0.495, max(gridUv.x, gridUv.y));
-    concreteCol *= 1.0 - (1.0 - jointLine) * 0.06 * detailFade;
-    landCol = mix(landCol, concreteCol, padApronMask);
+      // Dark olive-green tidal wetlands & chaparral scrub patches
+      float scrubMask = smoothstep(0.47, 0.72, midNoise * 0.65 + nMacro.g * 0.35)
+        * smoothstep(-28.0, -95.0, signedShore)
+        * (1.0 - saltFlatMask * 0.75);
+      vec3 oliveDark  = vec3(0.22, 0.27, 0.16);
+      vec3 chaparral  = vec3(0.36, 0.38, 0.22);
+      vec3 scrubCol = mix(oliveDark, chaparral, smoothstep(0.25, 0.78, fineNoise));
+      landCol = mix(landCol, scrubCol, scrubMask * 0.72);
 
-    // ===================== SHORELINE: BRIGHT SANDY BEACH + OCEAN SURF FOAM =====================
-    float beachBand = smoothstep(-58.0, -14.0, signedShore) * (1.0 - smoothstep(0.0, 8.0, signedShore));
-    vec3 brightBeach = vec3(0.84, 0.76, 0.62) + (fineNoise - 0.5) * 0.035;
-    landCol = mix(landCol, brightBeach, beachBand * 0.88);
+      // Fine surface grain near pad
+      landCol += (fineNoise - 0.5) * 0.055 * detailFade;
 
-    // Wet sand right at water edge
-    float wetSand = smoothstep(-9.0, 1.5, signedShore) * (1.0 - smoothstep(1.5, 6.0, signedShore));
-    landCol = mix(landCol, vec3(0.64, 0.56, 0.44), wetSand * 0.55);
+      // Highway 4 access road running West along z ~ -55
+      float roadCenterZ = -55.0 + sin(p.x * 0.0045) * 8.0 * smoothstep(-80.0, -350.0, p.x);
+      float roadDistZ = abs(p.y - roadCenterZ);
+      float roadActiveX = smoothstep(-35.0, -75.0, p.x) * (1.0 - smoothstep(2200.0, 3400.0, -p.x));
+      float roadMask = (1.0 - smoothstep(4.8, 6.2, roadDistZ)) * roadActiveX;
+      vec3 asphaltCol = vec3(0.30, 0.28, 0.25) + (fineNoise - 0.5) * 0.035;
+      float dash = step(0.45, fract(p.x * 0.06));
+      float centerStripe = (1.0 - smoothstep(0.18, 0.36, roadDistZ)) * dash * roadActiveX;
+      asphaltCol = mix(asphaltCol, vec3(0.92, 0.74, 0.20), centerStripe * 0.85);
+      float shoulderMask = (1.0 - smoothstep(6.0, 9.6, roadDistZ)) * roadActiveX * (1.0 - roadMask);
+      landCol = mix(landCol, vec3(0.66, 0.58, 0.46), shoulderMask * 0.70);
+      landCol = mix(landCol, asphaltCol, roadMask);
 
-    // ===================== OCEAN: SUNLIT GULF OF MEXICO =====================
-    float depthFactor = smoothstep(0.0, 420.0, signedShore);
-    vec3 shallowWater = vec3(0.176, 0.427, 0.600); // #2d6d99
-    vec3 deepWater    = vec3(0.114, 0.322, 0.478); // #1d527a
-    vec3 oceanCol = mix(shallowWater, deepWater, depthFactor);
+      // Sunlit Concrete Launch Pad Apron (dist < 95m around Stage 0)
+      float padApronMask = 1.0 - smoothstep(78.0, 96.0, dist);
+      vec3 concreteCol = vec3(0.75, 0.70, 0.63) + (midNoise - 0.5) * 0.045;
+      vec2 gridUv = abs(fract(p * 0.08) - 0.5);
+      float jointLine = 1.0 - smoothstep(0.47, 0.495, max(gridUv.x, gridUv.y));
+      concreteCol *= 1.0 - (1.0 - jointLine) * 0.06 * detailFade;
+      landCol = mix(landCol, concreteCol, padApronMask);
 
-    // Animated wave shimmer
-    float wave1 = sin(p.x * 0.085 - uTime * 1.15 + sin(p.y * 0.025) * 2.2);
-    float wave2 = cos(p.x * 0.042 + p.y * 0.055 - uTime * 0.85);
-    float waveNoise = valueNoise(p * 0.04 + vec2(-uTime * 0.18, uTime * 0.09));
-    float shimmer = (wave1 * 0.35 + wave2 * 0.35 + (waveNoise - 0.5) * 0.6) * (1.0 - smoothstep(400.0, 4200.0, dist));
-    oceanCol += vec3(0.045, 0.075, 0.095) * shimmer;
+      float flatEngineered = clamp(padApronMask + roadMask, 0.0, 1.0);
+      vec3 effectiveLandNormal = normalize(mix(landNormal, vec3(0.0, 1.0, 0.0), flatEngineered * 0.92));
 
-    // Subtle sunlit ocean specular glint toward sun (+X, +Z)
-    vec3 viewDir = normalize(cameraPosition - vWorldPos);
-    vec3 sunDir = normalize(vec3(220.0, 260.0, 180.0));
-    vec3 waveNormal = normalize(vec3(wave1 * 0.055, 1.0, wave2 * 0.055));
-    vec3 halfVec = normalize(sunDir + viewDir);
-    float spec = pow(max(dot(waveNormal, halfVec), 0.0), 48.0);
-    oceanCol += vec3(0.42, 0.40, 0.34) * spec * (1.0 - smoothstep(300.0, 5500.0, dist));
+      // Golden sandy beach & moist wet sand swash edge
+      float beachBand = smoothstep(-58.0, -14.0, signedShore) * (1.0 - smoothstep(0.0, 8.0, signedShore));
+      vec3 brightBeach = vec3(0.88, 0.75, 0.56) + (fineNoise - 0.5) * 0.04;
+      landCol = mix(landCol, brightBeach, beachBand * 0.85);
 
-    // Blend land -> ocean cleanly across shoreline
-    float waterMask = smoothstep(-2.0, 5.5, signedShore);
+      float wetSand = smoothstep(-10.0 + (nMid.g - 0.5) * 4.0, 1.5, signedShore) * (1.0 - smoothstep(1.5, 6.5, signedShore));
+      landCol = mix(landCol, vec3(0.47, 0.38, 0.28), wetSand * 0.68);
+
+      // Directional Golden Hour sun shading + sky fill
+      float landNdl = max(dot(effectiveLandNormal, sunDir), 0.0);
+      vec3 landLighting = vec3(0.44, 0.52, 0.64) * 0.48 + vec3(1.18, 0.94, 0.72) * (0.42 + landNdl * 0.82);
+      landCol *= landLighting;
+
+      vec3 halfVecLand = normalize(sunDir + viewDir);
+      float wetSpec = pow(max(dot(effectiveLandNormal, halfVecLand), 0.0), 36.0) * wetSand * 0.22;
+      landCol += vec3(1.0, 0.80, 0.56) * wetSpec;
+    }
+
+    // ===================== BRANCH 2: OCEAN (ONLY EVALUATED ON OCEAN/SHORE PIXELS, 2 FETCHES!) =====================
+    if (waterMask > 0.005) {
+      // 2 rotated hardware-sampled FBM wave layers (ZERO parallel striping, ZERO finite-diff loops!)
+      mat2 swellRot = mat2(0.866, -0.500, 0.500, 0.866);
+      mat2 chopRot  = mat2(0.643,  0.766, -0.766, 0.643);
+      vec4 w1 = texture2D(uNoiseTex, (swellRot * p) * 0.0036 + vec2(-uTime * 0.016, uTime * 0.008));
+      vec4 w2 = texture2D(uNoiseTex, (chopRot  * p) * 0.0115 + vec2(uTime * 0.024, -uTime * 0.019));
+
+      float hC = w1.r * 0.65 + w2.g * 0.35;
+      vec2 g1 = (w1.ba * 2.0 - 1.0);
+      vec2 g2 = (w2.ba * 2.0 - 1.0);
+      float waveSlope = 0.52 * (1.0 - smoothstep(650.0, 5600.0, dist) * 0.72);
+      vec2 wSlope = (g1 * 0.65 + g2 * 0.45) * waveSlope;
+      vec3 waveNormal = normalize(vec3(-wSlope.x, 1.0, -wSlope.y));
+
+      float depthFactor = smoothstep(0.0, 380.0, signedShore + (hC - 0.5) * 18.0);
+      vec3 shallowTurquoise = vec3(0.10, 0.42, 0.49);
+      vec3 deepGulfWater    = vec3(0.035, 0.145, 0.265);
+      vec3 waterBody = mix(shallowTurquoise, deepGulfWater, depthFactor);
+
+      // Schlick Fresnel Golden Hour sky reflection
+      float NdotV = max(dot(waveNormal, viewDir), 0.0);
+      float fresnel = 0.02 + 0.98 * pow(1.0 - NdotV, 5.0);
+      vec3 reflDir = reflect(-viewDir, waveNormal);
+      float reflH = clamp(reflDir.y, 0.0, 1.0);
+      vec3 skyReflect = mix(uHorizonColor, vec3(0.427, 0.627, 0.800), smoothstep(0.0, 0.26, reflH));
+      skyReflect = mix(skyReflect, vec3(0.122, 0.310, 0.541), smoothstep(0.22, 0.78, reflH));
+      float reflSun = max(dot(reflDir, sunDir), 0.0);
+      skyReflect += vec3(0.48, 0.28, 0.12) * pow(reflSun, 7.0);
+
+      oceanCol = mix(waterBody, skyReflect, clamp(fresnel * 0.86 + 0.06, 0.0, 0.95));
+
+      // Sparkling Golden Hour sun glitter
+      vec3 halfVec = normalize(sunDir + viewDir);
+      float ndh = max(dot(waveNormal, halfVec), 0.0);
+      float specBroad = pow(ndh, 28.0);
+      float specSparkle = pow(ndh, 155.0) * smoothstep(0.32, 0.78, hC);
+      float glintFade = 1.0 - smoothstep(320.0, 5800.0, dist);
+      oceanCol += (vec3(0.68, 0.42, 0.18) * specBroad * 0.45 + vec3(1.0, 0.84, 0.54) * specSparkle * 1.45) * glintFade;
+    }
+
     vec3 surfaceCol = mix(landCol, oceanCol, waterMask);
 
-    // Rolling white surf foam line along shoreline
-    float surfWave = sin(uTime * 1.35 + p.y * 0.022) * 2.8;
-    float foamDist = abs(signedShore - (3.5 + surfWave));
-    float foamLine = (1.0 - smoothstep(0.6, 5.2, foamDist)) * (0.65 + 0.35 * waveNoise);
-    float secondaryFoam = (1.0 - smoothstep(0.5, 4.0, abs(signedShore - (15.0 + surfWave * 0.7)))) * 0.35 * waveNoise;
-    surfaceCol = mix(surfaceCol, vec3(0.94, 0.97, 0.99), clamp(foamLine + secondaryFoam, 0.0, 0.88));
+    // Organic broken surf foam only near shoreline (zero extra work far away!)
+    if (abs(signedShore) < 28.0 && dist < 3800.0) {
+      float surfBreak = nMid.r * 0.55 + nMid.g * 0.45;
+      float swashOffset = (surfBreak - 0.5) * 9.0 + sin(uTime * 1.15 + surfBreak * 5.0) * 2.2;
+      float primaryZone = 1.0 - smoothstep(0.4, 5.2, abs(signedShore - (2.8 + swashOffset)));
+      float outerZone   = 1.0 - smoothstep(0.5, 6.0, abs(signedShore - (14.0 + swashOffset * 0.75)));
+      float lacyFoam = smoothstep(0.34, 0.72, surfBreak);
+      float foamAlpha = clamp((primaryZone * 0.82 + outerZone * 0.40) * lacyFoam, 0.0, 0.82);
+      foamAlpha *= 1.0 - smoothstep(900.0, 3800.0, dist);
+      surfaceCol = mix(surfaceCol, vec3(0.96, 0.91, 0.84), foamAlpha);
+    }
 
-    // ===================== SEAMLESS ATMOSPHERIC HORIZON FADE =====================
-    // Smoothly blends the circular horizon into the exact Sky Dome horizon color (#e8dcc6)
-    float horizonFade = smoothstep(2400.0, 10200.0, dist);
+    // ===================== SEAMLESS AERIAL PERSPECTIVE GOLDEN HOUR HORIZON =====================
+    float horizonT = smoothstep(950.0, 6800.0, dist);
+    float horizonFade = pow(horizonT, 1.35);
     vec3 dayCol = mix(surfaceCol, uHorizonColor, horizonFade);
 
-    // Scale cleanly to cosmic black as atmosphereFactor -> 0
     vec3 finalCol = dayCol * uAtmosphere;
     float alpha = smoothstep(0.06, 0.22, uAtmosphere);
     gl_FragColor = vec4(finalCol, alpha);
+    #include <logdepthbuf_fragment>
   }
 `;
 
-/**
- * Fast deterministic 3D value noise & FBM for seamless spherical planet textures
- * (zero polar pinching, zero UV seam at lon = ±PI).
- */
-const PERM = new Uint8Array(512);
-(() => {
-  const p = new Uint8Array(256);
-  for (let i = 0; i < 256; i++) p[i] = i;
-  let seed = 1337;
-  for (let i = 255; i > 0; i--) {
-    seed = (seed * 16807) % 2147483647;
-    const j = seed % (i + 1);
-    const tmp = p[i];
-    p[i] = p[j];
-    p[j] = tmp;
-  }
-  for (let i = 0; i < 512; i++) PERM[i] = p[i & 255];
-})();
-
-function hash3(ix: number, iy: number, iz: number): number {
-  return PERM[(PERM[(PERM[ix & 255] + (iy & 255)) & 255] + (iz & 255)) & 255] / 255;
-}
-
-function noise3(x: number, y: number, z: number): number {
-  const ix = Math.floor(x);
-  const iy = Math.floor(y);
-  const iz = Math.floor(z);
-  const fx = x - ix;
-  const fy = y - iy;
-  const fz = z - iz;
-  const ux = fx * fx * (3 - 2 * fx);
-  const uy = fy * fy * (3 - 2 * fy);
-  const uz = fz * fz * (3 - 2 * fz);
-
-  const n000 = hash3(ix, iy, iz);
-  const n100 = hash3(ix + 1, iy, iz);
-  const n010 = hash3(ix, iy + 1, iz);
-  const n110 = hash3(ix + 1, iy + 1, iz);
-  const n001 = hash3(ix, iy, iz + 1);
-  const n101 = hash3(ix + 1, iy, iz + 1);
-  const n011 = hash3(ix, iy + 1, iz + 1);
-  const n111 = hash3(ix + 1, iy + 1, iz + 1);
-
-  const nx00 = n000 + (n100 - n000) * ux;
-  const nx10 = n010 + (n110 - n010) * ux;
-  const nx01 = n001 + (n101 - n001) * ux;
-  const nx11 = n011 + (n111 - n011) * ux;
-  const nxy0 = nx00 + (nx10 - nx00) * uy;
-  const nxy1 = nx01 + (nx11 - nx01) * uy;
-  return nxy0 + (nxy1 - nxy0) * uz;
-}
-
-function fbm3(x: number, y: number, z: number, octaves = 4): number {
-  let value = 0;
-  let amp = 0.52;
-  let freq = 1;
-  for (let i = 0; i < octaves; i++) {
-    value += amp * noise3(x * freq, y * freq, z * freq);
-    freq *= 2.08;
-    amp *= 0.48;
-  }
-  return value;
-}
-
-function smoothstepJS(edge0: number, edge1: number, x: number): number {
-  const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
-  return t * t * (3 - 2 * t);
-}
-
-function lerpJS(a: number, b: number, t: number): number {
-  return a + (b - a) * t;
-}
-
-/**
- * Photorealistic 2048x1024 procedural Blue Marble Earth texture + matching
- * 2048x1024 Roughness/Specular map (glossy sun-glinting oceans, matte continents).
- */
-function createBlueMarbleEarthTextures(): {
-  albedoMap: THREE.CanvasTexture;
-  roughnessMap: THREE.CanvasTexture;
-} | null {
-  if (typeof document === 'undefined') return null;
-  const width = 1024;
-  const height = 512;
-
-  const albedoCanvas = document.createElement('canvas');
-  albedoCanvas.width = width;
-  albedoCanvas.height = height;
-  const albedoCtx = albedoCanvas.getContext('2d');
-
-  const roughCanvas = document.createElement('canvas');
-  roughCanvas.width = width;
-  roughCanvas.height = height;
-  const roughCtx = roughCanvas.getContext('2d');
-
-  if (!albedoCtx || !roughCtx) return null;
-
-  const albedoImg = albedoCtx.createImageData(width, height);
-  const roughImg = roughCtx.createImageData(width, height);
-  const aData = albedoImg.data;
-  const rData = roughImg.data;
-
-  // Macro continental lobes (lon in rad [-PI, PI], lat in rad [-PI/2, PI/2])
-  // Inspired by North America (Gulf of Mexico / Texas), South America, Europe/Africa, Eurasia, Australia
-  const lobes = [
-    // North America & Central America
-    { lon: -1.78, lat: 0.72, rLon: 0.56, rLat: 0.36, w: 0.68 },
-    { lon: -1.52, lat: 0.52, rLon: 0.34, rLat: 0.22, w: 0.52 },
-    { lon: -1.85, lat: 0.38, rLon: 0.22, rLat: 0.16, w: 0.44 },
-    { lon: -1.52, lat: 0.22, rLon: 0.14, rLat: 0.11, w: 0.38 },
-    // Gulf of Mexico indentation (negative lobe carves the coastal bay!)
-    { lon: -1.56, lat: 0.42, rLon: 0.15, rLat: 0.11, w: -0.42 },
-    // Greenland
-    { lon: -0.72, lat: 1.24, rLon: 0.24, rLat: 0.16, w: 0.55 },
-    // South America
-    { lon: -1.04, lat: -0.18, rLon: 0.26, rLat: 0.34, w: 0.65 },
-    { lon: -1.16, lat: -0.58, rLon: 0.15, rLat: 0.3, w: 0.52 },
-    // Africa & Arabia
-    { lon: 0.32, lat: 0.24, rLon: 0.38, rLat: 0.28, w: 0.68 },
-    { lon: 0.44, lat: -0.24, rLon: 0.24, rLat: 0.34, w: 0.64 },
-    { lon: 0.82, lat: 0.42, rLon: 0.22, rLat: 0.18, w: 0.52 },
-    // Europe & Eurasia
-    { lon: 0.36, lat: 0.88, rLon: 0.42, rLat: 0.22, w: 0.58 },
-    { lon: 1.48, lat: 0.82, rLon: 0.82, rLat: 0.34, w: 0.68 },
-    { lon: 1.78, lat: 0.42, rLon: 0.42, rLat: 0.24, w: 0.56 },
-    // Australia
-    { lon: 2.34, lat: -0.44, rLon: 0.28, rLat: 0.2, w: 0.58 },
-  ];
-
-  // Precompute cos/sin lookup tables for speed
-  const cosLon = new Float32Array(width);
-  const sinLon = new Float32Array(width);
-  const lonArr = new Float32Array(width);
-  for (let x = 0; x < width; x++) {
-    const lon = (x / width) * Math.PI * 2 - Math.PI;
-    lonArr[x] = lon;
-    cosLon[x] = Math.cos(lon);
-    sinLon[x] = Math.sin(lon);
-  }
-
-  for (let y = 0; y < height; y++) {
-    const v = y / (height - 1);
-    const lat = (0.5 - v) * Math.PI; // +PI/2 (north) .. -PI/2 (south)
-    const absLatDeg = Math.abs((lat * 180) / Math.PI);
-    const cosLat = Math.cos(lat);
-    const sinLat = Math.sin(lat);
-
-    for (let x = 0; x < width; x++) {
-      const idx = (y * width + x) * 4;
-      const sx = cosLat * cosLon[x];
-      const sy = sinLat;
-      const sz = cosLat * sinLon[x];
-
-      // Macro continental field
-      let macro = -0.34;
-      const lon = lonArr[x];
-      for (let k = 0; k < lobes.length; k++) {
-        const l = lobes[k];
-        let dLon = lon - l.lon;
-        if (dLon > Math.PI) dLon -= Math.PI * 2;
-        else if (dLon < -Math.PI) dLon += Math.PI * 2;
-        const dx = dLon / l.rLon;
-        const dy = (lat - l.lat) / l.rLat;
-        const d2 = dx * dx + dy * dy;
-        if (d2 < 3.2) {
-          macro += l.w * Math.exp(-d2 * 1.15);
-        }
-      }
-
-      // Multi-octave spherical FBM coastline & relief noise
-      const fbmCoast = fbm3(sx * 3.1 + 4.2, sy * 3.1 - 1.7, sz * 3.1 + 2.8, 4);
-      const detail = noise3(sx * 14.5 - 3.1, sy * 14.5 + 2.4, sz * 14.5 - 5.2);
-      const elev = macro + (fbmCoast - 0.5) * 0.62 + (detail - 0.5) * 0.08;
-
-      // Polar ice cap mask (|lat| > 72 deg with jagged organic edge)
-      const iceThreshold = 72.0 + (fbmCoast - 0.5) * 8.5;
-      const polarIce = smoothstepJS(iceThreshold - 2.5, iceThreshold + 3.0, absLatDeg);
-
-      let r: number;
-      let g: number;
-      let b: number;
-      let rough: number;
-
-      if (polarIce > 0.55) {
-        // Bright sunlit polar ice cap
-        const iceShade = 0.92 + detail * 0.08;
-        r = 232 * iceShade;
-        g = 243 * iceShade;
-        b = 255 * iceShade;
-        rough = 165; // semi-matte snow/ice (~0.65)
-      } else if (elev < 0) {
-        // Ocean bathymetry: #07254e abyssal -> #0e437a mid -> #1b6ca8 & #2fa4c7 luminous turquoise coastal shelves
-        const shelf = smoothstepJS(-0.14, 0.0, elev);
-        const midOcean = smoothstepJS(-0.46, -0.1, elev);
-        const ultraCoast = smoothstepJS(-0.042, 0.0, elev);
-
-        // Abyssal (#07254e: 7,37,78) -> Mid (#0e437a: 14,67,122)
-        r = lerpJS(7, 14, midOcean);
-        g = lerpJS(37, 67, midOcean);
-        b = lerpJS(78, 122, midOcean);
-
-        // Mid -> Coastal shelf (#1b6ca8: 27,108,168)
-        r = lerpJS(r, 27, shelf * 0.85);
-        g = lerpJS(g, 108, shelf * 0.85);
-        b = lerpJS(b, 168, shelf * 0.85);
-
-        // Shallow turquoise shoals (#2fa4c7: 47,164,199), boosted in tropical/subtropical latitudes
-        const tropBoost = 1.0 - smoothstepJS(22, 55, absLatDeg) * 0.55;
-        const turq = ultraCoast * tropBoost;
-        r = lerpJS(r, 47, turq);
-        g = lerpJS(g, 164, turq);
-        b = lerpJS(b, 199, turq);
-
-        // Subtle oceanic current variation
-        const cur = (detail - 0.5) * 10;
-        r += cur * 0.5;
-        g += cur * 0.8;
-        b += cur;
-
-        // Glossy ocean roughness for realistic sun glint (0.20..0.28 -> 50..72)
-        rough = lerpJS(52, 74, shelf);
-      } else {
-        // Organic Landmass Biomes
-        const moisture = fbm3(sx * 4.4 - 6.1, sy * 4.4 + 3.3, sz * 4.4 - 1.9, 3);
-        // Subtropical arid belt (Sahara / Texas / Arabia / Outback around 16..36 deg)
-        const desertBand =
-          smoothstepJS(10, 22, absLatDeg) * (1.0 - smoothstepJS(32, 46, absLatDeg));
-        const aridity = smoothstepJS(0.32, 0.68, desertBand * 0.82 + (0.62 - moisture) * 0.65);
-
-        // Tropical forest (#285430: 40,84,48) -> Olive plains (#4f703f: 79,112,63)
-        const tempMix = smoothstepJS(8, 42, absLatDeg) * 0.7 + (1.0 - moisture) * 0.35;
-        r = lerpJS(40, 79, Math.min(1, tempMix));
-        g = lerpJS(84, 112, Math.min(1, tempMix));
-        b = lerpJS(48, 63, Math.min(1, tempMix));
-
-        // Sunlit golden desert (#c4a878: 196,168,120)
-        r = lerpJS(r, 196, aridity);
-        g = lerpJS(g, 168, aridity);
-        b = lerpJS(b, 120, aridity);
-
-        // High mountain ridges & snow peaks
-        const mountain = smoothstepJS(0.24, 0.44, elev);
-        r = lerpJS(r, 126, mountain * 0.65);
-        g = lerpJS(g, 118, mountain * 0.65);
-        b = lerpJS(b, 108, mountain * 0.65);
-
-        const snowPeak = smoothstepJS(0.4, 0.56, elev);
-        r = lerpJS(r, 228, snowPeak * 0.85);
-        g = lerpJS(g, 236, snowPeak * 0.85);
-        b = lerpJS(b, 245, snowPeak * 0.85);
-
-        // Fine terrain micro-contrast
-        const micro = (detail - 0.5) * 24;
-        r += micro;
-        g += micro * 0.95;
-        b += micro * 0.85;
-
-        // Matte continents (roughness ~ 0.84..0.94 -> 214..240)
-        rough = lerpJS(216, 242, aridity * 0.5 + mountain * 0.5);
-      }
-
-      // Soft transition into polar ice edge
-      if (polarIce > 0.02 && polarIce <= 0.55) {
-        const t = polarIce / 0.55;
-        r = lerpJS(r, 236, t);
-        g = lerpJS(g, 244, t);
-        b = lerpJS(b, 254, t);
-        rough = lerpJS(rough, 168, t);
-      }
-
-      aData[idx] = Math.max(0, Math.min(255, r));
-      aData[idx + 1] = Math.max(0, Math.min(255, g));
-      aData[idx + 2] = Math.max(0, Math.min(255, b));
-      aData[idx + 3] = 255;
-
-      const rv = Math.max(0, Math.min(255, rough));
-      rData[idx] = rv;
-      rData[idx + 1] = rv;
-      rData[idx + 2] = rv;
-      rData[idx + 3] = 255;
-    }
-  }
-
-  albedoCtx.putImageData(albedoImg, 0, 0);
-  roughCtx.putImageData(roughImg, 0, 0);
-
-  const albedoMap = new THREE.CanvasTexture(albedoCanvas);
-  albedoMap.wrapS = THREE.RepeatWrapping;
-  albedoMap.wrapT = THREE.ClampToEdgeWrapping;
-  albedoMap.colorSpace = THREE.SRGBColorSpace;
-  albedoMap.anisotropy = 8;
-  albedoMap.needsUpdate = true;
-
-  const roughnessMap = new THREE.CanvasTexture(roughCanvas);
-  roughnessMap.wrapS = THREE.RepeatWrapping;
-  roughnessMap.wrapT = THREE.ClampToEdgeWrapping;
-  roughnessMap.anisotropy = 8;
-  roughnessMap.needsUpdate = true;
-
-  return { albedoMap, roughnessMap };
-}
-
-/**
- * High-detail 2048x1024 crisp white swirling orbital cloud sphere texture:
- * Trade-wind streaks + realistic spiral cyclone/hurricane swirls with soft feathered alpha.
- */
-function createCloudLayerTexture(): THREE.CanvasTexture | null {
-  if (typeof document === 'undefined') return null;
-  const width = 1024;
-  const height = 512;
-  const canvas = document.createElement('canvas');
-  canvas.width = width;
-  canvas.height = height;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return null;
-
-  const img = ctx.createImageData(width, height);
-  const data = img.data;
-
-  // 6 spiral cyclone / hurricane weather systems in (lon, lat) space
-  const cyclones = [
-    { lon: -1.48, lat: 0.44, radius: 0.24, spin: 3.8 }, // Gulf / Atlantic hurricane
-    { lon: -2.25, lat: -0.35, radius: 0.28, spin: -3.4 }, // South Pacific cyclone
-    { lon: -0.45, lat: 0.82, radius: 0.3, spin: 3.5 }, // North Atlantic extratropical swirl
-    { lon: 1.15, lat: -0.52, radius: 0.26, spin: -3.6 }, // Indian Ocean cyclone
-    { lon: 2.18, lat: 0.34, radius: 0.25, spin: 4.0 }, // West Pacific typhoon
-    { lon: 0.62, lat: 0.96, radius: 0.28, spin: 3.2 }, // Eurasian weather front
-  ];
-
-  const lonArr = new Float32Array(width);
-  for (let x = 0; x < width; x++) {
-    lonArr[x] = (x / width) * Math.PI * 2 - Math.PI;
-  }
-
-  for (let y = 0; y < height; y++) {
-    const v = y / (height - 1);
-    const lat = (0.5 - v) * Math.PI;
-    const absLat = Math.abs(lat);
-
-    // Trade-wind / jet-stream latitude envelope (ITCZ + mid-latitude storm tracks)
-    const itcz = Math.exp(-Math.pow((lat - 0.08) / 0.22, 2)) * 0.22;
-    const midLat = Math.exp(-Math.pow((absLat - 0.78) / 0.34, 2)) * 0.26;
-    const bandBoost = itcz + midLat;
-
-    for (let x = 0; x < width; x++) {
-      const idx = (y * width + x) * 4;
-      let lon = lonArr[x];
-      let wLat = lat;
-      let cycloneBoost = 0;
-
-      // Apply spiral vortex domain warp near cyclones
-      for (let c = 0; c < cyclones.length; c++) {
-        const cyc = cyclones[c];
-        let dLon = lon - cyc.lon;
-        if (dLon > Math.PI) dLon -= Math.PI * 2;
-        else if (dLon < -Math.PI) dLon += Math.PI * 2;
-        const dLat = wLat - cyc.lat;
-        const r2 = dLon * dLon + dLat * dLat;
-        const maxR2 = cyc.radius * cyc.radius * 2.4;
-        if (r2 < maxR2) {
-          const dist = Math.sqrt(r2);
-          const falloff = Math.exp(-r2 / (cyc.radius * cyc.radius * 0.45));
-          const twist = cyc.spin * falloff;
-          const ct = Math.cos(twist);
-          const st = Math.sin(twist);
-          const rLon = dLon * ct - dLat * st;
-          const rLat = dLon * st + dLat * ct;
-          lon = cyc.lon + rLon;
-          wLat = Math.max(-1.55, Math.min(1.55, cyc.lat + rLat));
-          // Clear tiny eye at very center, bright dense eyewall around it
-          const eyeMask = smoothstepJS(0.014, 0.045, dist);
-          cycloneBoost += falloff * eyeMask * 0.48;
-        }
-      }
-
-      const wCosLat = Math.cos(wLat);
-      const sx = wCosLat * Math.cos(lon);
-      const sy = Math.sin(wLat);
-      const sz = wCosLat * Math.sin(lon);
-
-      // Stretched zonal trade-wind coordinates (elongated along longitude)
-      const warp = fbm3(sx * 2.8 + 7.1, sy * 5.2 - 2.3, sz * 2.8 + 4.4, 3);
-      const cloudField =
-        fbm3(
-          sx * 3.4 + (warp - 0.5) * 1.45,
-          sy * 6.8 + (warp - 0.5) * 0.95,
-          sz * 3.4 - (warp - 0.5) * 1.45,
-          4,
-        ) +
-        bandBoost +
-        cycloneBoost;
-
-      const wispy = smoothstepJS(0.56, 0.88, cloudField);
-      const alpha = Math.max(0, Math.min(255, Math.round(wispy * 242)));
-
-      data[idx] = 250;
-      data[idx + 1] = 253;
-      data[idx + 2] = 255;
-      data[idx + 3] = alpha;
-    }
-  }
-
-  ctx.putImageData(img, 0, 0);
-
-  const texture = new THREE.CanvasTexture(canvas);
-  texture.wrapS = THREE.RepeatWrapping;
-  texture.wrapT = THREE.ClampToEdgeWrapping;
-  texture.colorSpace = THREE.SRGBColorSpace;
-  texture.anisotropy = 8;
-  texture.needsUpdate = true;
-  return texture;
-}
-
 /* ============================================================================
- * TRUE GLSL RAYLEIGH ATMOSPHERIC SCATTERING RIM SHADERS (radius 1762 & 1790)
+ * TRUE GLSL RAYLEIGH ATMOSPHERIC SCATTERING RIM SHADERS (radius * 1.009 & * 1.024)
  * Brilliant azure-sky-blue (#38bdf8) -> luminous cyan-white horizon (#e0f4ff)
  * on the sunlit limb, fading naturally into pure space black on the dark side.
  * ========================================================================== */
+const EARTH_RADIUS = 1750;
+const EARTH_CLOUD_RADIUS = EARTH_RADIUS * 1.006;
+const EARTH_RAYLEIGH_INNER_RADIUS = EARTH_RADIUS * 1.009;
+const EARTH_RAYLEIGH_OUTER_RADIUS = EARTH_RADIUS * 1.024;
+
 const RAYLEIGH_VERTEX_SHADER = /* glsl */ `
+  #include <common>
+  #include <logdepthbuf_pars_vertex>
   varying vec3 vWorldNormal;
   varying vec3 vWorldPos;
   void main() {
@@ -594,11 +222,14 @@ const RAYLEIGH_VERTEX_SHADER = /* glsl */ `
     vWorldPos = worldPos.xyz;
     vWorldNormal = normalize(mat3(modelMatrix) * normal);
     gl_Position = projectionMatrix * viewMatrix * worldPos;
+    #include <logdepthbuf_vertex>
   }
 `;
 
-// Thin front-side atmospheric limb haze hugging Earth's curvature (radius = 1762)
+// Thin front-side atmospheric limb haze hugging Earth's curvature (radius * 1.009)
 const RAYLEIGH_FRONT_FRAGMENT = /* glsl */ `
+  #include <common>
+  #include <logdepthbuf_pars_fragment>
   uniform vec3 uSunDir;
   uniform float uOpacity;
   varying vec3 vWorldNormal;
@@ -617,11 +248,14 @@ const RAYLEIGH_FRONT_FRAGMENT = /* glsl */ `
     float alpha = rim * sunLit * 0.88 * uOpacity;
     if (alpha < 0.002) discard;
     gl_FragColor = vec4(col * (1.05 + rim * 0.45), alpha);
+    #include <logdepthbuf_fragment>
   }
 `;
 
-// Outer Rayleigh scattering halo (radius = 1790, THREE.BackSide)
+// Outer Rayleigh scattering halo (radius * 1.024, THREE.BackSide)
 const RAYLEIGH_BACK_FRAGMENT = /* glsl */ `
+  #include <common>
+  #include <logdepthbuf_pars_fragment>
   uniform vec3 uSunDir;
   uniform float uOpacity;
   varying vec3 vWorldNormal;
@@ -633,7 +267,7 @@ const RAYLEIGH_BACK_FRAGMENT = /* glsl */ `
     // On BackSide shell, N points outward from Earth center; rim peaks along horizon limb
     float viewGrazing = 1.0 - max(dot(-N, V), 0.0);
     float rim = pow(clamp(viewGrazing, 0.0, 1.0), 3.4);
-    // Soft outer fade right at the outer silhouette of r = 1790 so there is never a hard ring edge
+    // Soft outer fade right at the outer silhouette so there is never a hard ring edge
     float outerSoft = smoothstep(0.0, 0.34, max(dot(-N, V), 0.0));
     float sunLit = smoothstep(-0.25, 0.65, dot(N, normalize(uSunDir)));
 
@@ -644,19 +278,119 @@ const RAYLEIGH_BACK_FRAGMENT = /* glsl */ `
     float alpha = rim * outerSoft * sunLit * 1.15 * uOpacity;
     if (alpha < 0.002) discard;
     gl_FragColor = vec4(col * 1.25, alpha);
+    #include <logdepthbuf_fragment>
   }
 `;
 
-interface CloudCluster {
-  x: number;
-  y: number;
-  z: number;
-  scaleX: number;
-  scaleY: number;
-  scaleZ: number;
-  opacity: number;
-  puffs: Array<{ dx: number; dy: number; dz: number; r: number }>;
+const NASA_EARTH_TEXTURES = {
+  map: '/assets/earth_day_2048.jpg',
+  normalMap: '/assets/earth_normal_2048.jpg',
+  specularMap: '/assets/earth_specular_2048.jpg',
+  cloudsMap: '/assets/earth_clouds_1024.png',
+} as const;
+
+useTexture.preload(NASA_EARTH_TEXTURES.map);
+useTexture.preload(NASA_EARTH_TEXTURES.normalMap);
+useTexture.preload(NASA_EARTH_TEXTURES.specularMap);
+useTexture.preload(NASA_EARTH_TEXTURES.cloudsMap);
+
+interface SpaceWorldEarthProps {
+  earthY: number;
+  earthOpacity: number;
+  rayleighFrontMat: THREE.ShaderMaterial;
+  rayleighBackMat: THREE.ShaderMaterial;
 }
+
+const SpaceWorldEarth: React.FC<SpaceWorldEarthProps> = ({
+  earthY,
+  earthOpacity,
+  rayleighFrontMat,
+  rayleighBackMat,
+}) => {
+  const earthGroupRef = useRef<THREE.Group>(null);
+  const cloudSphereRef = useRef<THREE.Mesh>(null);
+
+  const [dayMap, normalMap, specularMap, cloudsMap] = useTexture([
+    NASA_EARTH_TEXTURES.map,
+    NASA_EARTH_TEXTURES.normalMap,
+    NASA_EARTH_TEXTURES.specularMap,
+    NASA_EARTH_TEXTURES.cloudsMap,
+  ]);
+
+  const normalScale = useMemo(() => new THREE.Vector2(0.7, 0.7), []);
+
+  useEffect(() => {
+    dayMap.colorSpace = THREE.SRGBColorSpace;
+    dayMap.anisotropy = 8;
+    dayMap.needsUpdate = true;
+
+    normalMap.anisotropy = 8;
+    normalMap.needsUpdate = true;
+
+    specularMap.anisotropy = 8;
+    specularMap.needsUpdate = true;
+
+    cloudsMap.colorSpace = THREE.SRGBColorSpace;
+    cloudsMap.anisotropy = 8;
+    cloudsMap.needsUpdate = true;
+  }, [dayMap, normalMap, specularMap, cloudsMap]);
+
+  useFrame((_, delta) => {
+    if (earthGroupRef.current) {
+      earthGroupRef.current.rotation.y += delta * 0.0042;
+    }
+    if (cloudSphereRef.current) {
+      cloudSphereRef.current.rotation.y += delta * 0.0068;
+    }
+  });
+
+  return (
+    <group position={[0, earthY, -320]}>
+      <group ref={earthGroupRef} rotation={[0.24, -0.58, 0.14]}>
+        {/* Real NASA Blue Marble Earth Surface with Topographic Normal & Ocean Specular Maps */}
+        <mesh>
+          <sphereGeometry args={[EARTH_RADIUS, 96, 64]} />
+          <meshPhongMaterial
+            map={dayMap}
+            normalMap={normalMap}
+            normalScale={normalScale}
+            specularMap={specularMap}
+            specular="#77aadd"
+            shininess={26}
+            emissive="#071b36"
+            emissiveIntensity={0.18 * earthOpacity}
+            transparent={earthOpacity < 0.99}
+            opacity={earthOpacity}
+          />
+        </mesh>
+
+        {/* NASA Global Cloud Layer Sphere (radius * 1.006) rotating slightly faster than Earth */}
+        <mesh ref={cloudSphereRef}>
+          <sphereGeometry args={[EARTH_CLOUD_RADIUS, 72, 48]} />
+          <meshPhongMaterial
+            map={cloudsMap}
+            color="#ffffff"
+            emissive="#dff0ff"
+            emissiveIntensity={0.14 * earthOpacity}
+            transparent
+            opacity={0.85 * earthOpacity}
+            depthWrite={false}
+          />
+        </mesh>
+      </group>
+
+      {/* Thin Front-Side Rayleigh Atmospheric Limb Haze (radius * 1.009) */}
+      <mesh material={rayleighFrontMat}>
+        <sphereGeometry args={[EARTH_RAYLEIGH_INNER_RADIUS, 72, 48]} />
+      </mesh>
+
+      {/* True GLSL Rayleigh Atmospheric Scattering Outer Rim Halo (radius * 1.024, BackSide) */}
+      <mesh material={rayleighBackMat}>
+        <sphereGeometry args={[EARTH_RAYLEIGH_OUTER_RADIUS, 72, 48]} />
+      </mesh>
+    </group>
+  );
+};
 
 export const StarbaseTerrain: React.FC<StarbaseTerrainProps> = ({
   snapshot,
@@ -667,12 +401,6 @@ export const StarbaseTerrain: React.FC<StarbaseTerrainProps> = ({
   const loxMistRingRef = useRef<THREE.MeshBasicMaterial>(null);
   const loxMistPlumeRef = useRef<THREE.MeshBasicMaterial>(null);
   const flareFlameRef = useRef<THREE.MeshBasicMaterial>(null);
-  const cloudsGroupRef = useRef<THREE.Group>(null);
-  const earthGroupRef = useRef<THREE.Group>(null);
-  const cloudSphereRef = useRef<THREE.Mesh>(null);
-
-  const earthTextures = useMemo(() => createBlueMarbleEarthTextures(), []);
-  const cloudTexture = useMemo(() => createCloudLayerTexture(), []);
 
   const rayleighFrontMat = useMemo(
     () =>
@@ -680,7 +408,7 @@ export const StarbaseTerrain: React.FC<StarbaseTerrainProps> = ({
         vertexShader: RAYLEIGH_VERTEX_SHADER,
         fragmentShader: RAYLEIGH_FRONT_FRAGMENT,
         uniforms: {
-          uSunDir: { value: new THREE.Vector3(220, 260, 180).normalize() },
+          uSunDir: { value: new THREE.Vector3(260, 115, 190).normalize() },
           uOpacity: { value: 1.0 },
         },
         transparent: true,
@@ -698,7 +426,7 @@ export const StarbaseTerrain: React.FC<StarbaseTerrainProps> = ({
         vertexShader: RAYLEIGH_VERTEX_SHADER,
         fragmentShader: RAYLEIGH_BACK_FRAGMENT,
         uniforms: {
-          uSunDir: { value: new THREE.Vector3(220, 260, 180).normalize() },
+          uSunDir: { value: new THREE.Vector3(260, 115, 190).normalize() },
           uOpacity: { value: 1.0 },
         },
         transparent: true,
@@ -712,54 +440,20 @@ export const StarbaseTerrain: React.FC<StarbaseTerrainProps> = ({
 
   useEffect(() => {
     return () => {
-      earthTextures?.albedoMap.dispose();
-      earthTextures?.roughnessMap.dispose();
-      cloudTexture?.dispose();
       rayleighFrontMat.dispose();
       rayleighBackMat.dispose();
     };
-  }, [earthTextures, cloudTexture, rayleighFrontMat, rayleighBackMat]);
+  }, [rayleighFrontMat, rayleighBackMat]);
 
   const terrainUniforms = useMemo(
     () => ({
       uTime: { value: 0 },
       uAtmosphere: { value: 1.0 },
-      uHorizonColor: { value: new THREE.Color('#e8dcc6') },
+      uHorizonColor: { value: new THREE.Color('#f4be8c') },
+      uNoiseTex: { value: getSeamlessNoiseTexture() },
     }),
     [],
   );
-
-  // 36 realistic high coastal cumulus cloud clusters at y = 650..1350m, radial dist = 550..3800m
-  const skyClouds = useMemo<CloudCluster[]>(() => {
-    const clusters: CloudCluster[] = [];
-    for (let i = 0; i < 36; i++) {
-      const angle = (i / 36) * Math.PI * 2 + (i % 7) * 0.19;
-      const dist = 550 + ((i * 211 + 137) % 3250); // 550m..3800m (never over tower)
-      const y = 650 + ((i * 83 + 41) % 700); // 650m..1350m realistic coastal cumulus altitude
-      const scaleX = 1.4 + (i % 6) * 0.2; // 1.4..2.4
-      const scaleY = 0.22 + (i % 5) * 0.03; // 0.22..0.34 flattened vertically
-      const scaleZ = 1.4 + ((i + 3) % 6) * 0.2; // 1.4..2.4
-      const opacity = 0.48 + (i % 5) * 0.035; // 0.48..0.62 soft sunlit translucent
-      const puffs = [
-        { dx: 0, dy: 0, dz: 0, r: 44 },
-        { dx: 36, dy: -3, dz: 10, r: 36 },
-        { dx: -38, dy: -4, dz: -8, r: 38 },
-        { dx: 16, dy: 10, dz: -14, r: 30 },
-        { dx: -15, dy: 8, dz: 18, r: 28 },
-      ];
-      clusters.push({
-        x: Math.cos(angle) * dist,
-        y,
-        z: Math.sin(angle) * dist,
-        scaleX,
-        scaleY,
-        scaleZ,
-        opacity,
-        puffs,
-      });
-    }
-    return clusters;
-  }, []);
 
   // 6 tapered OLM support pillars in a hexagonal ring around (0, 0, 0)
   const olmPillars = useMemo(() => {
@@ -817,16 +511,12 @@ export const StarbaseTerrain: React.FC<StarbaseTerrainProps> = ({
 
   const atm = THREE.MathUtils.clamp(snapshot.atmosphereFactor, 0, 1);
 
-  useFrame(({ clock }, delta) => {
+  useFrame(({ clock }) => {
     const t = clock.getElapsedTime();
 
     if (terrainMatRef.current) {
       terrainMatRef.current.uniforms.uTime.value = t;
       terrainMatRef.current.uniforms.uAtmosphere.value = atm;
-    }
-
-    if (cloudsGroupRef.current) {
-      cloudsGroupRef.current.rotation.y = t * 0.004;
     }
 
     if (delugeRingRef.current) {
@@ -844,13 +534,6 @@ export const StarbaseTerrain: React.FC<StarbaseTerrainProps> = ({
 
     if (flareFlameRef.current) {
       flareFlameRef.current.opacity = 0.8 + Math.sin(t * 16) * 0.18;
-    }
-
-    if (earthGroupRef.current) {
-      earthGroupRef.current.rotation.y += delta * 0.0042;
-    }
-    if (cloudSphereRef.current) {
-      cloudSphereRef.current.rotation.y += delta * 0.0072;
     }
   });
 
@@ -898,31 +581,6 @@ export const StarbaseTerrain: React.FC<StarbaseTerrainProps> = ({
               depthWrite={true}
             />
           </mesh>
-
-          {/* 36 High Coastal Cumulus Cloud Clusters (y = 650..1350m, radial dist = 550..3800m) */}
-          <group ref={cloudsGroupRef}>
-            {skyClouds.map((cluster, idx) => (
-              <group
-                key={idx}
-                position={[cluster.x, cluster.y, cluster.z]}
-                scale={[cluster.scaleX, cluster.scaleY, cluster.scaleZ]}
-              >
-                {cluster.puffs.map((p, pIdx) => (
-                  <mesh key={pIdx} position={[p.dx, p.dy, p.dz]}>
-                    <sphereGeometry args={[p.r, 12, 10]} />
-                    <meshStandardMaterial
-                      color="#fbfdff"
-                      roughness={0.96}
-                      metalness={0.0}
-                      transparent
-                      opacity={cluster.opacity}
-                      depthWrite={false}
-                    />
-                  </mesh>
-                ))}
-              </group>
-            ))}
-          </group>
 
           {/* Raised Stage 0 OLM Concrete Foundation Slab (solid 3D slab, top at y = 0.6m) */}
           <mesh position={[-8, 0.3, 0]} receiveShadow>
@@ -1195,52 +853,16 @@ export const StarbaseTerrain: React.FC<StarbaseTerrainProps> = ({
         </group>
       )}
 
-      {/* ===================== PHOTOREALISTIC BLUE MARBLE 3D EARTH (SPACE WORLD ONLY) ===================== */}
+      {/* ===================== REAL NASA BLUE MARBLE 3D EARTH (SPACE WORLD ONLY) ===================== */}
       {isSpaceWorld && (
-        <group position={[0, earthY, -320]}>
-          <group ref={earthGroupRef} rotation={[0.24, -0.58, 0.14]}>
-            {/* Blue Marble Earth Surface with matching Glossy Ocean / Matte Continent Roughness Map */}
-            <mesh>
-              <sphereGeometry args={[1750, 96, 64]} />
-              <meshStandardMaterial
-                color="#ffffff"
-                map={earthTextures?.albedoMap}
-                roughnessMap={earthTextures?.roughnessMap}
-                roughness={1.0}
-                metalness={0.08}
-                emissive="#092447"
-                emissiveIntensity={0.22 * earthOpacity}
-                transparent={earthOpacity < 0.99}
-                opacity={earthOpacity}
-              />
-            </mesh>
-
-            {/* High-Detail Swirling Orbital Cloud Layer Sphere (radius = 1756) */}
-            <mesh ref={cloudSphereRef}>
-              <sphereGeometry args={[1756, 72, 48]} />
-              <meshStandardMaterial
-                map={cloudTexture ?? undefined}
-                color="#ffffff"
-                emissive="#dff0ff"
-                emissiveIntensity={0.18 * earthOpacity}
-                transparent
-                opacity={0.9 * earthOpacity}
-                roughness={0.88}
-                depthWrite={false}
-              />
-            </mesh>
-          </group>
-
-          {/* Thin Front-Side Rayleigh Atmospheric Limb Haze (radius = 1762) */}
-          <mesh material={rayleighFrontMat}>
-            <sphereGeometry args={[1762, 72, 48]} />
-          </mesh>
-
-          {/* True GLSL Rayleigh Atmospheric Scattering Outer Rim Halo (radius = 1790, BackSide) */}
-          <mesh material={rayleighBackMat}>
-            <sphereGeometry args={[1790, 72, 48]} />
-          </mesh>
-        </group>
+        <Suspense fallback={null}>
+          <SpaceWorldEarth
+            earthY={earthY}
+            earthOpacity={earthOpacity}
+            rayleighFrontMat={rayleighFrontMat}
+            rayleighBackMat={rayleighBackMat}
+          />
+        </Suspense>
       )}
     </group>
   );
