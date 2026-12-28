@@ -1,0 +1,244 @@
+import React, { useEffect } from 'react';
+import { useSimStore } from './store/useSimStore';
+import { StarbaseScene } from './scene/StarbaseScene';
+import { TopMissionBar } from './components/TopMissionBar';
+import { MissionTimelineBar } from './components/MissionTimelineBar';
+import { TelemetryCharts } from './components/TelemetryCharts';
+import { ControlLabPanel } from './components/ControlLabPanel';
+import { PrinciplesModal } from './components/PrinciplesModal';
+import { ComponentInspectorModal } from './components/ComponentInspectorModal';
+import { EventFeed } from './components/EventFeed';
+import type { CameraMode } from './sim/types';
+
+const CAMERA_SHORTCUTS: Record<string, CameraMode> = {
+  '1': 'overview',
+  '2': 'chopsticks',
+  '3': 'booster_onboard',
+  '4': 'flap_cam',
+  '5': 'tower_top',
+  '6': 'return_cam',
+  '7': 'free',
+};
+
+export function App() {
+  const params = useSimStore((s) => s.params);
+  const visuals = useSimStore((s) => s.visuals);
+  const cameraMode = useSimStore((s) => s.cameraMode);
+  const activeScenario = useSimStore((s) => s.activeScenario);
+  const snapshot = useSimStore((s) => s.snapshot);
+  const isPrinciplesOpen = useSimStore((s) => s.isPrinciplesOpen);
+  const isTelemetryOpen = useSimStore((s) => s.isTelemetryOpen);
+  const isControlOpen = useSimStore((s) => s.isControlOpen);
+  const inspectedPart = useSimStore((s) => s.inspectedPart);
+
+  const setParams = useSimStore((s) => s.setParams);
+  const applyScenario = useSimStore((s) => s.applyScenario);
+  const jumpToPhase = useSimStore((s) => s.jumpToPhase);
+  const setVisuals = useSimStore((s) => s.setVisuals);
+  const setCameraMode = useSimStore((s) => s.setCameraMode);
+  const setPrinciplesOpen = useSimStore((s) => s.setPrinciplesOpen);
+  const setTelemetryOpen = useSimStore((s) => s.setTelemetryOpen);
+  const setControlOpen = useSimStore((s) => s.setControlOpen);
+  const setInspectedPart = useSimStore((s) => s.setInspectedPart);
+  const launchMission = useSimStore((s) => s.launchMission);
+  const toggleRun = useSimStore((s) => s.toggleRun);
+  const reset = useSimStore((s) => s.reset);
+  const stepOnce = useSimStore((s) => s.stepOnce);
+  const tick = useSimStore((s) => s.tick);
+  const triggerGust = useSimStore((s) => s.triggerGust);
+  const triggerAbort = useSimStore((s) => s.triggerAbort);
+
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'SELECT' ||
+          target.tagName === 'TEXTAREA')
+      ) {
+        return;
+      }
+
+      if (CAMERA_SHORTCUTS[e.key]) {
+        setCameraMode(CAMERA_SHORTCUTS[e.key]);
+        return;
+      }
+
+      const key = e.key.toLowerCase();
+      if (key === 'r') {
+        reset();
+        return;
+      }
+      if (key === 'p') {
+        if (!useSimStore.getState().snapshot.hasLaunched) {
+          launchMission();
+        } else {
+          toggleRun();
+        }
+        return;
+      }
+      if (key === 'x') {
+        const cur = useSimStore.getState().visuals.showXRay;
+        setVisuals({ showXRay: !cur });
+        return;
+      }
+
+      const currentParams = useSimStore.getState().params;
+      if (!currentParams.manualMode) return;
+
+      if (key === 'w') {
+        setParams({
+          manualThrottle: Math.min(1, +(currentParams.manualThrottle + 0.06).toFixed(2)),
+        });
+      } else if (key === 's') {
+        setParams({
+          manualThrottle: Math.max(0, +(currentParams.manualThrottle - 0.06).toFixed(2)),
+        });
+      } else if (key === 'a') {
+        setParams({
+          manualGimbalX: Math.max(-1, +(currentParams.manualGimbalX - 0.15).toFixed(2)),
+        });
+      } else if (key === 'd') {
+        setParams({
+          manualGimbalX: Math.min(1, +(currentParams.manualGimbalX + 0.15).toFixed(2)),
+        });
+      } else if (e.code === 'Space') {
+        e.preventDefault();
+        setParams({
+          manualArmClamp: currentParams.manualArmClamp > 0.5 ? 0 : 1,
+        });
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [launchMission, reset, setCameraMode, setParams, setVisuals, toggleRun]);
+
+  return (
+    <div className="relative h-[100dvh] w-screen overflow-hidden bg-[#05070b] text-slate-100 select-none">
+      {/* Unobstructed 3D Starbase & Starship Full-Mission Viewport */}
+      <div className="absolute inset-0 z-0">
+        <StarbaseScene
+          snapshot={snapshot}
+          visuals={visuals}
+          cameraMode={cameraMode}
+          onTick={tick}
+          onSelectPart={(partId) => setInspectedPart(partId)}
+        />
+      </div>
+
+      {/* Minimal Floating Top Broadcast Bar (44px, 4 main pills) */}
+      <div className="pointer-events-none fixed inset-x-0 top-0 z-30">
+        <div className="pointer-events-auto">
+          <TopMissionBar
+            snapshot={snapshot}
+            isControlOpen={isControlOpen}
+            isTelemetryOpen={isTelemetryOpen}
+            onOpenInspector={() => setInspectedPart('raptor33')}
+            onToggleControl={() => setControlOpen(!isControlOpen)}
+            onToggleTelemetry={() => setTelemetryOpen(!isTelemetryOpen)}
+            onOpenPrinciples={() => setPrinciplesOpen(true)}
+          />
+        </div>
+      </div>
+
+      {/* Outcome Banner (Mission Complete / Abort) */}
+      {(snapshot.phase === 'MISSION_COMPLETE' || snapshot.phase === 'ABORT_DIVERT') && (
+        <div className="pointer-events-none fixed inset-x-0 top-14 z-20 flex justify-center px-4">
+          <div
+            className={`pointer-events-auto flex items-center gap-3 rounded-lg border px-4 py-2 text-xs backdrop-blur-md ${
+              snapshot.phase === 'MISSION_COMPLETE'
+                ? 'border-emerald-500/40 bg-[#071510]/85 text-emerald-100'
+                : 'border-rose-500/50 bg-[#1a080c]/85 text-rose-100'
+            }`}
+          >
+            <span
+              className={`h-2 w-2 rounded-full ${
+                snapshot.phase === 'MISSION_COMPLETE'
+                  ? 'bg-emerald-400'
+                  : 'animate-ping bg-rose-400'
+              }`}
+            />
+            <span className="font-medium tracking-wide">
+              {snapshot.phase === 'MISSION_COMPLETE'
+                ? snapshot.shipCaught && snapshot.boosterCaught
+                  ? 'Hoàn tất toàn trình 10 pha: đã bắt thành công cả Super Heavy và Starship'
+                  : snapshot.shipCaught
+                    ? 'Thu hồi thành công tầng trên Starship trên cánh tay Mechazilla'
+                    : 'Thu hồi thành công tầng đẩy Super Heavy trên cánh tay Mechazilla'
+                : `Hủy bắt khẩn cấp: ${snapshot.abortReason ?? 'Vượt giới hạn an toàn, đang đánh lái bảo vệ bệ phóng'}`}
+            </span>
+            <button
+              type="button"
+              onClick={reset}
+              className="ml-2 rounded border border-white/15 bg-white/10 px-2.5 py-1 text-[11px] font-medium text-white transition hover:bg-white/20"
+            >
+              Chạy lại
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Subtle Floating Mission Callouts */}
+      <EventFeed events={snapshot.events} />
+
+      {/* Slide-over Control, Display 3D & PID Drawer */}
+      <ControlLabPanel
+        isOpen={isControlOpen}
+        onClose={() => setControlOpen(false)}
+        params={params}
+        visuals={visuals}
+        snapshot={snapshot}
+        activeScenario={activeScenario}
+        onUpdateParams={setParams}
+        onUpdateVisuals={setVisuals}
+        onApplyScenario={applyScenario}
+        onStepOnce={stepOnce}
+        onTriggerGust={triggerGust}
+        onTriggerAbort={triggerAbort}
+      />
+
+      {/* Slide-over Telemetry & Charts Drawer */}
+      <TelemetryCharts
+        isOpen={isTelemetryOpen}
+        onClose={() => setTelemetryOpen(false)}
+        snapshot={snapshot}
+      />
+
+      {/* SpaceX Broadcast Bottom HUD, Launch CTA, 10-Phase Timeline & 7 Cameras */}
+      <div className="pointer-events-none fixed inset-x-0 bottom-0 z-30">
+        <div className="pointer-events-auto">
+          <MissionTimelineBar
+            snapshot={snapshot}
+            cameraMode={cameraMode}
+            visuals={visuals}
+            onLaunch={launchMission}
+            onJumpPhase={jumpToPhase}
+            onChangeCamera={setCameraMode}
+            onToggleRun={toggleRun}
+            onReset={reset}
+            onChangeTimeScale={(scale) => setVisuals({ timeScale: scale })}
+          />
+        </div>
+      </div>
+
+      {/* Interactive 3D Component Inspector Studio */}
+      <ComponentInspectorModal
+        partId={inspectedPart}
+        onSelectPart={(id) => setInspectedPart(id)}
+        onClose={() => setInspectedPart(null)}
+      />
+
+      {/* Engineering Principles & Algorithm Lab Modal */}
+      <PrinciplesModal
+        isOpen={isPrinciplesOpen}
+        onClose={() => setPrinciplesOpen(false)}
+        snapshot={snapshot}
+        params={params}
+      />
+    </div>
+  );
+}
+
+export default App;
