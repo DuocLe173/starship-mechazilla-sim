@@ -20,6 +20,7 @@ export interface SimStoreState {
   activeScenario: ScenarioId;
   snapshot: SimSnapshot;
   inspectedPart: InspectablePartId | null;
+  focusedLivePart: InspectablePartId | null;
   isPrinciplesOpen: boolean;
   isTelemetryOpen: boolean;
   isControlOpen: boolean;
@@ -31,6 +32,7 @@ export interface SimStoreState {
   setVisuals: (patch: Partial<VisualOptions>) => void;
   setCameraMode: (mode: CameraMode) => void;
   setInspectedPart: (part: InspectablePartId | null) => void;
+  setFocusedLivePart: (part: InspectablePartId | null) => void;
   setPrinciplesOpen: (open: boolean) => void;
   setTelemetryOpen: (open: boolean) => void;
   setControlOpen: (open: boolean) => void;
@@ -52,6 +54,8 @@ const DEFAULT_VISUALS: VisualOptions = {
   showXRay: false,
   showAnnotations: false,
   timeScale: 1.0,
+  timeOfDay: 'golden',
+  autoDirector: false,
 };
 
 const initialPreset = SCENARIO_PRESETS[DEFAULT_SCENARIO];
@@ -79,6 +83,7 @@ export const useSimStore = create<SimStoreState>((set, get) => ({
   activeScenario: DEFAULT_SCENARIO,
   snapshot: initialSnapshot,
   inspectedPart: null,
+  focusedLivePart: null,
   isPrinciplesOpen: false,
   isTelemetryOpen: false,
   isControlOpen: false,
@@ -140,7 +145,17 @@ export const useSimStore = create<SimStoreState>((set, get) => ({
 
   setCameraMode: (mode) => set({ cameraMode: mode }),
 
-  setInspectedPart: (part) => set({ inspectedPart: part }),
+  setInspectedPart: (part) =>
+    set((state) => ({
+      inspectedPart: part,
+      focusedLivePart: part !== null ? null : state.focusedLivePart,
+    })),
+
+  setFocusedLivePart: (part) =>
+    set((state) => ({
+      focusedLivePart: part,
+      inspectedPart: part !== null ? null : state.inspectedPart,
+    })),
 
   setPrinciplesOpen: (open) => set({ isPrinciplesOpen: open }),
   setTelemetryOpen: (open) => set({ isTelemetryOpen: open }),

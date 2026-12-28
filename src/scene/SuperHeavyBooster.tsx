@@ -10,10 +10,12 @@ import {
 import { getLiveSnapshot } from '../store/useSimStore';
 import { BoosterExhaustFX } from './ExhaustFX';
 import { getSteel304LTextures } from './pbrTextures';
+import { usePartHighlight } from './usePartHighlight';
 
 export interface SuperHeavyBoosterProps {
   snapshot: SimSnapshot;
   visuals: VisualOptions;
+  focusedLivePart?: InspectablePartId | null;
   onSelectPart?: (id: InspectablePartId) => void;
 }
 
@@ -202,13 +204,23 @@ void main() {
 export const SuperHeavyBooster: React.FC<SuperHeavyBoosterProps> = ({
   snapshot,
   visuals,
+  focusedLivePart = null,
   onSelectPart,
 }) => {
   const { booster } = snapshot;
   const rcsPlumeRef = useRef<THREE.Group>(null);
   const rootPosRef = useRef<THREE.Group>(null);
   const comPivotRef = useRef<THREE.Group>(null);
+  const fuelTanksRef = useRef<THREE.Group>(null);
+  const hotStageRef = useRef<THREE.Group>(null);
+  const gridFinsRef = useRef<THREE.Group>(null);
+  const raptor33Ref = useRef<THREE.Group>(null);
   const steelTex = useMemo(() => getSteel304LTextures(), []);
+
+  usePartHighlight(raptor33Ref, focusedLivePart === 'raptor33');
+  usePartHighlight(hotStageRef, focusedLivePart === 'hotstage');
+  usePartHighlight(gridFinsRef, focusedLivePart === 'gridfins');
+  usePartHighlight(fuelTanksRef, focusedLivePart === 'fueltanks');
 
   // Accurate 33-Raptor layout: 20 outer + 10 middle + 3 center gimbaling
   const raptors = useMemo<RaptorPos[]>(() => {
@@ -376,6 +388,7 @@ export const SuperHeavyBooster: React.FC<SuperHeavyBoosterProps> = ({
         <group position={[0, -COM_Y, 0]}>
           {/* ===================== GLEAMING BRUSHED 304L STAINLESS FUSELAGE / FUEL TANKS (Clickable -> 'fueltanks') ===================== */}
           <group
+            ref={fuelTanksRef}
             onClick={(e) => {
               e.stopPropagation();
               onSelectPart?.('fueltanks');
@@ -586,24 +599,91 @@ export const SuperHeavyBooster: React.FC<SuperHeavyBoosterProps> = ({
             </mesh>
           ))}
 
-          {/* 2 Aerodynamic Raceway Chines along ±X */}
+          {/* 2 Prominent 3D Aerodynamic Raceway Chines along ±X (with dark thermal-blanket accents & structural brackets) */}
           {([-1, 1] as const).map((side) => (
-            <mesh key={side} position={[side * (R + 0.18), 34, 0]} castShadow={!showXRay}>
-              <boxGeometry args={[0.42, 60, 0.78]} />
-              <meshStandardMaterial
-                color="#d8e0e8"
-                map={steelTex?.map}
-                roughnessMap={steelTex?.roughnessMap}
-                bumpMap={steelTex?.bumpMap}
-                bumpScale={0.025}
-                metalness={0.9}
-                roughness={0.28}
-                envMapIntensity={1.3}
-                transparent={showXRay}
-                opacity={showXRay ? 0.25 : 1}
-                depthWrite={!showXRay}
-              />
-            </mesh>
+            <group key={side} position={[side * (R + 0.14), 0, 0]}>
+              {/* Base dark thermal-blanket flange hugging hull */}
+              <mesh position={[-side * 0.06, 34, 0]}>
+                <boxGeometry args={[0.16, 61.2, 1.04]} />
+                <meshStandardMaterial
+                  color="#1f252e"
+                  metalness={0.28}
+                  roughness={0.78}
+                  transparent={showXRay}
+                  opacity={showXRay ? 0.2 : 1}
+                  depthWrite={!showXRay}
+                />
+              </mesh>
+              {/* Main brushed 304L stainless aerodynamic raceway spine */}
+              <mesh position={[side * 0.12, 34, 0]} castShadow={!showXRay}>
+                <boxGeometry args={[0.42, 60, 0.74]} />
+                <meshStandardMaterial
+                  color="#d8e0e8"
+                  map={steelTex?.map}
+                  roughnessMap={steelTex?.roughnessMap}
+                  bumpMap={steelTex?.bumpMap}
+                  bumpScale={0.025}
+                  metalness={0.9}
+                  roughness={0.28}
+                  envMapIntensity={1.3}
+                  transparent={showXRay}
+                  opacity={showXRay ? 0.25 : 1}
+                  depthWrite={!showXRay}
+                />
+              </mesh>
+              {/* Outer chamfered COPV/cable conduit ridge */}
+              <mesh position={[side * 0.34, 34, 0]} castShadow={!showXRay}>
+                <boxGeometry args={[0.16, 58.6, 0.44]} />
+                <meshStandardMaterial
+                  color="#c7d1dc"
+                  map={steelTex?.map}
+                  roughnessMap={steelTex?.roughnessMap}
+                  metalness={0.88}
+                  roughness={0.3}
+                  envMapIntensity={1.25}
+                  transparent={showXRay}
+                  opacity={showXRay ? 0.22 : 1}
+                  depthWrite={!showXRay}
+                />
+              </mesh>
+              {/* Aerodynamic top & bottom tapered fairing caps */}
+              <mesh position={[side * 0.1, 64.9, 0]} castShadow={!showXRay}>
+                <coneGeometry args={[0.44, 2.0, 4]} />
+                <meshStandardMaterial
+                  color="#cad4df"
+                  metalness={0.86}
+                  roughness={0.3}
+                  transparent={showXRay}
+                  opacity={showXRay ? 0.22 : 1}
+                  depthWrite={!showXRay}
+                />
+              </mesh>
+              <mesh position={[side * 0.1, 3.1, 0]} rotation={[Math.PI, 0, 0]} castShadow={!showXRay}>
+                <coneGeometry args={[0.44, 2.0, 4]} />
+                <meshStandardMaterial
+                  color="#9aa5b1"
+                  metalness={0.82}
+                  roughness={0.34}
+                  transparent={showXRay}
+                  opacity={showXRay ? 0.22 : 1}
+                  depthWrite={!showXRay}
+                />
+              </mesh>
+              {/* Machined structural clamping brackets along raceway */}
+              {[8, 14, 20, 26, 32, 38, 44, 50, 56, 62].map((by) => (
+                <mesh key={`br-${side}-${by}`} position={[side * 0.16, by, 0]}>
+                  <boxGeometry args={[0.56, 0.32, 0.92]} />
+                  <meshStandardMaterial
+                    color="#3b434f"
+                    metalness={0.76}
+                    roughness={0.38}
+                    transparent={showXRay}
+                    opacity={showXRay ? 0.22 : 1}
+                    depthWrite={!showXRay}
+                  />
+                </mesh>
+              ))}
+            </group>
           ))}
 
           {/* Cold-Gas RCS Sideways Vent Plumes at y = 58m */}
@@ -647,6 +727,7 @@ export const SuperHeavyBooster: React.FC<SuperHeavyBoosterProps> = ({
 
           {/* ===================== VENTED SILVER-TITANIUM HOT-STAGING RING (y = 68..71m) ===================== */}
           <group
+            ref={hotStageRef}
             position={[0, 68, 0]}
             onClick={(e) => {
               e.stopPropagation();
@@ -726,6 +807,7 @@ export const SuperHeavyBooster: React.FC<SuperHeavyBoosterProps> = ({
 
           {/* ===================== 4 DARK TITANIUM WAFFLE GRID FINS (y = 66.5m, Clickable -> 'gridfins') ===================== */}
           <group
+            ref={gridFinsRef}
             position={[0, SIM_CONSTANTS.GRID_FIN_LOCAL_Y, 0]}
             onClick={(e) => {
               e.stopPropagation();
@@ -818,6 +900,7 @@ export const SuperHeavyBooster: React.FC<SuperHeavyBoosterProps> = ({
 
           {/* ===================== 33 DETAILED DARK-STEEL RAPTOR BELLS (Clickable -> 'raptor33') ===================== */}
           <group
+            ref={raptor33Ref}
             position={[0, 0, 0]}
             onClick={(e) => {
               e.stopPropagation();
@@ -866,16 +949,56 @@ export const SuperHeavyBooster: React.FC<SuperHeavyBoosterProps> = ({
                       side={THREE.DoubleSide}
                     />
                   </mesh>
-                  {/* Copper-Inconel regenerative cooling manifold collar */}
-                  <mesh position={[0, 0.36, 0]}>
-                    <cylinderGeometry args={[0.31, 0.35, 0.24, 12]} />
+                  {/* Upper Turbopump / Powerhead Detail Collar */}
+                  <mesh position={[0, 0.52, 0]}>
+                    <cylinderGeometry args={[0.33, 0.31, 0.22, 10]} />
                     <meshStandardMaterial
-                      color={highlightInner ? '#bae6fd' : '#b87344'}
+                      color={highlightInner ? '#7dd3fc' : '#323944'}
+                      emissive={highlightInner ? '#38bdf8' : '#000000'}
+                      emissiveIntensity={highlightInner ? 0.5 : 0}
+                      metalness={0.84}
+                      roughness={0.34}
+                      envMapIntensity={1.2}
+                    />
+                  </mesh>
+                  {/* Copper-Inconel regenerative cooling manifold collar */}
+                  <mesh position={[0, 0.32, 0]}>
+                    <cylinderGeometry args={[0.32, 0.37, 0.22, 12]} />
+                    <meshStandardMaterial
+                      color={highlightInner ? '#bae6fd' : '#c27846'}
                       emissive={highlightInner ? '#38bdf8' : '#000000'}
                       emissiveIntensity={highlightInner ? 0.7 : 0}
+                      metalness={0.9}
+                      roughness={0.24}
+                      envMapIntensity={1.35}
+                    />
+                  </mesh>
+                  {/* Regenerative cooling & Inconel stiffening ribs around nozzle waist */}
+                  <mesh position={[0, 0.04, 0]} rotation={[Math.PI / 2, 0, 0]}>
+                    <torusGeometry args={[0.39, 0.026, 6, 12]} />
+                    <meshStandardMaterial
+                      color={highlightInner ? '#bae6fd' : '#9c6844'}
                       metalness={0.88}
                       roughness={0.26}
                       envMapIntensity={1.25}
+                    />
+                  </mesh>
+                  <mesh position={[0, -0.26, 0]} rotation={[Math.PI / 2, 0, 0]}>
+                    <torusGeometry args={[0.455, 0.024, 6, 12]} />
+                    <meshStandardMaterial
+                      color={highlightInner ? '#bae6fd' : '#7d5c49'}
+                      metalness={0.88}
+                      roughness={0.28}
+                      envMapIntensity={1.2}
+                    />
+                  </mesh>
+                  {/* Exit lip reinforcement ring */}
+                  <mesh position={[0, -0.56, 0]} rotation={[Math.PI / 2, 0, 0]}>
+                    <torusGeometry args={[0.52, 0.022, 6, 12]} />
+                    <meshStandardMaterial
+                      color={highlightInner ? '#e0f2fe' : '#635c66'}
+                      metalness={0.9}
+                      roughness={0.26}
                     />
                   </mesh>
                   {isLit && booster.throttle > 0.02 && (

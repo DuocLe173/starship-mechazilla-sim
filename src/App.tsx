@@ -7,6 +7,7 @@ import { TelemetryCharts } from './components/TelemetryCharts';
 import { ControlLabPanel } from './components/ControlLabPanel';
 import { PrinciplesModal } from './components/PrinciplesModal';
 import { ComponentInspectorModal } from './components/ComponentInspectorModal';
+import { LivePartGlassCard } from './components/LivePartGlassCard';
 import { EventFeed } from './components/EventFeed';
 import type { CameraMode } from './sim/types';
 
@@ -30,6 +31,7 @@ export function App() {
   const isTelemetryOpen = useSimStore((s) => s.isTelemetryOpen);
   const isControlOpen = useSimStore((s) => s.isControlOpen);
   const inspectedPart = useSimStore((s) => s.inspectedPart);
+  const focusedLivePart = useSimStore((s) => s.focusedLivePart);
 
   const setParams = useSimStore((s) => s.setParams);
   const applyScenario = useSimStore((s) => s.applyScenario);
@@ -40,6 +42,7 @@ export function App() {
   const setTelemetryOpen = useSimStore((s) => s.setTelemetryOpen);
   const setControlOpen = useSimStore((s) => s.setControlOpen);
   const setInspectedPart = useSimStore((s) => s.setInspectedPart);
+  const setFocusedLivePart = useSimStore((s) => s.setFocusedLivePart);
   const launchMission = useSimStore((s) => s.launchMission);
   const toggleRun = useSimStore((s) => s.toggleRun);
   const reset = useSimStore((s) => s.reset);
@@ -57,6 +60,11 @@ export function App() {
           target.tagName === 'SELECT' ||
           target.tagName === 'TEXTAREA')
       ) {
+        return;
+      }
+
+      if (e.key === 'Escape' && useSimStore.getState().focusedLivePart !== null) {
+        setFocusedLivePart(null);
         return;
       }
 
@@ -113,7 +121,7 @@ export function App() {
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [launchMission, reset, setCameraMode, setParams, setVisuals, toggleRun]);
+  }, [launchMission, reset, setCameraMode, setFocusedLivePart, setParams, setVisuals, toggleRun]);
 
   return (
     <div className="relative h-[100dvh] w-screen overflow-hidden bg-[#05070b] text-slate-100 select-none">
@@ -123,24 +131,28 @@ export function App() {
           snapshot={snapshot}
           visuals={visuals}
           cameraMode={cameraMode}
+          focusedLivePart={focusedLivePart}
           onTick={tick}
-          onSelectPart={(partId) => setInspectedPart(partId)}
+          onSelectPart={(partId) => setFocusedLivePart(partId)}
+          onBackgroundClick={() => {
+            setFocusedLivePart(null);
+            setControlOpen(false);
+            setTelemetryOpen(false);
+          }}
         />
       </div>
 
-      {/* Minimal Floating Top Broadcast Bar (44px, 4 main pills) */}
+      {/* Minimal Floating Top Broadcast Bar */}
       <div className="pointer-events-none fixed inset-x-0 top-0 z-30">
-        <div className="pointer-events-auto">
-          <TopMissionBar
-            snapshot={snapshot}
-            isControlOpen={isControlOpen}
-            isTelemetryOpen={isTelemetryOpen}
-            onOpenInspector={() => setInspectedPart('raptor33')}
-            onToggleControl={() => setControlOpen(!isControlOpen)}
-            onToggleTelemetry={() => setTelemetryOpen(!isTelemetryOpen)}
-            onOpenPrinciples={() => setPrinciplesOpen(true)}
-          />
-        </div>
+        <TopMissionBar
+          snapshot={snapshot}
+          isControlOpen={isControlOpen}
+          isTelemetryOpen={isTelemetryOpen}
+          onOpenInspector={() => setInspectedPart('raptor33')}
+          onToggleControl={() => setControlOpen(!isControlOpen)}
+          onToggleTelemetry={() => setTelemetryOpen(!isTelemetryOpen)}
+          onOpenPrinciples={() => setPrinciplesOpen(true)}
+        />
       </div>
 
       {/* Outcome Banner (Mission Complete / Abort) */}
@@ -223,7 +235,17 @@ export function App() {
         </div>
       </div>
 
-      {/* Interactive 3D Component Inspector Studio */}
+      {/* Live 3D Component Liquid Glass Card (left side, non-blocking live scene) */}
+      {focusedLivePart !== null && (
+        <LivePartGlassCard
+          partId={focusedLivePart}
+          onSelectPart={setFocusedLivePart}
+          onOpenStudio={(id) => setInspectedPart(id)}
+          onClose={() => setFocusedLivePart(null)}
+        />
+      )}
+
+      {/* Interactive 3D Component Inspector Studio (Full-Screen) */}
       <ComponentInspectorModal
         partId={inspectedPart}
         onSelectPart={(id) => setInspectedPart(id)}

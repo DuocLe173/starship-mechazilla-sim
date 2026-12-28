@@ -14,6 +14,8 @@ export type MissionPhase =
 
 export type ActiveFocusVehicle = 'STACK' | 'BOOSTER' | 'SHIP';
 
+export type TimeOfDay = 'dawn' | 'golden' | 'night';
+
 export type CameraMode =
   | 'overview'
   | 'chopsticks'
@@ -21,6 +23,8 @@ export type CameraMode =
   | 'flap_cam'
   | 'tower_top'
   | 'return_cam'
+  | 'telephoto'
+  | 'engine_bay'
   | 'free';
 
 export type InspectablePartId =
@@ -81,6 +85,8 @@ export interface VisualOptions {
   showXRay: boolean;
   showAnnotations: boolean;
   timeScale: number;
+  timeOfDay: TimeOfDay;
+  autoDirector: boolean;
 }
 
 export interface SimEvent {

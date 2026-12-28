@@ -7,12 +7,27 @@ import {
   Box,
   Volume2,
   VolumeX,
+  Sun,
+  Sunset,
+  MoonStar,
 } from 'lucide-react';
 import {
   MISSION_PHASES,
   type SimSnapshot,
+  type TimeOfDay,
 } from '../sim/types';
 import { rocketAudio } from '../audio/rocketAudio';
+import { useSimStore } from '../store/useSimStore';
+
+const TIME_OF_DAY_OPTIONS: Array<{
+  id: TimeOfDay;
+  label: string;
+  icon: React.FC<{ className?: string }>;
+}> = [
+  { id: 'dawn', label: 'Ban ngày', icon: Sun },
+  { id: 'golden', label: 'Hoàng hôn', icon: Sunset },
+  { id: 'night', label: 'Ban đêm', icon: MoonStar },
+];
 
 export interface TopMissionBarProps {
   snapshot: SimSnapshot;
@@ -43,6 +58,8 @@ export const TopMissionBar: React.FC<TopMissionBarProps> = ({
   const [soundEnabled, setSoundEnabled] = useState<boolean>(() =>
     rocketAudio.isEnabled(),
   );
+  const timeOfDay = useSimStore((s) => s.visuals.timeOfDay);
+  const setVisuals = useSimStore((s) => s.setVisuals);
 
   const handleToggleSound = () => {
     const next = !soundEnabled;
@@ -56,117 +73,171 @@ export const TopMissionBar: React.FC<TopMissionBarProps> = ({
   const isStandby = !snapshot.hasLaunched;
   const isAbort = snapshot.phase === 'ABORT_DIVERT';
   const isComplete = snapshot.phase === 'MISSION_COMPLETE';
+  const isDarkSky = timeOfDay === 'night' || snapshot.atmosphereFactor < 0.35;
 
-  let statusDotClass = 'bg-white/90';
-  let statusTextClass = 'text-neutral-200';
-  let phaseTitle = currentPhaseMeta ? currentPhaseMeta.title : 'Sẵn sàng trên bệ phóng Starbase';
+  let statusDotClass = isDarkSky ? 'bg-white/90' : 'bg-slate-900';
+  let phaseTooltip = currentPhaseMeta
+    ? currentPhaseMeta.title
+    : 'Sẵn sàng trên bệ phóng Starbase';
 
   if (isStandby) {
-    statusDotClass = 'bg-white/75';
-    phaseTitle = 'Sẵn sàng phóng tại Starbase';
+    statusDotClass = isDarkSky ? 'bg-white/80' : 'bg-slate-800';
+    phaseTooltip = 'Sẵn sàng phóng tại Starbase';
   } else if (isAbort) {
-    statusDotClass = 'bg-rose-400 animate-pulse';
-    statusTextClass = 'text-rose-200';
-    phaseTitle = 'Hủy bắt khẩn cấp, đang né tháp an toàn';
+    statusDotClass = isDarkSky
+      ? 'bg-rose-400 animate-pulse'
+      : 'bg-red-600 animate-pulse';
+    phaseTooltip = 'Hủy bắt khẩn cấp, đang né tháp an toàn';
   } else if (isComplete) {
-    statusDotClass = 'bg-emerald-400';
-    statusTextClass = 'text-emerald-200';
-    phaseTitle = 'Hoàn tất nhiệm vụ, thu hồi trọn vẹn';
+    statusDotClass = isDarkSky ? 'bg-emerald-400' : 'bg-emerald-600';
+    phaseTooltip = 'Hoàn tất nhiệm vụ, thu hồi trọn vẹn';
   }
+
+  const pillClass = isDarkSky ? 'liquid-glass-pill-dark' : 'liquid-glass-pill';
+  const activePillClass = isDarkSky
+    ? 'liquid-glass-active'
+    : 'liquid-glass-active-light';
 
   return (
     <header
       aria-label="Thanh tiêu đề nhiệm vụ"
-      className="flex h-11 w-full items-center justify-between gap-3 bg-gradient-to-b from-black/75 via-black/38 to-transparent px-4 sm:px-5"
+      className="@container pointer-events-none flex w-full justify-center px-2 pt-2.5 sm:px-3"
     >
-      {/* Left: Brand + Live Clock + Phase Title */}
-      <div className="flex min-w-0 items-center gap-3">
-        <div className="flex shrink-0 items-center gap-2">
-          <span className="flex h-7 w-7 items-center justify-center rounded-full border border-white/18 bg-white/[0.08] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.2)] backdrop-blur-md">
-            <Rocket className="h-3.5 w-3.5" />
-          </span>
-          <span className="font-display text-sm font-semibold tracking-[0.14em] text-white">
-            STARSHIP
-          </span>
+      <div
+        className={`${
+          isDarkSky ? 'liquid-glass-bar-dark' : 'liquid-glass-bar'
+        } pointer-events-auto flex h-10 w-fit max-w-[calc(100vw-16px)] items-center gap-1.5 rounded-full px-2 sm:gap-2.5 sm:px-2.5`}
+      >
+        {/* Left: Brand + Live Mission Clock */}
+        <div className="flex min-w-0 shrink-0 items-center gap-1.5">
+          <div className="flex shrink-0 items-center gap-1.5">
+            <span
+              className={`flex h-6 w-6 items-center justify-center rounded-full border ${
+                isDarkSky
+                  ? 'border-white/24 bg-white/10 text-sky-300 shadow-[inset_0_1px_0_rgba(255,255,255,0.34)]'
+                  : 'border-white/55 bg-white/38 text-sky-700 shadow-[inset_0_1px_0_rgba(255,255,255,0.75)]'
+              }`}
+            >
+              <Rocket className="h-3.5 w-3.5" />
+            </span>
+            <span
+              className={`font-display hidden text-xs font-bold tracking-[0.14em] @sm:inline ${
+                isDarkSky ? 'text-white' : 'text-slate-950'
+              }`}
+            >
+              STARSHIP
+            </span>
+          </div>
+
+          <div
+            className={`font-mono-tech flex shrink-0 items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] font-bold tabular-nums ${
+              isDarkSky
+                ? 'border-white/20 bg-white/[0.1] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.22)]'
+                : 'border-white/50 bg-white/35 text-slate-950 shadow-[inset_0_1px_0_rgba(255,255,255,0.7)]'
+            }`}
+            title={`Đồng hồ nhiệm vụ: ${phaseTooltip}`}
+          >
+            <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${statusDotClass}`} />
+            <span>{isStandby ? 'T-00:00' : formatMissionClock(snapshot.time)}</span>
+          </div>
         </div>
 
-        <span className="hidden h-3.5 w-px bg-white/18 sm:block" aria-hidden="true" />
-
+        {/* Center: Compact Icon-Only Time-of-Day Segmented Pill */}
         <div
-          className="font-mono-tech flex shrink-0 items-center gap-1.5 rounded-full border border-white/14 bg-white/[0.06] px-2.5 py-1 text-[11px] font-medium text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.16)] backdrop-blur-md tabular-nums"
-          title="Đồng hồ nhiệm vụ"
+          className={`flex h-7 shrink-0 items-center gap-0.5 rounded-full border p-0.5 ${
+            isDarkSky
+              ? 'border-white/20 bg-white/[0.08] shadow-[inset_0_1px_0_rgba(255,255,255,0.2)]'
+              : 'border-white/48 bg-white/28 shadow-[inset_0_1px_0_rgba(255,255,255,0.65)]'
+          }`}
+          role="group"
+          aria-label="Chọn thời điểm ánh sáng"
         >
-          <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${statusDotClass}`} />
-          <span>{isStandby ? 'T-00:00' : formatMissionClock(snapshot.time)}</span>
+          {TIME_OF_DAY_OPTIONS.map(({ id, label, icon: Icon }) => {
+            const active = timeOfDay === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setVisuals({ timeOfDay: id })}
+                aria-pressed={active}
+                aria-label={label}
+                title={label}
+                className={`flex h-6 w-6 items-center justify-center rounded-full transition-all duration-200 ease-out active:scale-[0.94] focus-visible:outline-none focus-visible:ring-1 ${
+                  active
+                    ? isDarkSky
+                      ? 'bg-white text-slate-950 shadow-[inset_0_1px_0_rgba(255,255,255,0.98),0_2px_10px_rgba(255,255,255,0.28)] [text-shadow:none] focus-visible:ring-white/80'
+                      : 'bg-slate-900 text-white shadow-[0_2px_10px_rgba(15,23,42,0.28)] focus-visible:ring-slate-900/70'
+                    : isDarkSky
+                      ? 'text-slate-100 hover:bg-white/[0.16] hover:text-white focus-visible:ring-white/80'
+                      : 'text-slate-900 hover:bg-white/45 hover:text-slate-950 focus-visible:ring-slate-900/60'
+                }`}
+              >
+                <Icon className="h-3.5 w-3.5 shrink-0" />
+              </button>
+            );
+          })}
         </div>
 
-        <span
-          className={`hidden truncate text-xs font-medium tracking-tight md:block ${statusTextClass}`}
-        >
-          {phaseTitle}
-        </span>
+        {/* Right: Compact Liquid Glass Tool Pills */}
+        <nav aria-label="Công cụ chính" className="flex shrink-0 items-center gap-1">
+          <button
+            type="button"
+            onClick={handleToggleSound}
+            aria-pressed={soundEnabled}
+            aria-label="Bật/tắt âm thanh"
+            title="Bật/tắt âm thanh"
+            className={`${pillClass} ${soundEnabled ? '' : 'opacity-60'} h-7 w-7 justify-center p-0`}
+          >
+            {soundEnabled ? (
+              <Volume2 className="h-3.5 w-3.5 shrink-0" />
+            ) : (
+              <VolumeX className="h-3.5 w-3.5 shrink-0" />
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={onOpenInspector}
+            title="Cấu tạo 3D chi tiết"
+            className={`${pillClass} h-7 px-2.5 py-1 text-[11px] font-semibold`}
+          >
+            <Box className="h-3.5 w-3.5 shrink-0" />
+            <span className="hidden @2xl:inline">Cấu tạo 3D</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onToggleTelemetry}
+            aria-pressed={isTelemetryOpen}
+            title="Biểu đồ thông số bay"
+            className={`${isTelemetryOpen ? activePillClass : pillClass} h-7 px-2.5 py-1 text-[11px] font-semibold`}
+          >
+            <Activity className="h-3.5 w-3.5 shrink-0" />
+            <span className="hidden @2xl:inline">Biểu đồ</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onToggleControl}
+            aria-pressed={isControlOpen}
+            title="Bảng điều khiển kịch bản và PID"
+            className={`${isControlOpen ? activePillClass : pillClass} h-7 px-2.5 py-1 text-[11px] font-semibold`}
+          >
+            <SlidersHorizontal className="h-3.5 w-3.5 shrink-0" />
+            <span className="hidden @2xl:inline">Điều khiển</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onOpenPrinciples}
+            title="Nguyên lý vật lý và thuật toán"
+            className={`${pillClass} h-7 px-2.5 py-1 text-[11px] font-semibold`}
+          >
+            <BookOpen className="h-3.5 w-3.5 shrink-0" />
+            <span className="hidden @2xl:inline">Nguyên lý</span>
+          </button>
+        </nav>
       </div>
-
-      {/* Right: Sleek Tactile Aerospace Pill Buttons */}
-      <nav aria-label="Công cụ chính" className="flex shrink-0 items-center gap-2">
-        <button
-          type="button"
-          onClick={handleToggleSound}
-          aria-pressed={soundEnabled}
-          aria-label={soundEnabled ? 'Tắt âm thanh động cơ' : 'Bật âm thanh động cơ'}
-          title="Bật/tắt âm thanh"
-          className={`${soundEnabled ? 'pill-btn' : 'pill-btn opacity-70'} h-8 px-2.5 text-xs font-medium`}
-        >
-          {soundEnabled ? (
-            <Volume2 className="h-3.5 w-3.5" />
-          ) : (
-            <VolumeX className="h-3.5 w-3.5" />
-          )}
-          <span className="hidden xl:inline">Âm thanh</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={onOpenInspector}
-          title="Khảo sát 10 cụm cấu tạo 3D chi tiết"
-          className="pill-btn h-8 px-3 text-xs font-medium"
-        >
-          <Box className="h-3.5 w-3.5" />
-          <span className="hidden sm:inline">Cấu tạo 3D</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={onToggleTelemetry}
-          aria-pressed={isTelemetryOpen}
-          title="Mở hoặc đóng biểu đồ thông số bay"
-          className={`${isTelemetryOpen ? 'pill-btn-active' : 'pill-btn'} h-8 px-3 text-xs font-medium`}
-        >
-          <Activity className="h-3.5 w-3.5" />
-          <span className="hidden sm:inline">Biểu đồ</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={onToggleControl}
-          aria-pressed={isControlOpen}
-          title="Mở bảng điều khiển kịch bản, PID và hiển thị 3D"
-          className={`${isControlOpen ? 'pill-btn-active' : 'pill-btn'} h-8 px-3 text-xs font-medium`}
-        >
-          <SlidersHorizontal className="h-3.5 w-3.5" />
-          <span className="hidden sm:inline">Điều khiển</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={onOpenPrinciples}
-          title="Xem nguyên lý vật lý và thuật toán điều khiển"
-          className="pill-btn h-8 px-3 text-xs font-medium"
-        >
-          <BookOpen className="h-3.5 w-3.5" />
-          <span className="hidden sm:inline">Nguyên lý</span>
-        </button>
-      </nav>
     </header>
   );
 };

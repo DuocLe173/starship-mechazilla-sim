@@ -14,14 +14,29 @@ import {
   Box,
   Flame,
   StepForward,
+  Sun,
+  Sunset,
+  MoonStar,
+  Clapperboard,
 } from 'lucide-react';
 import {
   SCENARIO_PRESETS,
   type ScenarioId,
   type SimParams,
   type SimSnapshot,
+  type TimeOfDay,
   type VisualOptions,
 } from '../sim/types';
+
+const TIME_OF_DAY_ITEMS: Array<{
+  id: TimeOfDay;
+  label: string;
+  icon: React.FC<{ className?: string }>;
+}> = [
+  { id: 'dawn', label: 'Ban ngày', icon: Sun },
+  { id: 'golden', label: 'Hoàng hôn', icon: Sunset },
+  { id: 'night', label: 'Ban đêm', icon: MoonStar },
+];
 
 export interface ControlLabPanelProps {
   isOpen: boolean;
@@ -82,7 +97,7 @@ const SliderRow: React.FC<SliderRowProps> = ({
 }) => (
   <div className="space-y-1.5">
     <div className="flex items-center justify-between text-xs">
-      <span className="text-neutral-300">{label}</span>
+      <span className="text-slate-100/90">{label}</span>
       <span className="font-mono-tech text-[11px] font-medium text-white tabular-nums">
         {valueDisplay}
       </span>
@@ -119,14 +134,14 @@ export const ControlLabPanel: React.FC<ControlLabPanelProps> = ({
     <aside
       aria-label="Bảng điều khiển mô phỏng"
       aria-hidden={!isOpen}
-      className={`fixed top-13 bottom-[98px] left-3 z-30 flex w-[340px] max-w-[calc(100vw-24px)] flex-col overflow-hidden rounded-2xl border border-white/14 bg-neutral-950/84 shadow-[inset_0_1px_0_rgba(255,255,255,0.12),0_16px_48px_rgba(0,0,0,0.6)] backdrop-blur-xl transition-[transform,opacity] duration-200 ease-out ${
+      className={`liquid-glass-bar fixed top-16 bottom-[98px] left-3 z-30 flex w-[340px] max-w-[calc(100vw-24px)] flex-col overflow-hidden rounded-3xl transition-[transform,opacity] duration-200 ease-out ${
         isOpen
           ? 'pointer-events-auto translate-x-0 opacity-100'
           : 'pointer-events-none -translate-x-[calc(100%+24px)] opacity-0'
       }`}
     >
       {/* Header */}
-      <div className="flex items-center justify-between border-b border-white/12 px-4 py-3">
+      <div className="flex items-center justify-between border-b border-white/18 bg-white/[0.06] px-4 py-3">
         <div className="flex items-center gap-2">
           <SlidersHorizontal className="h-3.5 w-3.5 text-white" />
           <h2 className="font-display text-xs font-semibold tracking-wide text-white">
@@ -137,15 +152,15 @@ export const ControlLabPanel: React.FC<ControlLabPanelProps> = ({
           type="button"
           onClick={onClose}
           aria-label="Đóng bảng điều khiển"
-          className="pill-btn h-7 w-7 p-0"
+          className="liquid-glass-pill h-7 w-7 p-0"
         >
           <X className="h-3.5 w-3.5" />
         </button>
       </div>
 
       {/* Tactile 3-Tab Pill Switcher */}
-      <div className="border-b border-white/12 px-3 py-2" role="tablist">
-        <div className="grid grid-cols-3 gap-1 rounded-full border border-white/12 bg-white/[0.04] p-1">
+      <div className="border-b border-white/16 px-3 py-2" role="tablist">
+        <div className="grid grid-cols-3 gap-1 rounded-full border border-white/20 bg-white/[0.08] p-1 shadow-[inset_0_1px_0_rgba(255,255,255,0.24)]">
           {(
             [
               { id: 'scenarios', label: 'Kịch bản', icon: Compass },
@@ -161,10 +176,10 @@ export const ControlLabPanel: React.FC<ControlLabPanelProps> = ({
                 role="tab"
                 aria-selected={active}
                 onClick={() => setActiveTab(id)}
-                className={`flex items-center justify-center gap-1 rounded-full py-1.5 text-[11px] font-medium transition-all duration-200 ease-out active:scale-[0.95] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-white/60 ${
+                className={`flex items-center justify-center gap-1 rounded-full py-1.5 text-[11px] font-medium transition-all duration-200 ease-out active:scale-[0.95] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-white/80 ${
                   active
-                    ? 'bg-white text-neutral-950 shadow-[inset_0_1px_0_rgba(255,255,255,0.9)]'
-                    : 'text-neutral-300 hover:bg-white/10 hover:text-white'
+                    ? 'bg-white text-slate-950 shadow-[inset_0_1px_0_rgba(255,255,255,0.98)] [text-shadow:none]'
+                    : 'text-slate-100/90 hover:bg-white/[0.16] hover:text-white'
                 }`}
               >
                 <Icon className="h-3 w-3 shrink-0" />
@@ -182,7 +197,7 @@ export const ControlLabPanel: React.FC<ControlLabPanelProps> = ({
             {/* 3D Display Toggles Section */}
             <div className="space-y-2">
               <div className="flex items-center justify-between">
-                <span className="text-[11px] font-medium text-neutral-400">
+                <span className="text-[11px] font-medium text-slate-200/85">
                   Hiển thị 3D
                 </span>
                 {onStepOnce && (
@@ -190,7 +205,7 @@ export const ControlLabPanel: React.FC<ControlLabPanelProps> = ({
                     type="button"
                     onClick={onStepOnce}
                     title="Tiến thêm 1 bước mô phỏng"
-                    className="pill-btn h-6 px-2.5 text-[10px] font-medium"
+                    className="liquid-glass-pill h-6 px-2.5 text-[10px] font-medium"
                   >
                     <StepForward className="h-3 w-3" />
                     <span>Bước +1</span>
@@ -208,7 +223,7 @@ export const ControlLabPanel: React.FC<ControlLabPanelProps> = ({
                       onClick={() => onUpdateVisuals({ [key]: !enabled })}
                       aria-pressed={enabled}
                       className={`${
-                        enabled ? 'pill-btn-active' : 'pill-btn'
+                        enabled ? 'liquid-glass-active' : 'liquid-glass-pill'
                       } h-8 justify-start px-3 text-[11px] font-medium`}
                     >
                       <Icon className="h-3.5 w-3.5 shrink-0" />
@@ -217,14 +232,69 @@ export const ControlLabPanel: React.FC<ControlLabPanelProps> = ({
                   );
                 })}
               </div>
+
+              {/* Time of Day & Auto Director Controls */}
+              <div className="space-y-2 pt-1.5">
+                <div className="flex items-center justify-between text-[11px] font-medium text-slate-200/85">
+                  <span>Thời điểm</span>
+                </div>
+                <div
+                  className="grid grid-cols-3 gap-1 rounded-full border border-white/20 bg-white/[0.08] p-1 shadow-[inset_0_1px_0_rgba(255,255,255,0.24)]"
+                  role="group"
+                  aria-label="Chọn thời điểm ánh sáng"
+                >
+                  {TIME_OF_DAY_ITEMS.map(({ id, label, icon: Icon }) => {
+                    const active = visuals.timeOfDay === id;
+                    return (
+                      <button
+                        key={id}
+                        type="button"
+                        onClick={() => onUpdateVisuals({ timeOfDay: id })}
+                        aria-pressed={active}
+                        className={`flex h-7 items-center justify-center gap-1 rounded-full text-[11px] font-medium transition-all duration-200 ease-out active:scale-[0.95] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-white/80 ${
+                          active
+                            ? 'bg-white text-slate-950 shadow-[inset_0_1px_0_rgba(255,255,255,0.98)] [text-shadow:none]'
+                            : 'text-slate-100/90 hover:bg-white/[0.16] hover:text-white'
+                        }`}
+                      >
+                        <Icon className="h-3 w-3 shrink-0" />
+                        <span className="truncate">{label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() =>
+                    onUpdateVisuals({ autoDirector: !visuals.autoDirector })
+                  }
+                  aria-pressed={visuals.autoDirector}
+                  className={`${
+                    visuals.autoDirector ? 'liquid-glass-active' : 'liquid-glass-pill'
+                  } h-8 w-full justify-between px-3 text-[11px] font-medium`}
+                >
+                  <span className="flex items-center gap-1.5">
+                    <Clapperboard className="h-3.5 w-3.5 shrink-0" />
+                    <span>Đạo diễn tự động</span>
+                  </span>
+                  <span
+                    className={`font-mono-tech text-[10px] ${
+                      visuals.autoDirector ? 'text-slate-700' : 'text-slate-200/85'
+                    }`}
+                  >
+                    {visuals.autoDirector ? 'Đang bật' : 'Đang tắt'}
+                  </span>
+                </button>
+              </div>
             </div>
 
             {/* Scenarios List */}
-            <div className="space-y-1.5 border-t border-white/12 pt-3.5">
-              <div className="text-[11px] font-medium text-neutral-400">
+            <div className="space-y-1.5 border-t border-white/16 pt-3.5">
+              <div className="text-[11px] font-medium text-slate-200/85">
                 Chọn kịch bản nhiệm vụ
               </div>
-              <div className="divide-y divide-white/10 overflow-hidden rounded-2xl border border-white/12 bg-white/[0.02]">
+              <div className="divide-y divide-white/12 overflow-hidden rounded-2xl border border-white/18 bg-white/[0.05]">
                 {(Object.keys(SCENARIO_PRESETS) as ScenarioId[]).map((id) => {
                   const preset = SCENARIO_PRESETS[id];
                   const active = activeScenario === id;
@@ -233,10 +303,10 @@ export const ControlLabPanel: React.FC<ControlLabPanelProps> = ({
                       key={id}
                       type="button"
                       onClick={() => onApplyScenario(id)}
-                      className={`w-full px-3 py-2.5 text-left transition-all duration-200 ease-out active:scale-[0.98] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-white/60 ${
+                      className={`w-full px-3 py-2.5 text-left transition-all duration-200 ease-out active:scale-[0.98] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-white/70 ${
                         active
-                          ? 'bg-white/14 text-white'
-                          : 'bg-transparent text-neutral-200 hover:bg-white/[0.06]'
+                          ? 'bg-white/[0.18] text-white'
+                          : 'bg-transparent text-slate-100 hover:bg-white/[0.1]'
                       }`}
                     >
                       <div className="flex items-center justify-between gap-2">
@@ -246,14 +316,14 @@ export const ControlLabPanel: React.FC<ControlLabPanelProps> = ({
                         <span
                           className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium ${
                             active
-                              ? 'bg-white text-neutral-950'
-                              : 'bg-white/10 text-neutral-300'
+                              ? 'bg-white text-slate-950 [text-shadow:none]'
+                              : 'bg-white/14 text-slate-100'
                           }`}
                         >
                           {preset.badge}
                         </span>
                       </div>
-                      <p className="mt-1 text-[11px] leading-relaxed text-neutral-400">
+                      <p className="mt-1 text-[11px] leading-relaxed text-slate-200/80">
                         {preset.description}
                       </p>
                     </button>
@@ -263,8 +333,8 @@ export const ControlLabPanel: React.FC<ControlLabPanelProps> = ({
             </div>
 
             {/* Environment Parameters */}
-            <div className="space-y-3 border-t border-white/12 pt-3.5">
-              <div className="text-[11px] font-medium text-neutral-400">
+            <div className="space-y-3 border-t border-white/16 pt-3.5">
+              <div className="text-[11px] font-medium text-slate-200/85">
                 Môi trường và điều kiện ban đầu
               </div>
 
@@ -309,7 +379,7 @@ export const ControlLabPanel: React.FC<ControlLabPanelProps> = ({
               />
 
               <div className="space-y-2 pt-1">
-                <label className="flex cursor-pointer items-center justify-between text-xs text-neutral-200">
+                <label className="flex cursor-pointer items-center justify-between text-xs text-slate-100">
                   <span>Gió giật ngẫu nhiên</span>
                   <input
                     type="checkbox"
@@ -319,7 +389,7 @@ export const ControlLabPanel: React.FC<ControlLabPanelProps> = ({
                   />
                 </label>
 
-                <label className="flex cursor-pointer items-center justify-between text-xs text-neutral-200">
+                <label className="flex cursor-pointer items-center justify-between text-xs text-slate-100">
                   <span>Tự động hủy bắt bảo vệ tháp</span>
                   <input
                     type="checkbox"
@@ -338,21 +408,21 @@ export const ControlLabPanel: React.FC<ControlLabPanelProps> = ({
         {activeTab === 'pid' && (
           <div className="space-y-4">
             {/* Live PID Outputs */}
-            <div className="grid grid-cols-3 gap-2 border-b border-white/12 pb-3">
+            <div className="grid grid-cols-3 gap-2 border-b border-white/16 pb-3">
               <div>
-                <div className="text-[10px] text-neutral-400">PID trục X</div>
+                <div className="text-[10px] text-slate-200/80">PID trục X</div>
                 <div className="font-mono-tech text-xs font-semibold text-white tabular-nums">
                   {snapshot.pidOutX.toFixed(2)}
                 </div>
               </div>
               <div>
-                <div className="text-[10px] text-neutral-400">PID trục Y</div>
+                <div className="text-[10px] text-slate-200/80">PID trục Y</div>
                 <div className="font-mono-tech text-xs font-semibold text-white tabular-nums">
                   {snapshot.pidOutY.toFixed(2)}
                 </div>
               </div>
               <div>
-                <div className="text-[10px] text-neutral-400">PID trục Z</div>
+                <div className="text-[10px] text-slate-200/80">PID trục Z</div>
                 <div className="font-mono-tech text-xs font-semibold text-white tabular-nums">
                   {snapshot.pidOutZ.toFixed(2)}
                 </div>
@@ -361,7 +431,7 @@ export const ControlLabPanel: React.FC<ControlLabPanelProps> = ({
 
             {/* Position PID */}
             <div className="space-y-2.5">
-              <div className="text-[11px] font-medium text-neutral-400">
+              <div className="text-[11px] font-medium text-slate-200/85">
                 Vòng ngoài: PID vị trí ngang
               </div>
               <SliderRow
@@ -400,8 +470,8 @@ export const ControlLabPanel: React.FC<ControlLabPanelProps> = ({
             </div>
 
             {/* Attitude PID */}
-            <div className="space-y-2.5 border-t border-white/12 pt-3">
-              <div className="text-[11px] font-medium text-neutral-400">
+            <div className="space-y-2.5 border-t border-white/16 pt-3">
+              <div className="text-[11px] font-medium text-slate-200/85">
                 Vòng trong: PID thái độ và lái động cơ
               </div>
               <SliderRow
@@ -429,8 +499,8 @@ export const ControlLabPanel: React.FC<ControlLabPanelProps> = ({
             </div>
 
             {/* Vertical PID */}
-            <div className="space-y-2.5 border-t border-white/12 pt-3">
-              <div className="text-[11px] font-medium text-neutral-400">
+            <div className="space-y-2.5 border-t border-white/16 pt-3">
+              <div className="text-[11px] font-medium text-slate-200/85">
                 PID độ cao và tốc độ hạ cánh
               </div>
               <SliderRow
@@ -458,8 +528,8 @@ export const ControlLabPanel: React.FC<ControlLabPanelProps> = ({
             </div>
 
             {/* Chopsticks Kelvin-Voigt Damper */}
-            <div className="space-y-2.5 border-t border-white/12 pt-3">
-              <div className="text-[11px] font-medium text-neutral-400">
+            <div className="space-y-2.5 border-t border-white/16 pt-3">
+              <div className="text-[11px] font-medium text-slate-200/85">
                 Giảm chấn cánh tay Kelvin-Voigt
               </div>
               <SliderRow
@@ -486,12 +556,12 @@ export const ControlLabPanel: React.FC<ControlLabPanelProps> = ({
 
         {activeTab === 'manual' && (
           <div className="space-y-4">
-            <div className="flex items-center justify-between rounded-2xl border border-white/14 bg-white/[0.04] px-3.5 py-2.5">
+            <div className="flex items-center justify-between rounded-2xl border border-white/18 bg-white/[0.07] px-3.5 py-2.5">
               <div>
                 <div className="text-xs font-medium text-white">
                   Chế độ lái thủ công
                 </div>
-                <div className="text-[11px] text-neutral-400">
+                <div className="text-[11px] text-slate-200/80">
                   Tắt PID tự động để tự lái động cơ và cánh tay
                 </div>
               </div>
@@ -500,12 +570,12 @@ export const ControlLabPanel: React.FC<ControlLabPanelProps> = ({
                 role="switch"
                 aria-checked={params.manualMode}
                 onClick={() => onUpdateParams({ manualMode: !params.manualMode })}
-                className={`relative h-5 w-9 shrink-0 rounded-full transition-colors duration-200 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-white/60 ${
-                  params.manualMode ? 'bg-amber-400' : 'bg-white/20'
+                className={`relative h-5 w-9 shrink-0 rounded-full transition-colors duration-200 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-white/80 ${
+                  params.manualMode ? 'bg-amber-400' : 'bg-white/25'
                 }`}
               >
                 <span
-                  className={`block h-3.5 w-3.5 rounded-full bg-neutral-950 transition-transform duration-200 ${
+                  className={`block h-3.5 w-3.5 rounded-full bg-slate-950 transition-transform duration-200 ${
                     params.manualMode ? 'translate-x-4.5' : 'translate-x-1'
                   }`}
                 />
@@ -555,45 +625,45 @@ export const ControlLabPanel: React.FC<ControlLabPanelProps> = ({
             </div>
 
             {/* Keyboard Shortcuts */}
-            <div className="space-y-2 border-t border-white/12 pt-3">
-              <div className="flex items-center gap-1.5 text-[11px] font-medium text-neutral-400">
+            <div className="space-y-2 border-t border-white/16 pt-3">
+              <div className="flex items-center gap-1.5 text-[11px] font-medium text-slate-200/85">
                 <Keyboard className="h-3.5 w-3.5" />
                 <span>Phím tắt điều khiển</span>
               </div>
               <div className="grid grid-cols-2 gap-x-3 gap-y-1.5 text-[11px]">
-                <div className="flex items-center justify-between text-neutral-300">
+                <div className="flex items-center justify-between text-slate-100/90">
                   <span>Camera 1 đến 7</span>
-                  <kbd className="font-mono-tech rounded-full border border-white/15 bg-white/[0.06] px-2 py-0.5 text-[10px] text-neutral-100">
+                  <kbd className="font-mono-tech rounded-full border border-white/22 bg-white/[0.1] px-2 py-0.5 text-[10px] text-white">
                     1-7
                   </kbd>
                 </div>
-                <div className="flex items-center justify-between text-neutral-300">
+                <div className="flex items-center justify-between text-slate-100/90">
                   <span>Tạm dừng</span>
-                  <kbd className="font-mono-tech rounded-full border border-white/15 bg-white/[0.06] px-2 py-0.5 text-[10px] text-neutral-100">
+                  <kbd className="font-mono-tech rounded-full border border-white/22 bg-white/[0.1] px-2 py-0.5 text-[10px] text-white">
                     P
                   </kbd>
                 </div>
-                <div className="flex items-center justify-between text-neutral-300">
+                <div className="flex items-center justify-between text-slate-100/90">
                   <span>Chạy lại</span>
-                  <kbd className="font-mono-tech rounded-full border border-white/15 bg-white/[0.06] px-2 py-0.5 text-[10px] text-neutral-100">
+                  <kbd className="font-mono-tech rounded-full border border-white/22 bg-white/[0.1] px-2 py-0.5 text-[10px] text-white">
                     R
                   </kbd>
                 </div>
-                <div className="flex items-center justify-between text-neutral-300">
+                <div className="flex items-center justify-between text-slate-100/90">
                   <span>Tăng và giảm ga</span>
-                  <kbd className="font-mono-tech rounded-full border border-white/15 bg-white/[0.06] px-2 py-0.5 text-[10px] text-neutral-100">
+                  <kbd className="font-mono-tech rounded-full border border-white/22 bg-white/[0.1] px-2 py-0.5 text-[10px] text-white">
                     W / S
                   </kbd>
                 </div>
-                <div className="flex items-center justify-between text-neutral-300">
+                <div className="flex items-center justify-between text-slate-100/90">
                   <span>Lái ngang</span>
-                  <kbd className="font-mono-tech rounded-full border border-white/15 bg-white/[0.06] px-2 py-0.5 text-[10px] text-neutral-100">
+                  <kbd className="font-mono-tech rounded-full border border-white/22 bg-white/[0.1] px-2 py-0.5 text-[10px] text-white">
                     A / D
                   </kbd>
                 </div>
-                <div className="flex items-center justify-between text-neutral-300">
+                <div className="flex items-center justify-between text-slate-100/90">
                   <span>Đóng và mở kẹp</span>
-                  <kbd className="font-mono-tech rounded-full border border-white/15 bg-white/[0.06] px-2 py-0.5 text-[10px] text-neutral-100">
+                  <kbd className="font-mono-tech rounded-full border border-white/22 bg-white/[0.1] px-2 py-0.5 text-[10px] text-white">
                     Space
                   </kbd>
                 </div>
@@ -604,11 +674,11 @@ export const ControlLabPanel: React.FC<ControlLabPanelProps> = ({
       </div>
 
       {/* Persistent Bottom Stress-Test Tactile Pills */}
-      <div className="grid grid-cols-2 gap-2 border-t border-white/12 bg-white/[0.02] p-3">
+      <div className="grid grid-cols-2 gap-2 border-t border-white/16 bg-white/[0.04] p-3">
         <button
           type="button"
           onClick={onTriggerGust}
-          className="inline-flex h-8 items-center justify-center gap-1.5 rounded-full border border-amber-400/35 bg-amber-400/12 px-3 text-[11px] font-medium text-amber-200 shadow-[inset_0_1px_0_rgba(255,255,255,0.14)] transition-all duration-200 ease-out hover:-translate-y-[0.5px] hover:bg-amber-400/22 active:translate-y-0 active:scale-[0.95] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-amber-400"
+          className="inline-flex h-8 items-center justify-center gap-1.5 rounded-full border border-amber-300/40 bg-amber-400/18 px-3 text-[11px] font-medium text-amber-100 shadow-[inset_0_1px_0_rgba(255,255,255,0.28)] transition-all duration-200 ease-out hover:-translate-y-[0.5px] hover:bg-amber-400/28 active:translate-y-0 active:scale-[0.95] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-amber-300"
         >
           <Wind className="h-3.5 w-3.5 shrink-0" />
           <span>Gió giật 22 m/s</span>
@@ -617,7 +687,7 @@ export const ControlLabPanel: React.FC<ControlLabPanelProps> = ({
         <button
           type="button"
           onClick={onTriggerAbort}
-          className="inline-flex h-8 items-center justify-center gap-1.5 rounded-full border border-rose-500/40 bg-rose-500/12 px-3 text-[11px] font-medium text-rose-200 shadow-[inset_0_1px_0_rgba(255,255,255,0.14)] transition-all duration-200 ease-out hover:-translate-y-[0.5px] hover:bg-rose-500/24 active:translate-y-0 active:scale-[0.95] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-rose-400"
+          className="inline-flex h-8 items-center justify-center gap-1.5 rounded-full border border-rose-400/45 bg-rose-500/20 px-3 text-[11px] font-medium text-rose-100 shadow-[inset_0_1px_0_rgba(255,255,255,0.28)] transition-all duration-200 ease-out hover:-translate-y-[0.5px] hover:bg-rose-500/32 active:translate-y-0 active:scale-[0.95] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-rose-300"
         >
           <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
           <span>Hủy bắt né tháp</span>

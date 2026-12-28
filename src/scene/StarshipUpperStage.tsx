@@ -11,10 +11,12 @@ import {
 import { getLiveSnapshot } from '../store/useSimStore';
 import { ShipExhaustFX } from './ExhaustFX';
 import { getSteel304LTextures, getTPSTileTextures } from './pbrTextures';
+import { usePartHighlight } from './usePartHighlight';
 
 export interface StarshipUpperStageProps {
   snapshot: SimSnapshot;
   visuals: VisualOptions;
+  focusedLivePart?: InspectablePartId | null;
   onSelectPart?: (id: InspectablePartId) => void;
 }
 
@@ -378,6 +380,7 @@ interface SparkSeed {
 export const StarshipUpperStage: React.FC<StarshipUpperStageProps> = ({
   snapshot,
   visuals,
+  focusedLivePart = null,
   onSelectPart,
 }) => {
   const { ship, booster } = snapshot;
@@ -389,6 +392,33 @@ export const StarshipUpperStage: React.FC<StarshipUpperStageProps> = ({
   const attachedRotRef = useRef<THREE.Group>(null);
   const freePosRef = useRef<THREE.Group>(null);
   const freeRotRef = useRef<THREE.Group>(null);
+  const pezStarlinkRef = useRef<THREE.Group>(null);
+  const heatshieldRef = useRef<THREE.Group>(null);
+  const flaps4Ref = useRef<THREE.Group>(null);
+  const raptorVacRef = useRef<THREE.Group>(null);
+
+  usePartHighlight(pezStarlinkRef, focusedLivePart === 'pez_starlink');
+  usePartHighlight(heatshieldRef, focusedLivePart === 'heatshield');
+  usePartHighlight(flaps4Ref, focusedLivePart === 'flaps4');
+  usePartHighlight(raptorVacRef, focusedLivePart === 'raptor_vac');
+  const aftHullMatRef = useRef<THREE.MeshStandardMaterial>(null);
+  const upperHullMatRef = useRef<THREE.MeshStandardMaterial>(null);
+  const sootLevelRef = useRef(0);
+  const cleanSteelColor = useMemo(() => new THREE.Color('#e4ebf2'), []);
+  const aftSootColor = useMemo(() => new THREE.Color('#9a836e'), []);
+  const upperSootColor = useMemo(() => new THREE.Color('#c9bfb4'), []);
+  const seamScorchMat = useMemo(
+    () =>
+      new THREE.MeshStandardMaterial({
+        color: '#5c4636',
+        roughness: 0.82,
+        metalness: 0.22,
+        transparent: true,
+        opacity: 0,
+        depthWrite: false,
+      }),
+    [],
+  );
   const sparkDummy = useMemo(() => new THREE.Object3D(), []);
   const sparkColorTmp = useMemo(() => new THREE.Color(), []);
   const steelTex = useMemo(() => getSteel304LTextures(), []);
@@ -575,6 +605,7 @@ export const StarshipUpperStage: React.FC<StarshipUpperStageProps> = ({
       plasmaWakeMat.dispose();
       plasmaTailOuterMat.dispose();
       plasmaTailCoreMat.dispose();
+      seamScorchMat.dispose();
     };
   }, [
     noseGeo,
@@ -588,6 +619,7 @@ export const StarshipUpperStage: React.FC<StarshipUpperStageProps> = ({
     plasmaWakeMat,
     plasmaTailOuterMat,
     plasmaTailCoreMat,
+    seamScorchMat,
   ]);
 
   const rVacEngines = useMemo(() => {
@@ -727,6 +759,36 @@ export const StarshipUpperStage: React.FC<StarshipUpperStageProps> = ({
       shipRcsRef.current.scale.set(pulse, 1, 0.92 + Math.cos(t * 20) * 0.1);
     }
 
+    // Dynamic Re-entry Thermal Soot / Heat Discoloration (SHIP_REENTRY -> SHIP_BELLYFLOP_FLIP -> SHIP_CATCH, clean reset on PAD_IGNITION)
+    let sootTarget = 0;
+    if (liveSnap.phase === 'SHIP_REENTRY') {
+      sootTarget = THREE.MathUtils.clamp(liveSnap.phaseProgress * 0.9 + livePlasma * 0.15, 0, 0.92);
+    } else if (
+      liveSnap.phase === 'SHIP_BELLYFLOP_FLIP' ||
+      liveSnap.phase === 'SHIP_CATCH' ||
+      liveSnap.phase === 'MISSION_COMPLETE'
+    ) {
+      sootTarget = 1.0;
+    }
+
+    if (liveSnap.phase === 'PAD_IGNITION') {
+      sootLevelRef.current = 0;
+    } else {
+      sootLevelRef.current = THREE.MathUtils.lerp(sootLevelRef.current, sootTarget, 0.08);
+    }
+
+    const soot = sootLevelRef.current;
+    if (aftHullMatRef.current) {
+      aftHullMatRef.current.color.copy(cleanSteelColor).lerp(aftSootColor, soot);
+      aftHullMatRef.current.roughness = THREE.MathUtils.lerp(0.26, 0.48, soot);
+      aftHullMatRef.current.metalness = THREE.MathUtils.lerp(0.92, 0.78, soot);
+    }
+    if (upperHullMatRef.current) {
+      upperHullMatRef.current.color.copy(cleanSteelColor).lerp(upperSootColor, soot * 0.7);
+      upperHullMatRef.current.roughness = THREE.MathUtils.lerp(0.26, 0.36, soot);
+    }
+    seamScorchMat.opacity = visuals.showXRay ? 0 : soot * 0.58;
+
     // Imperative 60-144 FPS transform sync directly from liveSnapshot (zero React stutter!)
     if (liveSnap.ship.attachedToBooster) {
       const lb = liveSnap.booster;
@@ -844,10 +906,12 @@ export const StarshipUpperStage: React.FC<StarshipUpperStageProps> = ({
 
   const shipBody = (
     <group>
-      {/* ===================== GLEAMING SILVER 304L STAINLESS HULL ===================== */}
-      <mesh position={[0, BARREL_H / 2, 0]} castShadow={!showXRay} receiveShadow={!showXRay}>
-        <cylinderGeometry args={[R, R, BARREL_H, 36]} />
+      {/* ===================== GLEAMING SILVER 304L STAINLESS HULL (with Dynamic Re-entry Thermal Soot) ===================== */}
+      {/* Lower Aft Steel Ring (y = 0..11m) — darkens & bronze-tints during/after SHIP_REENTRY */}
+      <mesh position={[0, 5.5, 0]} castShadow={!showXRay} receiveShadow={!showXRay}>
+        <cylinderGeometry args={[R, R, 11, 36]} />
         <meshStandardMaterial
+          ref={aftHullMatRef}
           color="#e4ebf2"
           map={steelTex?.map}
           roughnessMap={steelTex?.roughnessMap}
@@ -861,6 +925,128 @@ export const StarshipUpperStage: React.FC<StarshipUpperStageProps> = ({
           depthWrite={!showXRay}
         />
       </mesh>
+
+      {/* Mid-Upper Barrel Steel Ring (y = 11..34m) */}
+      <mesh position={[0, 22.5, 0]} castShadow={!showXRay} receiveShadow={!showXRay}>
+        <cylinderGeometry args={[R, R, 23, 36]} />
+        <meshStandardMaterial
+          ref={upperHullMatRef}
+          color="#e4ebf2"
+          map={steelTex?.map}
+          roughnessMap={steelTex?.roughnessMap}
+          bumpMap={steelTex?.bumpMap}
+          bumpScale={0.03}
+          metalness={0.92}
+          roughness={0.26}
+          envMapIntensity={1.4}
+          transparent={showXRay}
+          opacity={showXRay ? 0.22 : 1}
+          depthWrite={!showXRay}
+        />
+      </mesh>
+
+      {/* Subtle Heatshield-Boundary Thermal Scorch / Soot Strips (activated imperatively during re-entry) */}
+      {([-1, 1] as const).map((side) => (
+        <mesh
+          key={`soot-seam-${side}`}
+          position={[0, BARREL_H / 2, 0]}
+          material={seamScorchMat}
+        >
+          <cylinderGeometry
+            args={[
+              R + 0.025,
+              R + 0.025,
+              BARREL_H - 0.6,
+              12,
+              1,
+              true,
+              side === 1 ? -0.24 : Math.PI - 0.02,
+              0.26,
+            ]}
+          />
+        </mesh>
+      ))}
+
+      {/* 2 Prominent 3D Aerodynamic Raceway Chines on Opposite Dorsal Flanks (clear of Pez slot, flaps & catch pins) */}
+      {([-1, 1] as const).map((side) => {
+        const chineAngle = side * (118 * (Math.PI / 180));
+        const cx = Math.cos(chineAngle) * (R + 0.1);
+        const cz = Math.sin(chineAngle) * (R + 0.1);
+        return (
+          <group
+            key={`ship-chine-${side}`}
+            position={[cx, 0, cz]}
+            rotation={[0, -chineAngle, 0]}
+          >
+            {/* Dark thermal-blanket backing strip */}
+            <mesh position={[-0.06, 18.0, 0]}>
+              <boxGeometry args={[0.14, 31.4, 0.86]} />
+              <meshStandardMaterial
+                color="#1d232b"
+                metalness={0.28}
+                roughness={0.78}
+                transparent={showXRay}
+                opacity={showXRay ? 0.2 : 1}
+                depthWrite={!showXRay}
+              />
+            </mesh>
+            {/* Main brushed stainless aerodynamic raceway fairing */}
+            <mesh position={[0.1, 18.0, 0]} castShadow={!showXRay}>
+              <boxGeometry args={[0.34, 30.2, 0.62]} />
+              <meshStandardMaterial
+                color="#d8e1ea"
+                map={steelTex?.map}
+                roughnessMap={steelTex?.roughnessMap}
+                bumpMap={steelTex?.bumpMap}
+                bumpScale={0.025}
+                metalness={0.9}
+                roughness={0.27}
+                envMapIntensity={1.35}
+                transparent={showXRay}
+                opacity={showXRay ? 0.24 : 1}
+                depthWrite={!showXRay}
+              />
+            </mesh>
+            {/* Tapered top & bottom fairing cones */}
+            <mesh position={[0.08, 33.8, 0]} castShadow={!showXRay}>
+              <coneGeometry args={[0.36, 1.5, 4]} />
+              <meshStandardMaterial
+                color="#ced8e2"
+                metalness={0.88}
+                roughness={0.28}
+                transparent={showXRay}
+                opacity={showXRay ? 0.22 : 1}
+                depthWrite={!showXRay}
+              />
+            </mesh>
+            <mesh position={[0.08, 2.2, 0]} rotation={[Math.PI, 0, 0]} castShadow={!showXRay}>
+              <coneGeometry args={[0.36, 1.5, 4]} />
+              <meshStandardMaterial
+                color="#99a4b0"
+                metalness={0.82}
+                roughness={0.34}
+                transparent={showXRay}
+                opacity={showXRay ? 0.22 : 1}
+                depthWrite={!showXRay}
+              />
+            </mesh>
+            {/* Structural clamping brackets */}
+            {[5, 10, 15, 20, 25, 30].map((by) => (
+              <mesh key={`sbr-${side}-${by}`} position={[0.14, by, 0]}>
+                <boxGeometry args={[0.46, 0.28, 0.78]} />
+                <meshStandardMaterial
+                  color="#3b434f"
+                  metalness={0.76}
+                  roughness={0.38}
+                  transparent={showXRay}
+                  opacity={showXRay ? 0.22 : 1}
+                  depthWrite={!showXRay}
+                />
+              </mesh>
+            ))}
+          </group>
+        );
+      })}
 
       <mesh
         geometry={noseGeo}
@@ -1004,6 +1190,7 @@ export const StarshipUpperStage: React.FC<StarshipUpperStageProps> = ({
 
       {/* ===================== MATTE BLACK HEXAGONAL TPS HEATSHIELD (Clickable -> 'heatshield') ===================== */}
       <group
+        ref={heatshieldRef}
         onClick={(e) => {
           e.stopPropagation();
           onSelectPart?.('heatshield');
@@ -1063,6 +1250,7 @@ export const StarshipUpperStage: React.FC<StarshipUpperStageProps> = ({
 
       {/* ===================== 4 ARTICULATED FLAPS (2 FORWARD + 2 AFT, Clickable -> 'flaps4') ===================== */}
       <group
+        ref={flaps4Ref}
         onClick={(e) => {
           e.stopPropagation();
           onSelectPart?.('flaps4');
@@ -1218,54 +1406,115 @@ export const StarshipUpperStage: React.FC<StarshipUpperStageProps> = ({
         </group>
       ))}
 
-      {/* ===================== PEZ DISPENSER PAYLOAD BAY (y = 30.0m, -X DORSAL STAINLESS SIDE) ===================== */}
-      <group
-        position={[-4.48, 30.0, 0]}
-        onClick={(e) => {
-          e.stopPropagation();
-          onSelectPart?.('pez_starlink');
-        }}
-        onPointerOver={(e) => {
-          e.stopPropagation();
-          document.body.style.cursor = 'pointer';
-        }}
-        onPointerOut={() => {
-          document.body.style.cursor = 'auto';
-        }}
-      >
-        {/* Outer dark metallic bezel frame flush on -X dorsal hull */}
-        <mesh position={[0.06, 0, 0]}>
-          <boxGeometry args={[0.24, 2.35, 4.75]} />
-          <meshStandardMaterial color="#2a323d" metalness={0.72} roughness={0.34} />
-        </mesh>
-        {/* Recessed dark Pez Dispenser slot interior facing -X */}
-        <mesh position={[0.22, 0, 0]}>
-          <boxGeometry args={[0.58, 1.95, 4.35]} />
-          <meshStandardMaterial
-            color="#0b1019"
-            emissive="#3b82f6"
-            emissiveIntensity={pezOpen * 0.85}
-            roughness={0.8}
-          />
-        </mesh>
-        {/* Animated sliding stainless-steel Pez Dispenser door */}
-        <mesh position={[-0.08, pezOpen * 2.15, 0]} castShadow>
-          <boxGeometry args={[0.14, 2.02, 4.42]} />
-          <meshStandardMaterial
-            color="#dfe7f0"
-            map={steelTex?.map}
-            roughnessMap={steelTex?.roughnessMap}
-            bumpMap={steelTex?.bumpMap}
-            bumpScale={0.025}
-            metalness={0.92}
-            roughness={0.26}
-            envMapIntensity={1.4}
-          />
-        </mesh>
+      {/* ===================== PEZ DISPENSER PAYLOAD BAY + STARLINK V3 SATELLITES (Clickable -> 'pez_starlink') ===================== */}
+      <group ref={pezStarlinkRef}>
+        <group
+          position={[-4.48, 30.0, 0]}
+          onClick={(e) => {
+            e.stopPropagation();
+            onSelectPart?.('pez_starlink');
+          }}
+          onPointerOver={(e) => {
+            e.stopPropagation();
+            document.body.style.cursor = 'pointer';
+          }}
+          onPointerOut={() => {
+            document.body.style.cursor = 'auto';
+          }}
+        >
+          {/* Outer dark metallic bezel frame flush on -X dorsal hull */}
+          <mesh position={[0.06, 0, 0]}>
+            <boxGeometry args={[0.24, 2.35, 4.75]} />
+            <meshStandardMaterial color="#2a323d" metalness={0.72} roughness={0.34} />
+          </mesh>
+          {/* Recessed dark Pez Dispenser slot interior facing -X */}
+          <mesh position={[0.22, 0, 0]}>
+            <boxGeometry args={[0.58, 1.95, 4.35]} />
+            <meshStandardMaterial
+              color="#0b1019"
+              emissive="#3b82f6"
+              emissiveIntensity={pezOpen * 0.85}
+              roughness={0.8}
+            />
+          </mesh>
+          {/* Animated sliding stainless-steel Pez Dispenser door */}
+          <mesh position={[-0.08, pezOpen * 2.15, 0]} castShadow>
+            <boxGeometry args={[0.14, 2.02, 4.42]} />
+            <meshStandardMaterial
+              color="#dfe7f0"
+              map={steelTex?.map}
+              roughnessMap={steelTex?.roughnessMap}
+              bumpMap={steelTex?.bumpMap}
+              bumpScale={0.025}
+              metalness={0.92}
+              roughness={0.26}
+              envMapIntensity={1.4}
+            />
+          </mesh>
+        </group>
+
+        {/* STARLINK V3 SATELLITES IN SHIP LOCAL FRAME (PEZ DISPENSER ALIGNED) */}
+        {ship.starlinks.map((sat) => {
+          if (!sat.deployed) return null;
+          const open = THREE.MathUtils.clamp(sat.panelOpen, 0, 1);
+          const wingLen = 0.05 + open * 4.2;
+          const wingFoldAngle = (1 - open) * (Math.PI * 0.48);
+
+          return (
+            <group
+              key={sat.id}
+              position={[sat.pos.x, sat.pos.y, sat.pos.z]}
+              rotation={[0.06 * open * ((sat.id % 3) - 1), 0, 0]}
+              onClick={(e) => {
+                e.stopPropagation();
+                onSelectPart?.('pez_starlink');
+              }}
+              onPointerOver={(e) => {
+                e.stopPropagation();
+                document.body.style.cursor = 'pointer';
+              }}
+              onPointerOut={() => {
+                document.body.style.cursor = 'auto';
+              }}
+            >
+              {/* Silver-white flat-pack Starlink V3 Bus Chassis aligned cleanly with -X Pez slot */}
+              <mesh castShadow>
+                <boxGeometry args={[2.2, 0.22, 3.2]} />
+                <meshStandardMaterial color="#e8eef4" metalness={0.72} roughness={0.24} />
+              </mesh>
+              <mesh position={[0, -0.13, 0]}>
+                <boxGeometry args={[1.95, 0.07, 2.9]} />
+                <meshStandardMaterial color="#475569" metalness={0.55} roughness={0.38} />
+              </mesh>
+
+              {/* Symmetrical Unfolding Deep-Blue Solar Array Wings (flat-packed until panelOpen > 0) */}
+              {open > 0.01 &&
+                ([-1, 1] as const).map((side) => (
+                  <group
+                    key={side}
+                    position={[0, 0.04, side * 1.6]}
+                    rotation={[side * wingFoldAngle, 0, 0]}
+                  >
+                    <mesh position={[0, 0, side * (wingLen / 2)]}>
+                      <boxGeometry args={[1.65, 0.05, wingLen]} />
+                      <meshStandardMaterial
+                        color="#1d4ed8"
+                        emissive="#3b82f6"
+                        emissiveIntensity={0.45 + open * 0.6}
+                        metalness={0.64}
+                        roughness={0.2}
+                      />
+                    </mesh>
+                  </group>
+                ))}
+            </group>
+          );
+        })}
       </group>
 
       {/* ===================== 6 RAPTOR ENGINES (3 LARGE DARK RVac + 3 SEA-LEVEL, Clickable -> 'raptor_vac') ===================== */}
       <group
+        ref={raptorVacRef}
         position={[0, 0, 0]}
         onClick={(e) => {
           e.stopPropagation();
@@ -1290,10 +1539,44 @@ export const StarshipUpperStage: React.FC<StarshipUpperStageProps> = ({
               <cylinderGeometry args={[0.42, 1.05, 1.75, 16, 1, true]} />
               <meshStandardMaterial
                 color="#2c3440"
-                metalness={0.72}
-                roughness={0.36}
+                metalness={0.78}
+                roughness={0.34}
+                envMapIntensity={1.2}
                 side={THREE.DoubleSide}
               />
+            </mesh>
+            {/* Upper Turbopump & Powerhead Collar */}
+            <mesh position={[0, 0.74, 0]}>
+              <cylinderGeometry args={[0.48, 0.45, 0.3, 12]} />
+              <meshStandardMaterial color="#363e4a" metalness={0.84} roughness={0.32} />
+            </mesh>
+            {/* Copper-Inconel Regenerative Cooling Manifold Collar */}
+            <mesh position={[0, 0.5, 0]}>
+              <cylinderGeometry args={[0.47, 0.56, 0.26, 14]} />
+              <meshStandardMaterial
+                color="#c27846"
+                metalness={0.9}
+                roughness={0.24}
+                envMapIntensity={1.35}
+              />
+            </mesh>
+            {/* 3 Circumferential Inconel/Copper Regenerative Cooling Ribs */}
+            <mesh position={[0, 0.14, 0]} rotation={[Math.PI / 2, 0, 0]}>
+              <torusGeometry args={[0.66, 0.032, 6, 16]} />
+              <meshStandardMaterial color="#966544" metalness={0.88} roughness={0.26} />
+            </mesh>
+            <mesh position={[0, -0.26, 0]} rotation={[Math.PI / 2, 0, 0]}>
+              <torusGeometry args={[0.81, 0.03, 6, 16]} />
+              <meshStandardMaterial color="#7d5b48" metalness={0.88} roughness={0.28} />
+            </mesh>
+            <mesh position={[0, -0.62, 0]} rotation={[Math.PI / 2, 0, 0]}>
+              <torusGeometry args={[0.95, 0.028, 6, 16]} />
+              <meshStandardMaterial color="#67544c" metalness={0.88} roughness={0.28} />
+            </mesh>
+            {/* Nozzle Exit Stiffening Lip */}
+            <mesh position={[0, -0.87, 0]} rotation={[Math.PI / 2, 0, 0]}>
+              <torusGeometry args={[1.05, 0.028, 6, 16]} />
+              <meshStandardMaterial color="#555e6a" metalness={0.9} roughness={0.26} />
             </mesh>
             {ship.activeEngines >= 4 && ship.throttle > 0.02 && (
               <mesh position={[0, -0.65, 0]} rotation={[Math.PI / 2, 0, 0]}>
@@ -1314,10 +1597,39 @@ export const StarshipUpperStage: React.FC<StarshipUpperStageProps> = ({
               <cylinderGeometry args={[0.28, 0.54, 1.15, 12, 1, true]} />
               <meshStandardMaterial
                 color="#3d4654"
-                metalness={0.74}
-                roughness={0.32}
+                metalness={0.82}
+                roughness={0.3}
+                envMapIntensity={1.2}
                 side={THREE.DoubleSide}
               />
+            </mesh>
+            {/* Upper Turbopump Collar */}
+            <mesh position={[0, 0.5, 0]}>
+              <cylinderGeometry args={[0.33, 0.31, 0.22, 10]} />
+              <meshStandardMaterial color="#323944" metalness={0.84} roughness={0.34} />
+            </mesh>
+            {/* Copper-Inconel Cooling Manifold Collar */}
+            <mesh position={[0, 0.3, 0]}>
+              <cylinderGeometry args={[0.32, 0.37, 0.22, 12]} />
+              <meshStandardMaterial
+                color="#c27846"
+                metalness={0.9}
+                roughness={0.24}
+                envMapIntensity={1.35}
+              />
+            </mesh>
+            {/* Regenerative Cooling Ribs */}
+            <mesh position={[0, 0.02, 0]} rotation={[Math.PI / 2, 0, 0]}>
+              <torusGeometry args={[0.4, 0.025, 6, 12]} />
+              <meshStandardMaterial color="#9c6844" metalness={0.88} roughness={0.26} />
+            </mesh>
+            <mesh position={[0, -0.28, 0]} rotation={[Math.PI / 2, 0, 0]}>
+              <torusGeometry args={[0.47, 0.024, 6, 12]} />
+              <meshStandardMaterial color="#7d5c49" metalness={0.88} roughness={0.28} />
+            </mesh>
+            <mesh position={[0, -0.56, 0]} rotation={[Math.PI / 2, 0, 0]}>
+              <torusGeometry args={[0.54, 0.022, 6, 12]} />
+              <meshStandardMaterial color="#5c626d" metalness={0.9} roughness={0.26} />
             </mesh>
             {ship.activeEngines > 0 && ship.throttle > 0.02 && (
               <mesh position={[0, -0.35, 0]} rotation={[Math.PI / 2, 0, 0]}>
@@ -1476,64 +1788,6 @@ export const StarshipUpperStage: React.FC<StarshipUpperStageProps> = ({
         atmosphereFactor={snapshot.atmosphereFactor}
         visible={visuals.showExhaustFX}
       />
-
-      {/* ===================== STARLINK V3 SATELLITES IN SHIP LOCAL FRAME (PEZ DISPENSER ALIGNED) ===================== */}
-      {ship.starlinks.map((sat) => {
-        if (!sat.deployed) return null;
-        const open = THREE.MathUtils.clamp(sat.panelOpen, 0, 1);
-        const wingLen = 0.05 + open * 4.2;
-        const wingFoldAngle = (1 - open) * (Math.PI * 0.48);
-
-        return (
-          <group
-            key={sat.id}
-            position={[sat.pos.x, sat.pos.y, sat.pos.z]}
-            rotation={[0.06 * open * ((sat.id % 3) - 1), 0, 0]}
-            onClick={(e) => {
-              e.stopPropagation();
-              onSelectPart?.('pez_starlink');
-            }}
-            onPointerOver={(e) => {
-              e.stopPropagation();
-              document.body.style.cursor = 'pointer';
-            }}
-            onPointerOut={() => {
-              document.body.style.cursor = 'auto';
-            }}
-          >
-            {/* Silver-white flat-pack Starlink V3 Bus Chassis aligned cleanly with -X Pez slot */}
-            <mesh castShadow>
-              <boxGeometry args={[2.2, 0.22, 3.2]} />
-              <meshStandardMaterial color="#e8eef4" metalness={0.72} roughness={0.24} />
-            </mesh>
-            <mesh position={[0, -0.13, 0]}>
-              <boxGeometry args={[1.95, 0.07, 2.9]} />
-              <meshStandardMaterial color="#475569" metalness={0.55} roughness={0.38} />
-            </mesh>
-
-            {/* Symmetrical Unfolding Deep-Blue Solar Array Wings (flat-packed until panelOpen > 0) */}
-            {open > 0.01 &&
-              ([-1, 1] as const).map((side) => (
-                <group
-                  key={side}
-                  position={[0, 0.04, side * 1.6]}
-                  rotation={[side * wingFoldAngle, 0, 0]}
-                >
-                  <mesh position={[0, 0, side * (wingLen / 2)]}>
-                    <boxGeometry args={[1.65, 0.05, wingLen]} />
-                    <meshStandardMaterial
-                      color="#1d4ed8"
-                      emissive="#3b82f6"
-                      emissiveIntensity={0.45 + open * 0.6}
-                      metalness={0.64}
-                      roughness={0.2}
-                    />
-                  </mesh>
-                </group>
-              ))}
-          </group>
-        );
-      })}
 
       {/* ===================== INTER-SATELLITE LASER LINKS (ORBIT_STARLINK) ===================== */}
       {laserLinkPairs.map(([pA, pB], idx) => (

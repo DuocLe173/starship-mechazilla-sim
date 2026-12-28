@@ -6,20 +6,176 @@ import {
   SIM_CONSTANTS,
   type InspectablePartId,
   type SimSnapshot,
+  type TimeOfDay,
 } from '../sim/types';
 import { getSeamlessNoiseTexture } from './noiseTexture';
+import { usePartHighlight } from './usePartHighlight';
 
 export interface StarbaseTerrainProps {
   snapshot: SimSnapshot;
+  timeOfDay?: TimeOfDay;
+  focusedLivePart?: InspectablePartId | null;
   onSelectPart?: (id: InspectablePartId) => void;
+}
+
+interface TerrainLightingPreset {
+  horizon: string;
+  skyMid: string;
+  skyZenith: string;
+  sunDir: [number, number, number];
+  sunLight: [number, number, number];
+  skyFill: [number, number, number];
+  glint: [number, number, number];
+  waterShallow: [number, number, number];
+  waterDeep: [number, number, number];
+  nightFactor: number;
+}
+
+const TERRAIN_LIGHTING_PRESETS: Record<TimeOfDay, TerrainLightingPreset> = {
+  // Ban ngày trong lành — Fresh Bright Coastal Daylight (turquoise-azure Gulf)
+  dawn: {
+    horizon: '#cfe7ff',
+    skyMid: '#64a8e8',
+    skyZenith: '#1f66b8',
+    sunDir: [240, 220, 170],
+    sunLight: [1.22, 1.18, 1.08],
+    skyFill: [0.58, 0.72, 0.88],
+    glint: [1.0, 0.96, 0.86],
+    waterShallow: [0.09, 0.56, 0.66],
+    waterDeep: [0.03, 0.22, 0.42],
+    nightFactor: 0.0,
+  },
+  // Hoàng hôn rực rỡ — Rich Dramatic Sunset (coral-gold Gulf reflection)
+  golden: {
+    horizon: '#ff9c63',
+    skyMid: '#c46d7a',
+    skyZenith: '#233368',
+    sunDir: [280, 62, 165],
+    sunLight: [1.24, 0.82, 0.54],
+    skyFill: [0.56, 0.44, 0.50],
+    glint: [1.0, 0.68, 0.34],
+    waterShallow: [0.10, 0.34, 0.42],
+    waterDeep: [0.03, 0.11, 0.22],
+    nightFactor: 0.0,
+  },
+  // Ban đêm sáng trăng — Luminous Moonlit Night (silver-blue moonlight shimmer)
+  night: {
+    horizon: '#1b3154',
+    skyMid: '#0f1f3a',
+    skyZenith: '#060d1c',
+    sunDir: [-210, 115, -170],
+    sunLight: [0.60, 0.74, 0.98],
+    skyFill: [0.24, 0.35, 0.54],
+    glint: [0.85, 0.93, 1.0],
+    waterShallow: [0.05, 0.145, 0.245],
+    waterDeep: [0.02, 0.062, 0.135],
+    nightFactor: 1.0,
+  },
+};
+
+/**
+ * Radially-graded circular terrain disk in the XZ plane (facing +Y) so coastal
+ * dunes have smooth 3D vertex elevation near Starbase while stretching 22 km
+ * to the horizon with zero square edges and a single draw call.
+ */
+function createCoastalDiskGeometry(
+  maxRadius = 11000,
+  angularSegments = 96,
+  radialRings = 44,
+): THREE.BufferGeometry {
+  const positions: number[] = [];
+  const normals: number[] = [];
+  const uvs: number[] = [];
+  const indices: number[] = [];
+
+  // Center vertex (index 0)
+  positions.push(0, 0, 0);
+  normals.push(0, 1, 0);
+  uvs.push(0.5, 0.5);
+
+  for (let rIdx = 1; rIdx <= radialRings; rIdx++) {
+    const t = rIdx / radialRings;
+    // Concentrate rings near Starbase (100m - 1200m) for crisp 3D dunes
+    const radius = maxRadius * Math.pow(t, 2.35);
+    for (let aIdx = 0; aIdx < angularSegments; aIdx++) {
+      const theta = (aIdx / angularSegments) * Math.PI * 2;
+      const x = Math.cos(theta) * radius;
+      const z = Math.sin(theta) * radius;
+      positions.push(x, 0, z);
+      normals.push(0, 1, 0);
+      uvs.push(0.5 + x / (maxRadius * 2), 0.5 + z / (maxRadius * 2));
+    }
+  }
+
+  // Center fan (CCW viewed from +Y -> normal +Y)
+  for (let aIdx = 0; aIdx < angularSegments; aIdx++) {
+    const next = (aIdx + 1) % angularSegments;
+    indices.push(0, 1 + next, 1 + aIdx);
+  }
+
+  // Concentric quads
+  for (let rIdx = 1; rIdx < radialRings; rIdx++) {
+    const ringStart = 1 + (rIdx - 1) * angularSegments;
+    const nextRingStart = 1 + rIdx * angularSegments;
+    for (let aIdx = 0; aIdx < angularSegments; aIdx++) {
+      const next = (aIdx + 1) % angularSegments;
+      const i00 = ringStart + aIdx;
+      const i01 = ringStart + next;
+      const i10 = nextRingStart + aIdx;
+      const i11 = nextRingStart + next;
+      indices.push(i00, i11, i10);
+      indices.push(i00, i01, i11);
+    }
+  }
+
+  const geom = new THREE.BufferGeometry();
+  geom.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geom.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+  geom.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geom.setIndex(indices);
+  geom.computeBoundingSphere();
+  return geom;
 }
 
 const TERRAIN_VERTEX_SHADER = `
   #include <common>
   #include <logdepthbuf_pars_vertex>
+  uniform sampler2D uNoiseTex;
   varying vec3 vWorldPos;
+
   void main() {
     vec4 worldPosition = modelMatrix * vec4(position, 1.0);
+    vec2 p = worldPosition.xz;
+    float dist = length(p);
+
+    // Real 3D coastal dune elevation ONLY outside launch apron (dist > 115m) and inland (signedShore < -25m)
+    if (dist > 115.0) {
+      vec4 nMacro = texture2D(uNoiseTex, p * 0.00085);
+      vec4 nDune  = texture2D(uNoiseTex, p * 0.0024 + vec2(0.19, -0.27));
+
+      float shoreNoise = (nMacro.r - 0.5) * 42.0;
+      float shoreX = 240.0 + sin(p.y * 0.004) * 55.0 + sin(p.y * 0.011) * 20.0 + shoreNoise;
+      float signedShore = p.x - shoreX;
+
+      float apronClear = smoothstep(115.0, 215.0, dist);
+      float inlandClear = smoothstep(-25.0, -88.0, signedShore);
+
+      // Keep Highway 4, Tank Farm, Mega Bay, High Bay, Rocket Garden & tidal lagoon basins 100% flat
+      float roadCenterZ = -55.0 + sin(p.x * 0.0045) * 8.0 * smoothstep(-80.0, -350.0, p.x);
+      float roadActive = smoothstep(-35.0, -75.0, p.x) * (1.0 - smoothstep(2200.0, 3400.0, -p.x));
+      float roadClear = 1.0 - (1.0 - smoothstep(12.0, 30.0, abs(p.y - roadCenterZ))) * roadActive;
+      float tankFarmClear     = smoothstep(42.0, 74.0, length(p - vec2(-80.0, -62.0)));
+      float megaBayClear      = smoothstep(52.0, 92.0, length(p - vec2(-165.0, -110.0)));
+      float highBayClear      = smoothstep(38.0, 68.0, length(p - vec2(-195.0, -68.0)));
+      float rocketGardenClear = smoothstep(28.0, 52.0, length(p - vec2(-135.0, -82.0)));
+      float lagoonFlat        = 1.0 - smoothstep(0.46, 0.62, nMacro.g);
+      float farFade = 1.0 - smoothstep(4200.0, 8800.0, dist);
+
+      float duneMask = apronClear * inlandClear * roadClear * tankFarmClear * megaBayClear * highBayClear * rocketGardenClear * lagoonFlat * farFade;
+      float duneShape = max(0.0, nMacro.r * 0.62 + nDune.r * 0.38 - 0.36);
+      worldPosition.y += duneShape * 8.5 * duneMask;
+    }
+
     vWorldPos = worldPosition.xyz;
     gl_Position = projectionMatrix * viewMatrix * worldPosition;
     #include <logdepthbuf_vertex>
@@ -31,7 +187,17 @@ const TERRAIN_FRAGMENT_SHADER = `
   #include <logdepthbuf_pars_fragment>
   uniform float uTime;
   uniform float uAtmosphere;
+  uniform float uScorch;
+  uniform float uNightFactor;
   uniform vec3 uHorizonColor;
+  uniform vec3 uSkyMidColor;
+  uniform vec3 uSkyZenithColor;
+  uniform vec3 uSunDir;
+  uniform vec3 uSunLightColor;
+  uniform vec3 uSkyFillColor;
+  uniform vec3 uGlintColor;
+  uniform vec3 uWaterShallow;
+  uniform vec3 uWaterDeep;
   uniform sampler2D uNoiseTex;
   varying vec3 vWorldPos;
 
@@ -39,7 +205,7 @@ const TERRAIN_FRAGMENT_SHADER = `
     vec2 p = vWorldPos.xz;
     float dist = length(p);
     vec3 viewDir = normalize(cameraPosition - vWorldPos);
-    vec3 sunDir = normalize(vec3(260.0, 115.0, 190.0));
+    vec3 sunDir = normalize(uSunDir);
 
     // Hardware-sampled macro/mid noise (1 fetch instead of 20 FBM loops!)
     vec4 nMacro = texture2D(uNoiseTex, p * 0.00085);
@@ -69,70 +235,128 @@ const TERRAIN_FRAGMENT_SHADER = `
       vec2 landSlope = (gradM * 0.65 + gradF * 0.35) * reliefStrength;
       vec3 landNormal = normalize(vec3(-landSlope.x, 1.0, -landSlope.y));
 
-      // Warm Golden Hour coastal sand dunes
-      vec3 sandLight = vec3(0.82, 0.68, 0.50);
-      vec3 sandMid   = vec3(0.67, 0.53, 0.37);
-      vec3 sandDark  = vec3(0.51, 0.40, 0.28);
-      landCol = mix(sandDark, sandMid, smoothstep(0.24, 0.72, macroNoise));
-      landCol = mix(landCol, sandLight, smoothstep(0.42, 0.80, midNoise) * 0.68);
+      // ===================== SOUTH TEXAS COASTAL STARBASE WETLANDS & MARSH =====================
+      // Authentic Boca Chica dark olive-emerald marsh grass, sea-oxeye scrub & coastal clay flats
+      vec3 marshDark    = vec3(0.18, 0.29, 0.17); // #2e4a2b
+      vec3 marshMid     = vec3(0.24, 0.36, 0.20); // #3e5c33
+      vec3 marshBright  = vec3(0.30, 0.40, 0.23); // #4d663a
+      vec3 coastalClay  = vec3(0.56, 0.51, 0.41); // Damp sandy-clay marsh flats
 
-      // Pale crusty Boca Chica salt flats in low-lying inland basins
-      float saltFlatMask = smoothstep(0.60, 0.78, nMacro.g) * smoothstep(-60.0, -170.0, signedShore);
-      vec3 saltCol = vec3(0.79, 0.74, 0.65) + (fineNoise - 0.5) * 0.05;
-      landCol = mix(landCol, saltCol, saltFlatMask * 0.62);
+      landCol = mix(marshDark, marshMid, smoothstep(0.22, 0.72, macroNoise));
+      landCol = mix(landCol, marshBright, smoothstep(0.38, 0.80, midNoise) * 0.72);
 
-      // Dark olive-green tidal wetlands & chaparral scrub patches
-      float scrubMask = smoothstep(0.47, 0.72, midNoise * 0.65 + nMacro.g * 0.35)
-        * smoothstep(-28.0, -95.0, signedShore)
-        * (1.0 - saltFlatMask * 0.75);
-      vec3 oliveDark  = vec3(0.22, 0.27, 0.16);
-      vec3 chaparral  = vec3(0.36, 0.38, 0.22);
-      vec3 scrubCol = mix(oliveDark, chaparral, smoothstep(0.25, 0.78, fineNoise));
-      landCol = mix(landCol, scrubCol, scrubMask * 0.72);
+      // Subtle sandy-clay tidal flats in narrow inland margins (never dry yellow desert)
+      float clayFlatMask = smoothstep(0.46, 0.64, nMacro.g) * (1.0 - smoothstep(0.62, 0.74, nMacro.g))
+        * smoothstep(-58.0, -135.0, signedShore);
+      landCol = mix(landCol, coastalClay + (fineNoise - 0.5) * 0.04, clayFlatMask * 0.58);
 
-      // Fine surface grain near pad
-      landCol += (fineNoise - 0.5) * 0.055 * detailFade;
+      // Fine organic marsh grass texture near Starbase
+      landCol += (fineNoise - 0.5) * 0.048 * detailFade;
 
       // Highway 4 access road running West along z ~ -55
       float roadCenterZ = -55.0 + sin(p.x * 0.0045) * 8.0 * smoothstep(-80.0, -350.0, p.x);
       float roadDistZ = abs(p.y - roadCenterZ);
       float roadActiveX = smoothstep(-35.0, -75.0, p.x) * (1.0 - smoothstep(2200.0, 3400.0, -p.x));
       float roadMask = (1.0 - smoothstep(4.8, 6.2, roadDistZ)) * roadActiveX;
-      vec3 asphaltCol = vec3(0.30, 0.28, 0.25) + (fineNoise - 0.5) * 0.035;
+      vec3 asphaltCol = vec3(0.27, 0.27, 0.26) + (fineNoise - 0.5) * 0.032;
       float dash = step(0.45, fract(p.x * 0.06));
       float centerStripe = (1.0 - smoothstep(0.18, 0.36, roadDistZ)) * dash * roadActiveX;
       asphaltCol = mix(asphaltCol, vec3(0.92, 0.74, 0.20), centerStripe * 0.85);
-      float shoulderMask = (1.0 - smoothstep(6.0, 9.6, roadDistZ)) * roadActiveX * (1.0 - roadMask);
-      landCol = mix(landCol, vec3(0.66, 0.58, 0.46), shoulderMask * 0.70);
+      float shoulderMask = (1.0 - smoothstep(6.0, 9.8, roadDistZ)) * roadActiveX * (1.0 - roadMask);
+      landCol = mix(landCol, vec3(0.62, 0.59, 0.52), shoulderMask * 0.78);
+
+      // Starbase Production Site industrial gravel/concrete pad around Mega Bay, High Bay & Rocket Garden
+      float megaPad   = 1.0 - smoothstep(38.0, 56.0, length(p - vec2(-165.0, -110.0)));
+      float highPad   = 1.0 - smoothstep(26.0, 44.0, length(p - vec2(-195.0, -68.0)));
+      float gardenPad = 1.0 - smoothstep(18.0, 32.0, length(p - vec2(-135.0, -82.0)));
+      float tankPad   = 1.0 - smoothstep(32.0, 46.0, length(p - vec2(-80.0, -62.0)));
+      float prodSiteMask = clamp(max(max(megaPad, highPad), max(gardenPad, tankPad)), 0.0, 1.0);
+
+      // Concrete Launch Pad Apron (dist < 95m around Stage 0)
+      float padApronMask = 1.0 - smoothstep(78.0, 96.0, dist);
+      float engineeredZone = clamp(padApronMask + prodSiteMask + roadMask + shoulderMask, 0.0, 1.0);
+
+      // Reflective Shallow Tidal Lagoons & South Bay Salt-Marsh Channels (strictly inland & outside pads/roads)
+      float lagoonRaw = nMacro.g * 0.76 + nMid.r * 0.24;
+      float lagoonZone = smoothstep(-62.0, -115.0, signedShore) * (1.0 - smoothstep(0.15, 0.65, engineeredZone));
+      float lagoonMask = smoothstep(0.55, 0.66, lagoonRaw) * lagoonZone;
+      float lagoonBank = smoothstep(0.49, 0.56, lagoonRaw) * (1.0 - lagoonMask) * lagoonZone;
+      // Dark damp muddy marsh edge ringing tidal lagoons
+      landCol = mix(landCol, vec3(0.17, 0.21, 0.14), lagoonBank * 0.65);
+
+      // Apply Production Site gravel/concrete pad & Highway 4 asphalt
+      vec3 prodConcreteCol = vec3(0.66, 0.64, 0.60) + (midNoise - 0.5) * 0.05;
+      landCol = mix(landCol, prodConcreteCol, prodSiteMask * 0.92);
       landCol = mix(landCol, asphaltCol, roadMask);
 
-      // Sunlit Concrete Launch Pad Apron (dist < 95m around Stage 0)
-      float padApronMask = 1.0 - smoothstep(78.0, 96.0, dist);
-      vec3 concreteCol = vec3(0.75, 0.70, 0.63) + (midNoise - 0.5) * 0.045;
+      // Weathered Stage 0 Concrete Apron with expansion joints
+      vec3 concreteCol = vec3(0.74, 0.71, 0.66) + (midNoise - 0.5) * 0.045;
       vec2 gridUv = abs(fract(p * 0.08) - 0.5);
       float jointLine = 1.0 - smoothstep(0.47, 0.495, max(gridUv.x, gridUv.y));
       concreteCol *= 1.0 - (1.0 - jointLine) * 0.06 * detailFade;
       landCol = mix(landCol, concreteCol, padApronMask);
 
-      float flatEngineered = clamp(padApronMask + roadMask, 0.0, 1.0);
-      vec3 effectiveLandNormal = normalize(mix(landNormal, vec3(0.0, 1.0, 0.0), flatEngineered * 0.92));
+      // Dynamic Pad Scorch Mark beneath OLM ring during ignition & liftoff
+      float scorchChar = (1.0 - smoothstep(8.0, 34.0, dist)) * (0.65 + 0.35 * midNoise) * uScorch;
+      landCol = mix(landCol, vec3(0.08, 0.07, 0.065), clamp(scorchChar * 0.88, 0.0, 0.88));
 
-      // Golden sandy beach & moist wet sand swash edge
-      float beachBand = smoothstep(-58.0, -14.0, signedShore) * (1.0 - smoothstep(0.0, 8.0, signedShore));
-      vec3 brightBeach = vec3(0.88, 0.75, 0.56) + (fineNoise - 0.5) * 0.04;
-      landCol = mix(landCol, brightBeach, beachBand * 0.85);
+      float flatEngineered = clamp(engineeredZone + lagoonMask, 0.0, 1.0);
+      vec3 effectiveLandNormal = normalize(mix(landNormal, vec3(0.0, 1.0, 0.0), flatEngineered * 0.94));
 
-      float wetSand = smoothstep(-10.0 + (nMid.g - 0.5) * 4.0, 1.5, signedShore) * (1.0 - smoothstep(1.5, 6.5, signedShore));
-      landCol = mix(landCol, vec3(0.47, 0.38, 0.28), wetSand * 0.68);
+      // Narrow Clean Boca Chica White-Sand Beach Strip (-48m..0m) + Green Coastal Dune Grass Buffer
+      float beachBand = smoothstep(-48.0, -14.0, signedShore) * (1.0 - smoothstep(0.0, 7.0, signedShore));
+      vec3 brightBeach = vec3(0.89, 0.85, 0.76) + (fineNoise - 0.5) * 0.035;
+      landCol = mix(landCol, brightBeach, beachBand * 0.92);
 
-      // Directional Golden Hour sun shading + sky fill
+      // Green coastal dune grass tufts separating the white beach from inland wetlands
+      float duneGrassBand = smoothstep(-58.0, -44.0, signedShore) * (1.0 - smoothstep(-36.0, -24.0, signedShore));
+      float grassTuft = smoothstep(0.36, 0.70, midNoise * 0.6 + fineNoise * 0.4);
+      landCol = mix(landCol, vec3(0.26, 0.39, 0.21), duneGrassBand * grassTuft * 0.82);
+
+      // Glossy wet sand swash edge right along the Gulf surf
+      float wetSand = smoothstep(-11.5 + (nMid.g - 0.5) * 3.5, 1.8, signedShore) * (1.0 - smoothstep(1.8, 6.5, signedShore));
+      landCol = mix(landCol, vec3(0.46, 0.42, 0.35), wetSand * 0.70);
+
+      // Directional Sun / Moonlight shading + sky fill
       float landNdl = max(dot(effectiveLandNormal, sunDir), 0.0);
-      vec3 landLighting = vec3(0.44, 0.52, 0.64) * 0.48 + vec3(1.18, 0.94, 0.72) * (0.42 + landNdl * 0.82);
+      vec3 landLighting = uSkyFillColor * 0.52 + uSunLightColor * (0.38 + landNdl * 0.80);
       landCol *= landLighting;
 
-      vec3 halfVecLand = normalize(sunDir + viewDir);
-      float wetSpec = pow(max(dot(effectiveLandNormal, halfVecLand), 0.0), 36.0) * wetSand * 0.22;
-      landCol += vec3(1.0, 0.80, 0.56) * wetSpec;
+      // Reflective Shallow Tidal Lagoons (South Bay brackish water + Fresnel sky reflection)
+      if (lagoonMask > 0.01) {
+        vec2 lagoonRipple = (nMid.ba * 2.0 - 1.0) * 0.14;
+        vec3 lagoonNormal = normalize(vec3(-lagoonRipple.x, 1.0, -lagoonRipple.y));
+        float lNdotV = max(dot(lagoonNormal, viewDir), 0.0);
+        float lFresnel = 0.04 + 0.96 * pow(1.0 - lNdotV, 4.2);
+        vec3 lReflDir = reflect(-viewDir, lagoonNormal);
+        float lReflH = clamp(lReflDir.y, 0.0, 1.0);
+        vec3 lSkyRefl = mix(uHorizonColor, uSkyMidColor, smoothstep(0.0, 0.28, lReflH));
+        lSkyRefl = mix(lSkyRefl, uSkyZenithColor, smoothstep(0.24, 0.78, lReflH));
+
+        vec3 lagoonBody = uWaterShallow * 0.78 + vec3(0.02, 0.05, 0.04) * (1.0 - uNightFactor);
+        vec3 lagoonCol = mix(lagoonBody, lSkyRefl, clamp(lFresnel * 0.85 + 0.14, 0.0, 0.94));
+        vec3 lHalfVec = normalize(sunDir + viewDir);
+        float lSpec = pow(max(dot(lagoonNormal, lHalfVec), 0.0), 64.0) * 0.55;
+        lagoonCol += uGlintColor * lSpec;
+        landCol = mix(landCol, lagoonCol, lagoonMask);
+      }
+
+      // Glossy wet-sand Fresnel sky reflection + sun/moon specular highlight along shore
+      if (wetSand > 0.01) {
+        float wetNdotV = max(dot(effectiveLandNormal, viewDir), 0.0);
+        float wetFresnel = 0.04 + 0.96 * pow(1.0 - wetNdotV, 4.0);
+        vec3 wetReflDir = reflect(-viewDir, effectiveLandNormal);
+        vec3 wetSkyRefl = mix(uHorizonColor, uSkyMidColor, smoothstep(0.0, 0.32, clamp(wetReflDir.y, 0.0, 1.0)));
+        landCol = mix(landCol, wetSkyRefl, wetSand * wetFresnel * 0.58);
+
+        vec3 halfVecLand = normalize(sunDir + viewDir);
+        float wetSpec = pow(max(dot(effectiveLandNormal, halfVecLand), 0.0), 48.0) * wetSand * 0.42;
+        landCol += uGlintColor * wetSpec;
+      }
+
+      // Warm glowing ember-red thermal scorch core right beneath OLM ring
+      float emberCore = (1.0 - smoothstep(2.0, 15.5, dist)) * (0.6 + 0.4 * fineNoise) * uScorch;
+      landCol += vec3(1.15, 0.28, 0.05) * emberCore * 0.65;
     }
 
     // ===================== BRANCH 2: OCEAN (ONLY EVALUATED ON OCEAN/SHORE PIXELS, 2 FETCHES!) =====================
@@ -151,46 +375,54 @@ const TERRAIN_FRAGMENT_SHADER = `
       vec3 waveNormal = normalize(vec3(-wSlope.x, 1.0, -wSlope.y));
 
       float depthFactor = smoothstep(0.0, 380.0, signedShore + (hC - 0.5) * 18.0);
-      vec3 shallowTurquoise = vec3(0.10, 0.42, 0.49);
-      vec3 deepGulfWater    = vec3(0.035, 0.145, 0.265);
-      vec3 waterBody = mix(shallowTurquoise, deepGulfWater, depthFactor);
+      vec3 waterBody = mix(uWaterShallow, uWaterDeep, depthFactor);
 
-      // Schlick Fresnel Golden Hour sky reflection
+      // Schlick Fresnel sky reflection adapted to timeOfDay
       float NdotV = max(dot(waveNormal, viewDir), 0.0);
       float fresnel = 0.02 + 0.98 * pow(1.0 - NdotV, 5.0);
       vec3 reflDir = reflect(-viewDir, waveNormal);
       float reflH = clamp(reflDir.y, 0.0, 1.0);
-      vec3 skyReflect = mix(uHorizonColor, vec3(0.427, 0.627, 0.800), smoothstep(0.0, 0.26, reflH));
-      skyReflect = mix(skyReflect, vec3(0.122, 0.310, 0.541), smoothstep(0.22, 0.78, reflH));
+      vec3 skyReflect = mix(uHorizonColor, uSkyMidColor, smoothstep(0.0, 0.26, reflH));
+      skyReflect = mix(skyReflect, uSkyZenithColor, smoothstep(0.22, 0.78, reflH));
       float reflSun = max(dot(reflDir, sunDir), 0.0);
-      skyReflect += vec3(0.48, 0.28, 0.12) * pow(reflSun, 7.0);
+      vec3 reflScatter = mix(uGlintColor * 0.45, vec3(0.24, 0.36, 0.58), uNightFactor);
+      skyReflect += reflScatter * pow(reflSun, 7.0);
 
       oceanCol = mix(waterBody, skyReflect, clamp(fresnel * 0.86 + 0.06, 0.0, 0.95));
 
-      // Sparkling Golden Hour sun glitter
+      // Sparkling Sun / Moonlight shimmer
       vec3 halfVec = normalize(sunDir + viewDir);
       float ndh = max(dot(waveNormal, halfVec), 0.0);
-      float specBroad = pow(ndh, 28.0);
-      float specSparkle = pow(ndh, 155.0) * smoothstep(0.32, 0.78, hC);
+      float specBroad = pow(ndh, mix(28.0, 42.0, uNightFactor));
+      float specSparkle = pow(ndh, mix(155.0, 210.0, uNightFactor)) * smoothstep(0.32, 0.78, hC);
       float glintFade = 1.0 - smoothstep(320.0, 5800.0, dist);
-      oceanCol += (vec3(0.68, 0.42, 0.18) * specBroad * 0.45 + vec3(1.0, 0.84, 0.54) * specSparkle * 1.45) * glintFade;
+      float broadGain = mix(0.45, 0.28, uNightFactor);
+      float sparkleGain = mix(1.45, 1.15, uNightFactor);
+      oceanCol += (uGlintColor * 0.65 * specBroad * broadGain + uGlintColor * specSparkle * sparkleGain) * glintFade;
     }
 
     vec3 surfaceCol = mix(landCol, oceanCol, waterMask);
 
-    // Organic broken surf foam only near shoreline (zero extra work far away!)
-    if (abs(signedShore) < 28.0 && dist < 3800.0) {
+    // Crisp 2-band animated swash foam only near shoreline (zero extra work far away!)
+    if (abs(signedShore) < 34.0 && dist < 3800.0) {
       float surfBreak = nMid.r * 0.55 + nMid.g * 0.45;
-      float swashOffset = (surfBreak - 0.5) * 9.0 + sin(uTime * 1.15 + surfBreak * 5.0) * 2.2;
-      float primaryZone = 1.0 - smoothstep(0.4, 5.2, abs(signedShore - (2.8 + swashOffset)));
-      float outerZone   = 1.0 - smoothstep(0.5, 6.0, abs(signedShore - (14.0 + swashOffset * 0.75)));
-      float lacyFoam = smoothstep(0.34, 0.72, surfBreak);
-      float foamAlpha = clamp((primaryZone * 0.82 + outerZone * 0.40) * lacyFoam, 0.0, 0.82);
+      float swashWave1 = sin(uTime * 1.35 + p.y * 0.025 + surfBreak * 4.5) * 2.8;
+      float swashWave2 = sin(uTime * 1.05 - p.y * 0.018 + surfBreak * 3.8 + 1.8) * 3.4;
+      float swashNoise = (surfBreak - 0.5) * 7.5;
+
+      // Band 1: Primary shore swash lip
+      float primaryZone = 1.0 - smoothstep(0.35, 4.2, abs(signedShore - (2.2 + swashWave1 + swashNoise * 0.7)));
+      // Band 2: Secondary outer shoaling wave crest
+      float outerZone   = 1.0 - smoothstep(0.45, 5.0, abs(signedShore - (15.5 + swashWave2 + swashNoise)));
+
+      float lacyFoam = smoothstep(0.30, 0.70, surfBreak);
+      float foamAlpha = clamp((primaryZone * 0.88 + outerZone * 0.54) * lacyFoam, 0.0, 0.88);
       foamAlpha *= 1.0 - smoothstep(900.0, 3800.0, dist);
-      surfaceCol = mix(surfaceCol, vec3(0.96, 0.91, 0.84), foamAlpha);
+      vec3 foamColor = mix(vec3(0.96, 0.91, 0.84), vec3(0.42, 0.52, 0.68), uNightFactor);
+      surfaceCol = mix(surfaceCol, foamColor, foamAlpha);
     }
 
-    // ===================== SEAMLESS AERIAL PERSPECTIVE GOLDEN HOUR HORIZON =====================
+    // ===================== SEAMLESS AERIAL PERSPECTIVE HORIZON =====================
     float horizonT = smoothstep(950.0, 6800.0, dist);
     float horizonFade = pow(horizonT, 1.35);
     vec3 dayCol = mix(surfaceCol, uHorizonColor, horizonFade);
@@ -282,14 +514,85 @@ const RAYLEIGH_BACK_FRAGMENT = /* glsl */ `
   }
 `;
 
+const EARTH_SURFACE_VERTEX_SHADER = /* glsl */ `
+  #include <common>
+  #include <logdepthbuf_pars_vertex>
+  varying vec2 vUv;
+  varying vec3 vWorldNormal;
+  varying vec3 vWorldPos;
+  void main() {
+    vUv = uv;
+    vec4 worldPos = modelMatrix * vec4(position, 1.0);
+    vWorldPos = worldPos.xyz;
+    vWorldNormal = normalize(mat3(modelMatrix) * normal);
+    gl_Position = projectionMatrix * viewMatrix * worldPos;
+    #include <logdepthbuf_vertex>
+  }
+`;
+
+const EARTH_SURFACE_FRAGMENT_SHADER = /* glsl */ `
+  #include <common>
+  #include <logdepthbuf_pars_fragment>
+  uniform sampler2D uDayTex;
+  uniform sampler2D uNightTex;
+  uniform sampler2D uSpecTex;
+  uniform vec3 uSunDir;
+  uniform float uOpacity;
+  varying vec2 vUv;
+  varying vec3 vWorldNormal;
+  varying vec3 vWorldPos;
+
+  void main() {
+    vec3 N = normalize(vWorldNormal);
+    vec3 V = normalize(cameraPosition - vWorldPos);
+    vec3 L = normalize(uSunDir);
+
+    vec3 dayTex = texture2D(uDayTex, vUv).rgb;
+    vec3 nightTex = texture2D(uNightTex, vUv).rgb;
+    float specMask = texture2D(uSpecTex, vUv).r;
+
+    float ndotl = dot(N, L);
+    float dayFactor = smoothstep(-0.08, 0.18, ndotl);
+    float nightFactor = 1.0 - smoothstep(-0.14, 0.08, ndotl);
+
+    // Sunlit NASA Blue Marble diffuse + subtle atmospheric horizon bluing
+    float diffuse = max(ndotl, 0.0);
+    vec3 dayCol = dayTex * (0.14 + diffuse * 1.12);
+
+    // Ocean specular glint on sunlit hemisphere
+    vec3 H = normalize(L + V);
+    float spec = pow(max(dot(N, H), 0.0), 34.0) * specMask * smoothstep(0.0, 0.25, ndotl);
+    dayCol += vec3(0.55, 0.74, 0.96) * spec * 0.55;
+
+    // Shadow hemisphere: deep navy night surface + glowing golden-amber NASA city lights
+    vec3 cityLights = pow(nightTex, vec3(0.92)) * vec3(1.65, 1.18, 0.68) * 1.55;
+    vec3 nightCol = dayTex * 0.032 + vec3(0.008, 0.018, 0.042) + cityLights * nightFactor;
+
+    vec3 finalCol = mix(nightCol, dayCol, dayFactor);
+
+    // Subtle warm sunset-orange terminator line along the day/night boundary
+    float terminator = exp(-pow((ndotl - 0.01) * 11.5, 2.0));
+    finalCol += vec3(0.95, 0.42, 0.16) * terminator * 0.34;
+
+    // Subtle orbital limb atmospheric bounce
+    float limb = pow(1.0 - max(dot(N, V), 0.0), 3.6);
+    finalCol += vec3(0.18, 0.56, 0.92) * limb * smoothstep(-0.2, 0.5, ndotl) * 0.38;
+
+    gl_FragColor = vec4(finalCol, uOpacity);
+    #include <logdepthbuf_fragment>
+  }
+`;
+
 const NASA_EARTH_TEXTURES = {
   map: '/assets/earth_day_2048.jpg',
+  nightMap: '/assets/earth_night_2048.jpg',
   normalMap: '/assets/earth_normal_2048.jpg',
   specularMap: '/assets/earth_specular_2048.jpg',
   cloudsMap: '/assets/earth_clouds_1024.png',
 } as const;
 
 useTexture.preload(NASA_EARTH_TEXTURES.map);
+useTexture.preload(NASA_EARTH_TEXTURES.nightMap);
 useTexture.preload(NASA_EARTH_TEXTURES.normalMap);
 useTexture.preload(NASA_EARTH_TEXTURES.specularMap);
 useTexture.preload(NASA_EARTH_TEXTURES.cloudsMap);
@@ -310,19 +613,22 @@ const SpaceWorldEarth: React.FC<SpaceWorldEarthProps> = ({
   const earthGroupRef = useRef<THREE.Group>(null);
   const cloudSphereRef = useRef<THREE.Mesh>(null);
 
-  const [dayMap, normalMap, specularMap, cloudsMap] = useTexture([
+  const [dayMap, nightMap, normalMap, specularMap, cloudsMap] = useTexture([
     NASA_EARTH_TEXTURES.map,
+    NASA_EARTH_TEXTURES.nightMap,
     NASA_EARTH_TEXTURES.normalMap,
     NASA_EARTH_TEXTURES.specularMap,
     NASA_EARTH_TEXTURES.cloudsMap,
   ]);
 
-  const normalScale = useMemo(() => new THREE.Vector2(0.7, 0.7), []);
-
   useEffect(() => {
     dayMap.colorSpace = THREE.SRGBColorSpace;
     dayMap.anisotropy = 8;
     dayMap.needsUpdate = true;
+
+    nightMap.colorSpace = THREE.SRGBColorSpace;
+    nightMap.anisotropy = 8;
+    nightMap.needsUpdate = true;
 
     normalMap.anisotropy = 8;
     normalMap.needsUpdate = true;
@@ -333,7 +639,33 @@ const SpaceWorldEarth: React.FC<SpaceWorldEarthProps> = ({
     cloudsMap.colorSpace = THREE.SRGBColorSpace;
     cloudsMap.anisotropy = 8;
     cloudsMap.needsUpdate = true;
-  }, [dayMap, normalMap, specularMap, cloudsMap]);
+  }, [dayMap, nightMap, normalMap, specularMap, cloudsMap]);
+
+  const earthSurfaceMat = useMemo(
+    () =>
+      new THREE.ShaderMaterial({
+        vertexShader: EARTH_SURFACE_VERTEX_SHADER,
+        fragmentShader: EARTH_SURFACE_FRAGMENT_SHADER,
+        uniforms: {
+          uDayTex: { value: dayMap },
+          uNightTex: { value: nightMap },
+          uSpecTex: { value: specularMap },
+          uSunDir: { value: new THREE.Vector3(260, 115, 190).normalize() },
+          uOpacity: { value: 1.0 },
+        },
+        transparent: true,
+        depthWrite: true,
+      }),
+    [dayMap, nightMap, specularMap],
+  );
+
+  useEffect(() => {
+    return () => {
+      earthSurfaceMat.dispose();
+    };
+  }, [earthSurfaceMat]);
+
+  earthSurfaceMat.uniforms.uOpacity.value = earthOpacity;
 
   useFrame((_, delta) => {
     if (earthGroupRef.current) {
@@ -347,21 +679,9 @@ const SpaceWorldEarth: React.FC<SpaceWorldEarthProps> = ({
   return (
     <group position={[0, earthY, -320]}>
       <group ref={earthGroupRef} rotation={[0.24, -0.58, 0.14]}>
-        {/* Real NASA Blue Marble Earth Surface with Topographic Normal & Ocean Specular Maps */}
-        <mesh>
+        {/* Real NASA Blue Marble Day/Night Earth Surface with Glowing City Lights Terminator */}
+        <mesh material={earthSurfaceMat}>
           <sphereGeometry args={[EARTH_RADIUS, 96, 64]} />
-          <meshPhongMaterial
-            map={dayMap}
-            normalMap={normalMap}
-            normalScale={normalScale}
-            specularMap={specularMap}
-            specular="#77aadd"
-            shininess={26}
-            emissive="#071b36"
-            emissiveIntensity={0.18 * earthOpacity}
-            transparent={earthOpacity < 0.99}
-            opacity={earthOpacity}
-          />
         </mesh>
 
         {/* NASA Global Cloud Layer Sphere (radius * 1.006) rotating slightly faster than Earth */}
@@ -394,13 +714,33 @@ const SpaceWorldEarth: React.FC<SpaceWorldEarthProps> = ({
 
 export const StarbaseTerrain: React.FC<StarbaseTerrainProps> = ({
   snapshot,
+  timeOfDay = 'golden',
+  focusedLivePart = null,
   onSelectPart,
 }) => {
   const terrainMatRef = useRef<THREE.ShaderMaterial>(null);
+  const holdDownRef = useRef<THREE.Group>(null);
+  usePartHighlight(holdDownRef, focusedLivePart === 'holddown20');
   const delugeRingRef = useRef<THREE.MeshBasicMaterial>(null);
   const loxMistRingRef = useRef<THREE.MeshBasicMaterial>(null);
   const loxMistPlumeRef = useRef<THREE.MeshBasicMaterial>(null);
-  const flareFlameRef = useRef<THREE.MeshBasicMaterial>(null);
+  const flareCoreRef = useRef<THREE.MeshBasicMaterial>(null);
+  const flareOuterRef = useRef<THREE.MeshBasicMaterial>(null);
+  const flarePlumeGroupRef = useRef<THREE.Group>(null);
+  const scatterMeshRef = useRef<THREE.InstancedMesh>(null);
+  const scorchRef = useRef(0);
+
+  const lightingPreset = TERRAIN_LIGHTING_PRESETS[timeOfDay] ?? TERRAIN_LIGHTING_PRESETS.golden;
+  const isNight = timeOfDay === 'night';
+  const isDawn = timeOfDay === 'dawn';
+
+  const terrainDiskGeom = useMemo(() => createCoastalDiskGeometry(11000, 96, 44), []);
+
+  useEffect(() => {
+    return () => {
+      terrainDiskGeom.dispose();
+    };
+  }, [terrainDiskGeom]);
 
   const rayleighFrontMat = useMemo(
     () =>
@@ -449,11 +789,134 @@ export const StarbaseTerrain: React.FC<StarbaseTerrainProps> = ({
     () => ({
       uTime: { value: 0 },
       uAtmosphere: { value: 1.0 },
-      uHorizonColor: { value: new THREE.Color('#f4be8c') },
+      uScorch: { value: 0.0 },
+      uNightFactor: { value: lightingPreset.nightFactor },
+      uHorizonColor: { value: new THREE.Color(lightingPreset.horizon) },
+      uSkyMidColor: { value: new THREE.Color(lightingPreset.skyMid) },
+      uSkyZenithColor: { value: new THREE.Color(lightingPreset.skyZenith) },
+      uSunDir: { value: new THREE.Vector3(...lightingPreset.sunDir).normalize() },
+      uSunLightColor: { value: new THREE.Vector3(...lightingPreset.sunLight) },
+      uSkyFillColor: { value: new THREE.Vector3(...lightingPreset.skyFill) },
+      uGlintColor: { value: new THREE.Vector3(...lightingPreset.glint) },
+      uWaterShallow: { value: new THREE.Vector3(...lightingPreset.waterShallow) },
+      uWaterDeep: { value: new THREE.Vector3(...lightingPreset.waterDeep) },
       uNoiseTex: { value: getSeamlessNoiseTexture() },
     }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
     [],
   );
+
+  // Single-draw-call InstancedMesh scatter (~140 instances: coastal scrub, safety bollards, Highway 4 barriers)
+  const scatterInstances = useMemo(() => {
+    const items: Array<{
+      pos: [number, number, number];
+      scale: [number, number, number];
+      rotY: number;
+      color: string;
+    }> = [];
+
+    let seed = 1337;
+    const rand = () => {
+      seed = (seed * 16807) % 2147483647;
+      return (seed - 1) / 2147483646;
+    };
+
+    // 1) 26 concrete jersey road barriers lining Highway 4 (z ~ -55)
+    for (let i = 0; i < 13; i++) {
+      const bx = -66 - i * 16;
+      const roadZ = -55 + Math.sin(bx * 0.0045) * 8 * THREE.MathUtils.smoothstep(-bx, 80, 350);
+      items.push({
+        pos: [bx, 0.52, roadZ + 7.4],
+        scale: [3.6, 1.05, 0.65],
+        rotY: 0,
+        color: '#b8b4aa',
+      });
+      items.push({
+        pos: [bx - 4, 0.52, roadZ - 7.4],
+        scale: [3.6, 1.05, 0.65],
+        rotY: 0,
+        color: '#b2aea4',
+      });
+    }
+
+    // 2) 26 high-visibility safety bollards around Stage 0 apron & Tank Farm
+    for (let i = 0; i < 16; i++) {
+      const angle = (i / 16) * Math.PI * 2;
+      const bx = Math.cos(angle) * 34;
+      const bz = Math.sin(angle) * 34;
+      items.push({
+        pos: [bx, 0.68, bz],
+        scale: [0.32, 1.32, 0.32],
+        rotY: angle,
+        color: i % 2 === 0 ? '#eab308' : '#f97316',
+      });
+    }
+    for (let i = 0; i < 10; i++) {
+      const bx = -54 - (i % 5) * 12;
+      const bz = i < 5 ? -36 : -88;
+      items.push({
+        pos: [bx, 0.68, bz],
+        scale: [0.32, 1.28, 0.32],
+        rotY: 0,
+        color: '#eab308',
+      });
+    }
+
+    // 3) 88 coastal marsh & sea-oxeye scrub bushes (outside apron, avoiding road/buildings/ocean)
+    const scrubPalette = ['#2e4a2b', '#3e5c33', '#4d663a', '#35522d'];
+    let placed = 0;
+    let guard = 0;
+    while (placed < 88 && guard < 600) {
+      guard++;
+      const angle = rand() * Math.PI * 2;
+      const r = 118 + rand() * 340;
+      const x = Math.cos(angle) * r;
+      const z = Math.sin(angle) * r;
+      // Keep strictly on land side of shoreline
+      const approxShoreX = 220 + Math.sin(z * 0.004) * 55;
+      if (x > approxShoreX - 35) continue;
+      // Avoid Highway 4 corridor
+      const roadZ = -55 + Math.sin(x * 0.0045) * 8 * THREE.MathUtils.smoothstep(-x, 80, 350);
+      if (x < -30 && Math.abs(z - roadZ) < 16) continue;
+      // Avoid Mega Bay (-165, -110), High Bay (-195, -68), Rocket Garden (-135, -82) & Tank Farm (-80, -62)
+      if (Math.hypot(x + 165, z + 110) < 48) continue;
+      if (Math.hypot(x + 195, z + 68) < 34) continue;
+      if (Math.hypot(x + 135, z + 82) < 26) continue;
+      if (Math.hypot(x + 80, z + 62) < 40) continue;
+
+      const s = 1.15 + rand() * 1.9;
+      items.push({
+        pos: [x, 0.45 * s, z],
+        scale: [s * 1.35, s * 0.82, s * 1.2],
+        rotY: rand() * Math.PI * 2,
+        color: scrubPalette[placed % scrubPalette.length],
+      });
+      placed++;
+    }
+
+    return items;
+  }, []);
+
+  // Populate single InstancedMesh matrices & colors whenever surface world is mounted
+  const isSpaceWorld = snapshot.atmosphereFactor < 0.35;
+
+  useEffect(() => {
+    const mesh = scatterMeshRef.current;
+    if (!mesh || isSpaceWorld) return;
+    const dummy = new THREE.Object3D();
+    const col = new THREE.Color();
+    scatterInstances.forEach((item, idx) => {
+      dummy.position.set(item.pos[0], item.pos[1], item.pos[2]);
+      dummy.rotation.set(0, item.rotY, 0);
+      dummy.scale.set(item.scale[0], item.scale[1], item.scale[2]);
+      dummy.updateMatrix();
+      mesh.setMatrixAt(idx, dummy.matrix);
+      col.set(item.color);
+      mesh.setColorAt(idx, col);
+    });
+    mesh.instanceMatrix.needsUpdate = true;
+    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+  }, [scatterInstances, isSpaceWorld]);
 
   // 6 tapered OLM support pillars in a hexagonal ring around (0, 0, 0)
   const olmPillars = useMemo(() => {
@@ -511,12 +974,44 @@ export const StarbaseTerrain: React.FC<StarbaseTerrainProps> = ({
 
   const atm = THREE.MathUtils.clamp(snapshot.atmosphereFactor, 0, 1);
 
-  useFrame(({ clock }) => {
+  useFrame(({ clock }, delta) => {
     const t = clock.getElapsedTime();
+    const dt = Math.min(delta, 0.05);
+
+    // Imperatively drive dynamic pad scorch mark from booster/ship pad thrust
+    const boosterPadThrust =
+      snapshot.booster.visible && snapshot.booster.pos.y < 140
+        ? snapshot.booster.throttle * (1 - snapshot.booster.pos.y / 140)
+        : 0;
+    const shipPadThrust =
+      snapshot.ship.visible && snapshot.ship.pos.y < 140
+        ? snapshot.ship.throttle * (1 - snapshot.ship.pos.y / 140)
+        : 0;
+    const padHeatInput = Math.max(boosterPadThrust, shipPadThrust);
+
+    if (!snapshot.hasLaunched) {
+      scorchRef.current = THREE.MathUtils.lerp(scorchRef.current, 0, dt * 3.0);
+    } else if (padHeatInput > 0.05) {
+      scorchRef.current = Math.min(1.0, scorchRef.current + padHeatInput * dt * 0.95);
+    } else {
+      scorchRef.current = Math.max(0.18, scorchRef.current - dt * 0.045);
+    }
 
     if (terrainMatRef.current) {
-      terrainMatRef.current.uniforms.uTime.value = t;
-      terrainMatRef.current.uniforms.uAtmosphere.value = atm;
+      const u = terrainMatRef.current.uniforms;
+      u.uTime.value = t;
+      u.uAtmosphere.value = atm;
+      u.uScorch.value = scorchRef.current;
+      u.uNightFactor.value = lightingPreset.nightFactor;
+      u.uHorizonColor.value.set(lightingPreset.horizon);
+      u.uSkyMidColor.value.set(lightingPreset.skyMid);
+      u.uSkyZenithColor.value.set(lightingPreset.skyZenith);
+      u.uSunDir.value.set(lightingPreset.sunDir[0], lightingPreset.sunDir[1], lightingPreset.sunDir[2]).normalize();
+      u.uSunLightColor.value.set(lightingPreset.sunLight[0], lightingPreset.sunLight[1], lightingPreset.sunLight[2]);
+      u.uSkyFillColor.value.set(lightingPreset.skyFill[0], lightingPreset.skyFill[1], lightingPreset.skyFill[2]);
+      u.uGlintColor.value.set(lightingPreset.glint[0], lightingPreset.glint[1], lightingPreset.glint[2]);
+      u.uWaterShallow.value.set(lightingPreset.waterShallow[0], lightingPreset.waterShallow[1], lightingPreset.waterShallow[2]);
+      u.uWaterDeep.value.set(lightingPreset.waterDeep[0], lightingPreset.waterDeep[1], lightingPreset.waterDeep[2]);
     }
 
     if (delugeRingRef.current) {
@@ -532,13 +1027,19 @@ export const StarbaseTerrain: React.FC<StarbaseTerrainProps> = ({
       loxMistPlumeRef.current.opacity = 0.14 + Math.cos(t * 1.4) * 0.05;
     }
 
-    if (flareFlameRef.current) {
-      flareFlameRef.current.opacity = 0.8 + Math.sin(t * 16) * 0.18;
+    if (flareCoreRef.current) {
+      flareCoreRef.current.opacity = 0.85 + Math.sin(t * 19) * 0.14;
+    }
+    if (flareOuterRef.current) {
+      flareOuterRef.current.opacity = 0.42 + Math.cos(t * 13) * 0.12;
+    }
+    if (flarePlumeGroupRef.current) {
+      const flickerY = 1.0 + Math.sin(t * 15) * 0.16 + Math.cos(t * 23) * 0.08;
+      flarePlumeGroupRef.current.scale.set(1.0 + Math.sin(t * 11) * 0.08, flickerY, 1.0);
+      flarePlumeGroupRef.current.rotation.z = Math.sin(t * 5.2) * 0.12;
     }
   });
 
-  // 100% MUTUAL EXCLUSION between Ground / Starbase World and Space / Orbital Earth World
-  const isSpaceWorld = snapshot.atmosphereFactor < 0.35;
   // Smooth fade-in of Earth & Rayleigh atmosphere as vehicle crosses atmosphereFactor 0.34 -> 0.22
   const earthOpacity = THREE.MathUtils.clamp(
     (0.34 - snapshot.atmosphereFactor) / (0.34 - 0.22),
@@ -564,14 +1065,16 @@ export const StarbaseTerrain: React.FC<StarbaseTerrainProps> = ({
   rayleighFrontMat.uniforms.uOpacity.value = earthOpacity;
   rayleighBackMat.uniforms.uOpacity.value = earthOpacity;
 
+  const megaBayGlow = isNight ? 2.6 : isDawn ? 0.08 : 0.55;
+  const towerLampGlow = isNight ? 3.4 : isDawn ? 0.10 : 0.85;
+
   return (
     <group>
       {/* ===================== UNIFIED 22 KM CIRCULAR COASTAL TERRAIN + OCEAN (GROUND WORLD ONLY) ===================== */}
       {!isSpaceWorld && (
         <group>
-          {/* Single circular horizon mesh — ZERO square edges, ZERO coplanar Z-fighting */}
-          <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0, 0]} receiveShadow>
-            <circleGeometry args={[11000, 96]} />
+          {/* Radially-graded circular horizon mesh — real 3D coastal dunes, ZERO square edges */}
+          <mesh geometry={terrainDiskGeom} position={[0, 0, 0]} receiveShadow>
             <shaderMaterial
               ref={terrainMatRef}
               vertexShader={TERRAIN_VERTEX_SHADER}
@@ -581,6 +1084,16 @@ export const StarbaseTerrain: React.FC<StarbaseTerrainProps> = ({
               depthWrite={true}
             />
           </mesh>
+
+          {/* Single-draw-call InstancedMesh: Coastal Scrub, Safety Bollards & Highway 4 Barriers */}
+          <instancedMesh
+            ref={scatterMeshRef}
+            args={[undefined, undefined, scatterInstances.length]}
+            receiveShadow
+          >
+            <cylinderGeometry args={[0.45, 0.56, 1.0, 6]} />
+            <meshStandardMaterial roughness={0.86} metalness={0.08} />
+          </instancedMesh>
 
           {/* Raised Stage 0 OLM Concrete Foundation Slab (solid 3D slab, top at y = 0.6m) */}
           <mesh position={[-8, 0.3, 0]} receiveShadow>
@@ -669,6 +1182,7 @@ export const StarbaseTerrain: React.FC<StarbaseTerrainProps> = ({
 
             {/* 22m High Steel Orbital Launch Table Ring & 20 Articulated Hold-Down Clamps (Clickable) */}
             <group
+              ref={holdDownRef}
               onClick={(e) => {
                 e.stopPropagation();
                 onSelectPart?.('holddown20');
@@ -816,24 +1330,311 @@ export const StarbaseTerrain: React.FC<StarbaseTerrainProps> = ({
               </mesh>
             </group>
 
-            {/* Cryo Flare Stack */}
+            {/* Elevated White Insulated Cryo Transfer Pipes connecting Tank Farm to OLM Launch Pad */}
+            <group>
+              {/* Leg 1: East-West dual cryo lines along z = -42 from Tank Farm (-68) to (-16) */}
+              {[-41.2, -42.8].map((pz, idx) => (
+                <mesh key={`pipe-ew-${idx}`} position={[-42, 4.4, pz]} rotation={[0, 0, Math.PI / 2]} castShadow>
+                  <cylinderGeometry args={[0.52, 0.52, 52, 12]} />
+                  <meshStandardMaterial color="#eef2f6" metalness={0.2} roughness={0.32} />
+                </mesh>
+              ))}
+              {/* Leg 2: North-South dual cryo lines along x = -16 from (-42) to OLM (-9) */}
+              {[-15.2, -16.8].map((px, idx) => (
+                <mesh key={`pipe-ns-${idx}`} position={[px, 4.4, -25.5]} rotation={[Math.PI / 2, 0, 0]} castShadow>
+                  <cylinderGeometry args={[0.52, 0.52, 33, 12]} />
+                  <meshStandardMaterial color="#eef2f6" metalness={0.2} roughness={0.32} />
+                </mesh>
+              ))}
+              {/* Steel Pipe-Rack Support Stanchions */}
+              {[-60, -46, -32, -18].map((sx, idx) => (
+                <mesh key={`stanchion-ew-${idx}`} position={[sx, 2.2, -42]}>
+                  <boxGeometry args={[0.45, 4.4, 3.0]} />
+                  <meshStandardMaterial color="#6e7a87" metalness={0.6} roughness={0.4} />
+                </mesh>
+              ))}
+              {[-34, -22, -12].map((sz, idx) => (
+                <mesh key={`stanchion-ns-${idx}`} position={[-16, 2.2, sz]}>
+                  <boxGeometry args={[3.0, 4.4, 0.45]} />
+                  <meshStandardMaterial color="#6e7a87" metalness={0.6} roughness={0.4} />
+                </mesh>
+              ))}
+            </group>
+
+            {/* Cryo Flare Stack with Soft Glowing Additive Flame Plume */}
             <group position={[-98, 0, -82]}>
               <mesh position={[0, 16, 0]} castShadow>
                 <cylinderGeometry args={[0.32, 0.65, 32, 10]} />
                 <meshStandardMaterial color="#9aa4b0" metalness={0.62} roughness={0.36} />
               </mesh>
-              <mesh position={[0, 33.1, 0]}>
-                <coneGeometry args={[0.75, 2.4, 10]} />
-                <meshBasicMaterial
-                  ref={flareFlameRef}
-                  color={[2.5, 1.2, 0.3]}
-                  toneMapped={false}
-                  transparent
-                  opacity={0.85}
-                  blending={THREE.AdditiveBlending}
-                  depthWrite={false}
-                />
+              <group ref={flarePlumeGroupRef} position={[0, 32.1, 0]}>
+                {/* Inner white-gold flame core */}
+                <mesh position={[0, 1.3, 0]}>
+                  <sphereGeometry args={[0.75, 12, 10]} />
+                  <meshBasicMaterial
+                    ref={flareCoreRef}
+                    color={[3.0, 1.95, 0.72]}
+                    toneMapped={false}
+                    transparent
+                    opacity={0.9}
+                    blending={THREE.AdditiveBlending}
+                    depthWrite={false}
+                  />
+                </mesh>
+                {/* Rising soft orange-amber flame plume */}
+                <mesh position={[0, 2.6, 0]} scale={[0.95, 2.1, 0.95]}>
+                  <sphereGeometry args={[1.15, 12, 10]} />
+                  <meshBasicMaterial
+                    ref={flareOuterRef}
+                    color={[2.4, 0.88, 0.22]}
+                    toneMapped={false}
+                    transparent
+                    opacity={0.48}
+                    blending={THREE.AdditiveBlending}
+                    depthWrite={false}
+                  />
+                </mesh>
+                {/* Soft outer warm atmospheric flare halo */}
+                <mesh position={[0, 2.2, 0]} scale={[1.8, 2.6, 1.8]}>
+                  <sphereGeometry args={[1.5, 10, 8]} />
+                  <meshBasicMaterial
+                    color={[1.6, 0.48, 0.12]}
+                    toneMapped={false}
+                    transparent
+                    opacity={isNight ? 0.28 : 0.14}
+                    blending={THREE.AdditiveBlending}
+                    depthWrite={false}
+                  />
+                </mesh>
+              </group>
+            </group>
+          </group>
+
+          {/* ===================== STARBASE FACTORY: MEGA BAY ASSEMBLY BUILDING ===================== */}
+          <group position={[-165, 0, -110]}>
+            {/* Concrete Assembly Apron */}
+            <mesh position={[0, 0.3, 0]} receiveShadow>
+              <boxGeometry args={[64, 0.6, 68]} />
+              <meshStandardMaterial color="#aaa7a0" roughness={0.86} metalness={0.05} />
+            </mesh>
+            {/* Main 104m High-Bay Steel Structure */}
+            <mesh position={[0, 52.3, 0]} castShadow receiveShadow>
+              <boxGeometry args={[44, 104, 48]} />
+              <meshStandardMaterial color="#343f4c" metalness={0.45} roughness={0.5} />
+            </mesh>
+            {/* Roof Bridge-Crane Penthouse */}
+            <mesh position={[0, 106.8, 0]} castShadow>
+              <boxGeometry args={[34, 5.2, 36]} />
+              <meshStandardMaterial color="#485564" metalness={0.5} roughness={0.42} />
+            </mesh>
+            {/* Reflective Dark Glass Front Bay Facing Stage 0 (+X side) */}
+            <mesh position={[22.15, 52, 0]}>
+              <boxGeometry args={[0.3, 94, 36]} />
+              <meshStandardMaterial
+                color="#1c2f44"
+                metalness={0.88}
+                roughness={0.14}
+                emissive="#ffbe6b"
+                emissiveIntensity={megaBayGlow * 0.22}
+              />
+            </mesh>
+            {/* Horizontal Warm Glowing Interior / Facade Window Strips */}
+            {[20, 42, 64, 86, 98].map((wy, idx) => (
+              <group key={`mb-win-${idx}`}>
+                <mesh position={[22.35, wy, 0]}>
+                  <boxGeometry args={[0.18, 2.2, 34]} />
+                  <meshStandardMaterial
+                    color="#ffe2b3"
+                    emissive="#ffba5c"
+                    emissiveIntensity={megaBayGlow}
+                    roughness={0.25}
+                  />
+                </mesh>
+                <mesh position={[0, wy, 24.18]}>
+                  <boxGeometry args={[36, 2.0, 0.18]} />
+                  <meshStandardMaterial
+                    color="#ffe2b3"
+                    emissive="#ffba5c"
+                    emissiveIntensity={megaBayGlow * 0.85}
+                    roughness={0.25}
+                  />
+                </mesh>
+              </group>
+            ))}
+            {/* External Vertical Structural Steel Ribs */}
+            {[-20, -10, 0, 10, 20].map((rz, idx) => (
+              <mesh key={`mb-rib-x-${idx}`} position={[22.4, 52.3, rz]}>
+                <boxGeometry args={[1.1, 104, 1.0]} />
+                <meshStandardMaterial color="#596675" metalness={0.62} roughness={0.36} />
               </mesh>
+            ))}
+            {[-18, -6, 6, 18].map((rx, idx) => (
+              <mesh key={`mb-rib-z-${idx}`} position={[rx, 52.3, 24.3]}>
+                <boxGeometry args={[1.0, 104, 1.0]} />
+                <meshStandardMaterial color="#596675" metalness={0.62} roughness={0.36} />
+              </mesh>
+            ))}
+            {/* Aviation Red Corner Obstruction Beacons on Roof */}
+            {[
+              [21, 105.2, 23],
+              [21, 105.2, -23],
+              [-21, 105.2, 23],
+              [-21, 105.2, -23],
+            ].map(([bx, by, bz], idx) => (
+              <mesh key={`mb-beacon-${idx}`} position={[bx, by, bz]}>
+                <sphereGeometry args={[0.65, 8, 8]} />
+                <meshBasicMaterial color={[2.8, 0.25, 0.18]} toneMapped={false} />
+              </mesh>
+            ))}
+          </group>
+
+          {/* ===================== STARBASE HIGH BAY (81m TALL WITH TOP OBSERVATION BAR) ===================== */}
+          <group position={[-195, 0, -68]}>
+            {/* Concrete Foundation Pad */}
+            <mesh position={[0, 0.28, 0]} receiveShadow>
+              <boxGeometry args={[38, 0.56, 38]} />
+              <meshStandardMaterial color="#a6a39c" roughness={0.86} metalness={0.05} />
+            </mesh>
+            {/* Main 81m Dark-Steel High Bay Structure */}
+            <mesh position={[0, 40.8, 0]} castShadow receiveShadow>
+              <boxGeometry args={[26, 81, 26]} />
+              <meshStandardMaterial color="#2b3542" metalness={0.48} roughness={0.48} />
+            </mesh>
+            {/* Iconic Top Observation Bar / Glass Deck (y = 75..79m) Glowing Warm at Night */}
+            <mesh position={[0, 77.2, 0]}>
+              <boxGeometry args={[26.6, 4.2, 26.6]} />
+              <meshStandardMaterial
+                color="#1c2f44"
+                metalness={0.86}
+                roughness={0.14}
+                emissive="#ffbe68"
+                emissiveIntensity={isNight ? 2.1 : isDawn ? 0.15 : 0.45}
+              />
+            </mesh>
+            {/* Upper Observation Roof Overhang & Steel Crown */}
+            <mesh position={[0, 81.9, 0]} castShadow>
+              <boxGeometry args={[28.2, 1.4, 28.2]} />
+              <meshStandardMaterial color="#4a5766" metalness={0.55} roughness={0.38} />
+            </mesh>
+            {/* External Vertical Structural Steel Columns */}
+            {[-12.6, 0, 12.6].map((rz, idx) => (
+              <mesh key={`hb-rib-x-${idx}`} position={[13.25, 40.8, rz]}>
+                <boxGeometry args={[0.9, 81, 0.9]} />
+                <meshStandardMaterial color="#556372" metalness={0.62} roughness={0.36} />
+              </mesh>
+            ))}
+            {/* Glowing Interior Bay Door Seam Facing East (+X) */}
+            <mesh position={[13.15, 34, 0]}>
+              <boxGeometry args={[0.25, 62, 15]} />
+              <meshStandardMaterial
+                color="#1a2736"
+                metalness={0.78}
+                roughness={0.22}
+                emissive="#ffbb66"
+                emissiveIntensity={megaBayGlow * 0.25}
+              />
+            </mesh>
+            {/* Aviation Red Corner Beacons on High Bay Roof */}
+            {[
+              [13.4, 83.1, 13.4],
+              [13.4, 83.1, -13.4],
+              [-13.4, 83.1, 13.4],
+              [-13.4, 83.1, -13.4],
+            ].map(([bx, by, bz], idx) => (
+              <mesh key={`hb-beacon-${idx}`} position={[bx, by, bz]}>
+                <sphereGeometry args={[0.55, 8, 8]} />
+                <meshBasicMaterial color={[2.8, 0.25, 0.18]} toneMapped={false} />
+              </mesh>
+            ))}
+          </group>
+
+          {/* ===================== STARBASE ROCKET GARDEN (2 RETIRED VERTICAL DISPLAY HULLS) ===================== */}
+          <group position={[-135, 0, -82]}>
+            {/* Concrete Display Pad along Highway 4 */}
+            <mesh position={[0, 0.24, 0]} receiveShadow>
+              <boxGeometry args={[32, 0.48, 22]} />
+              <meshStandardMaterial color="#b4b0a8" roughness={0.84} metalness={0.05} />
+            </mesh>
+
+            {/* Display Hull 1: Retired Silver Starship Upper Stage (SN-series ~48m) */}
+            <group position={[-7, 0.48, 0]}>
+              {/* Steel Display Stand Pedestal */}
+              <mesh position={[0, 1.4, 0]} castShadow>
+                <cylinderGeometry args={[4.4, 4.9, 2.8, 18]} />
+                <meshStandardMaterial color="#586370" metalness={0.55} roughness={0.45} />
+              </mesh>
+              {/* 304L Stainless Steel Hull Cylinder */}
+              <mesh position={[0, 18.8, 0]} castShadow receiveShadow>
+                <cylinderGeometry args={[4.1, 4.1, 32, 20]} />
+                <meshStandardMaterial color="#d8dee4" metalness={0.86} roughness={0.24} />
+              </mesh>
+              {/* Conical Ogive Nosecone */}
+              <mesh position={[0, 41.3, 0]} castShadow>
+                <coneGeometry args={[4.1, 13, 20]} />
+                <meshStandardMaterial color="#dfe5eb" metalness={0.88} roughness={0.22} />
+              </mesh>
+              {/* Aft Aero Flaps */}
+              <mesh position={[0, 8.8, 4.8]} castShadow>
+                <boxGeometry args={[0.35, 9.5, 2.8]} />
+                <meshStandardMaterial color="#2b3138" metalness={0.5} roughness={0.42} />
+              </mesh>
+              <mesh position={[0, 8.8, -4.8]} castShadow>
+                <boxGeometry args={[0.35, 9.5, 2.8]} />
+                <meshStandardMaterial color="#2b3138" metalness={0.5} roughness={0.42} />
+              </mesh>
+              {/* Forward Aero Flaps */}
+              <mesh position={[0, 38.0, 3.3]} rotation={[0.18, 0, 0]} castShadow>
+                <boxGeometry args={[0.3, 5.2, 2.0]} />
+                <meshStandardMaterial color="#2b3138" metalness={0.5} roughness={0.42} />
+              </mesh>
+              <mesh position={[0, 38.0, -3.3]} rotation={[-0.18, 0, 0]} castShadow>
+                <boxGeometry args={[0.3, 5.2, 2.0]} />
+                <meshStandardMaterial color="#2b3138" metalness={0.5} roughness={0.42} />
+              </mesh>
+              {/* Night Ground Uplight Glow Ring */}
+              {isNight && (
+                <mesh position={[0, 0.2, 0]} rotation={[-Math.PI / 2, 0, 0]}>
+                  <ringGeometry args={[4.8, 6.2, 24]} />
+                  <meshBasicMaterial
+                    color={[1.6, 1.85, 2.2]}
+                    toneMapped={false}
+                    transparent
+                    opacity={0.42}
+                    blending={THREE.AdditiveBlending}
+                    depthWrite={false}
+                  />
+                </mesh>
+              )}
+            </group>
+
+            {/* Display Hull 2: Retired Silver Super Heavy Booster / Test Tank (~38m) */}
+            <group position={[7.5, 0.48, 0]}>
+              <mesh position={[0, 1.4, 0]} castShadow>
+                <cylinderGeometry args={[4.4, 4.9, 2.8, 18]} />
+                <meshStandardMaterial color="#586370" metalness={0.55} roughness={0.45} />
+              </mesh>
+              <mesh position={[0, 20.4, 0]} castShadow receiveShadow>
+                <cylinderGeometry args={[4.1, 4.1, 35.2, 20]} />
+                <meshStandardMaterial color="#cfd6dd" metalness={0.84} roughness={0.26} />
+              </mesh>
+              {/* Dark Steel Interstage Ring at Top */}
+              <mesh position={[0, 39.2, 0]} castShadow>
+                <cylinderGeometry args={[4.15, 4.15, 2.6, 20]} />
+                <meshStandardMaterial color="#2d343d" metalness={0.62} roughness={0.38} />
+              </mesh>
+              {isNight && (
+                <mesh position={[0, 0.2, 0]} rotation={[-Math.PI / 2, 0, 0]}>
+                  <ringGeometry args={[4.8, 6.2, 24]} />
+                  <meshBasicMaterial
+                    color={[1.6, 1.85, 2.2]}
+                    toneMapped={false}
+                    transparent
+                    opacity={0.42}
+                    blending={THREE.AdditiveBlending}
+                    depthWrite={false}
+                  />
+                </mesh>
+              )}
             </group>
           </group>
 
@@ -848,6 +1649,29 @@ export const StarbaseTerrain: React.FC<StarbaseTerrainProps> = ({
                 <boxGeometry args={[0.6, 1.4, 4.2]} />
                 <meshStandardMaterial color="#73808e" metalness={0.6} roughness={0.4} />
               </mesh>
+              {/* Warm Glowing Floodlight Lamp Array (brightens automatically at Night) */}
+              <mesh position={[0.36, 28.4, 0]}>
+                <boxGeometry args={[0.16, 1.15, 3.8]} />
+                <meshStandardMaterial
+                  color="#fff3d6"
+                  emissive="#ffcf82"
+                  emissiveIntensity={towerLampGlow}
+                  roughness={0.2}
+                />
+              </mesh>
+              {isNight && (
+                <mesh position={[0.8, 28.4, 0]}>
+                  <sphereGeometry args={[2.1, 10, 8]} />
+                  <meshBasicMaterial
+                    color={[1.9, 1.45, 0.85]}
+                    toneMapped={false}
+                    transparent
+                    opacity={0.34}
+                    blending={THREE.AdditiveBlending}
+                    depthWrite={false}
+                  />
+                </mesh>
+              )}
             </group>
           ))}
         </group>

@@ -7,11 +7,14 @@ import {
   type SimSnapshot,
   type VisualOptions,
 } from '../sim/types';
+import { getLiveSnapshot } from '../store/useSimStore';
 import { getGalvanizedSteelTextures, type PBRTextureSet } from './pbrTextures';
+import { usePartHighlight } from './usePartHighlight';
 
 export interface MechazillaTowerProps {
   snapshot: SimSnapshot;
   visuals?: VisualOptions;
+  focusedLivePart?: InspectablePartId | null;
   onSelectPart?: (id: InspectablePartId) => void;
 }
 
@@ -29,6 +32,14 @@ const ARM_BAYS = 10;
 const ARM_HALF_W = 0.8;    // 1.6m truss width in local Z
 const ARM_Y_TOP = -0.85;   // truss top chord centerline
 const ARM_Y_BOT = -3.45;   // truss bottom chord centerline
+
+// Ship Quick Disconnect (SQD) Swing Arm constants (mounted at y = 90m)
+const QD_ARM_Y = 90;
+const QD_ARM_LEN = 10.2;
+const QD_CLOSED_RAD = -0.412; // hugs Starship side in pre-launch Standby
+const QD_OPEN_RAD = QD_CLOSED_RAD + (75 * Math.PI) / 180; // swings open 75° away from rocket
+const CROWN_SHEAVE_Y = 144;
+const DRAWWORKS_DRUM_Y = 6.8;
 
 interface StrutTransform {
   pos: [number, number, number];
@@ -185,9 +196,6 @@ interface ChopsticksArmTrussProps {
   rotY: number;
   armStruts: StrutTransform[];
   galvTex: PBRTextureSet | null;
-  shockDepress: number;
-  shockStress: number;
-  shockRailColor: THREE.Color;
   showAlignmentLasers: boolean;
   onSelectPart?: (id: InspectablePartId) => void;
 }
@@ -197,13 +205,39 @@ const ChopsticksArmTruss: React.FC<ChopsticksArmTrussProps> = ({
   rotY,
   armStruts,
   galvTex,
-  shockDepress,
-  shockStress,
-  shockRailColor,
   showAlignmentLasers,
   onSelectPart,
 }) => {
   const trussRef = useRef<THREE.InstancedMesh>(null);
+  const shockRailGroupRef = useRef<THREE.Group>(null);
+  const shockRailMatRef = useRef<THREE.MeshStandardMaterial>(null);
+  const damperPistonsRef = useRef<THREE.Group>(null);
+  const contactSparkGroupRef = useRef<THREE.Group>(null);
+  const contactDustMatRef = useRef<THREE.MeshBasicMaterial>(null);
+
+  const springDeflectRef = useRef(0);
+  const impactPulseRef = useRef(0);
+  const prevShockActiveRef = useRef(false);
+  const baseRailColor = useMemo(() => new THREE.Color('#d99b38'), []); // golden-amber cushioned rail
+  const hotRailColor = useMemo(() => new THREE.Color('#f97316'), []); // heated amber-orange under peak load
+  const contactSparkMat = useMemo(
+    () =>
+      new THREE.MeshBasicMaterial({
+        color: new THREE.Color(2.6, 1.85, 0.75),
+        toneMapped: false,
+        transparent: true,
+        opacity: 0,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      }),
+    [],
+  );
+
+  useEffect(() => {
+    return () => {
+      contactSparkMat.dispose();
+    };
+  }, [contactSparkMat]);
 
   useLayoutEffect(() => {
     const mesh = trussRef.current;
@@ -219,6 +253,64 @@ const ChopsticksArmTruss: React.FC<ChopsticksArmTrussProps> = ({
     }
     mesh.instanceMatrix.needsUpdate = true;
   }, [armStruts]);
+
+  useFrame(({ clock }, delta) => {
+    const dt = Math.min(delta, 0.05);
+    const live = getLiveSnapshot();
+    const forceMN = live.shockForceMN;
+    const isContact = forceMN > 0.2;
+
+    // Trigger brief contact spark/vent burst when shock load crosses 0.2 MN
+    if (isContact && !prevShockActiveRef.current) {
+      impactPulseRef.current = 1.0;
+    }
+    prevShockActiveRef.current = isContact;
+
+    // Sustain a subtle spark/vent shimmer during peak impact, then decay smoothly
+    if (isContact && forceMN > 2.0) {
+      impactPulseRef.current = Math.max(impactPulseRef.current, Math.min(0.65, forceMN / 7.0));
+    }
+    impactPulseRef.current = Math.max(0, impactPulseRef.current - dt * 1.65);
+
+    // Smooth 0..0.45m spring compression of the golden-amber cushioned shock rails
+    const normalizedForce = isContact ? THREE.MathUtils.clamp((forceMN - 0.2) / 5.5, 0, 1) : 0;
+    const targetDeflect = normalizedForce * 0.45;
+    springDeflectRef.current = THREE.MathUtils.lerp(
+      springDeflectRef.current,
+      targetDeflect,
+      Math.min(1, dt * 14),
+    );
+    const deflect = springDeflectRef.current;
+
+    if (shockRailGroupRef.current) {
+      shockRailGroupRef.current.position.y = -0.22 - deflect;
+    }
+    if (damperPistonsRef.current) {
+      const pistonScale = Math.max(0.45, 1 - deflect * 0.95);
+      damperPistonsRef.current.scale.y = pistonScale;
+      damperPistonsRef.current.position.y = deflect * 0.48;
+    }
+    if (shockRailMatRef.current) {
+      shockRailMatRef.current.color.copy(baseRailColor).lerp(hotRailColor, normalizedForce);
+      shockRailMatRef.current.emissive.copy(baseRailColor).lerp(hotRailColor, normalizedForce);
+      shockRailMatRef.current.emissiveIntensity = 0.1 + normalizedForce * 1.15;
+    }
+
+    const pulse = impactPulseRef.current;
+    if (contactSparkGroupRef.current) {
+      contactSparkGroupRef.current.visible = pulse > 0.015;
+      if (pulse > 0.015) {
+        const t = clock.getElapsedTime();
+        const expand = 1.0 + (1 - pulse) * 1.45;
+        contactSparkGroupRef.current.scale.set(expand, 0.75 + pulse * 0.65, expand);
+        contactSparkGroupRef.current.rotation.y = t * 4.5 * side;
+      }
+    }
+    contactSparkMat.opacity = pulse * 0.92;
+    if (contactDustMatRef.current) {
+      contactDustMatRef.current.opacity = pulse * 0.42;
+    }
+  });
 
   // Inner edge sits at localZ = -side * 0.95 -> worldZ = side * 4.65m when closed (9.3m gap!)
   const innerRailZ = -side * 0.95;
@@ -299,14 +391,15 @@ const ChopsticksArmTruss: React.FC<ChopsticksArmTrussProps> = ({
         <meshStandardMaterial color="#4a5563" metalness={0.68} roughness={0.32} />
       </mesh>
 
-      {/* Cushioned Steel Catch Pad / Shock Absorber Shoe (top contact surface at y = -shockDepress) */}
-      <group position={[13.5, -0.22 - shockDepress, innerRailZ]}>
+      {/* Golden-Amber Cushioned Catch Pad / Shock Absorber Shoe (imperative 0..0.45m spring deflection) */}
+      <group ref={shockRailGroupRef} position={[13.5, -0.22, innerRailZ]}>
         <mesh castShadow receiveShadow>
           <boxGeometry args={[13.6, 0.44, 0.78]} />
           <meshStandardMaterial
-            color={shockRailColor}
-            emissive={shockRailColor}
-            emissiveIntensity={0.08 + shockStress * 1.1}
+            ref={shockRailMatRef}
+            color="#d99b38"
+            emissive="#d99b38"
+            emissiveIntensity={0.1}
             metalness={0.72}
             roughness={0.28}
           />
@@ -321,17 +414,48 @@ const ChopsticksArmTruss: React.FC<ChopsticksArmTrussProps> = ({
         ))}
 
         {/* Chrome hydraulic shock-absorber damper pistons beneath catch rail */}
-        {[-5.2, -2.6, 0, 2.6, 5.2].map((px) => (
-          <mesh key={px} position={[px, -0.42 + shockDepress * 0.45, 0]}>
-            <cylinderGeometry args={[0.17, 0.21, 0.68, 10]} />
-            <meshStandardMaterial
-              color="#eef3f8"
-              metalness={0.94}
-              roughness={0.1}
-              envMapIntensity={1.45}
+        <group ref={damperPistonsRef}>
+          {[-5.2, -2.6, 0, 2.6, 5.2].map((px) => (
+            <mesh key={px} position={[px, -0.42, 0]}>
+              <cylinderGeometry args={[0.17, 0.21, 0.68, 10]} />
+              <meshStandardMaterial
+                color="#eef3f8"
+                metalness={0.94}
+                roughness={0.1}
+                envMapIntensity={1.45}
+              />
+            </mesh>
+          ))}
+        </group>
+
+        {/* Brief Contact Spark & Dust/Vent Pulse at Pin Contact Point (x = 13.5 -> world x = 0) */}
+        <group ref={contactSparkGroupRef} position={[0, 0.28, 0]} visible={false}>
+          {[0, 1, 2, 3, 4, 5].map((idx) => {
+            const ang = (idx / 6) * Math.PI * 2;
+            return (
+              <mesh
+                key={`spark-${idx}`}
+                position={[Math.cos(ang) * 0.55, 0.14, Math.sin(ang) * 0.55]}
+                rotation={[0, -ang, Math.PI * 0.34]}
+                material={contactSparkMat}
+              >
+                <cylinderGeometry args={[0.025, 0.06, 0.95, 5]} />
+              </mesh>
+            );
+          })}
+          {/* Subtle expanding contact dust / pneumatic vent ring */}
+          <mesh rotation={[Math.PI / 2, 0, 0]}>
+            <torusGeometry args={[0.68, 0.22, 8, 18]} />
+            <meshBasicMaterial
+              ref={contactDustMatRef}
+              color="#f8efe2"
+              transparent
+              opacity={0}
+              blending={THREE.AdditiveBlending}
+              depthWrite={false}
             />
           </mesh>
-        ))}
+        </group>
       </group>
 
       {/* Alignment Beacons ONLY when visuals.showCatchEnvelope is true */}
@@ -364,10 +488,21 @@ const ChopsticksArmTruss: React.FC<ChopsticksArmTrussProps> = ({
 export const MechazillaTower: React.FC<MechazillaTowerProps> = ({
   snapshot,
   visuals,
+  focusedLivePart = null,
   onSelectPart,
 }) => {
   const latticeRef = useRef<THREE.InstancedMesh>(null);
   const beaconRef = useRef<THREE.MeshStandardMaterial>(null);
+  const carriageGroupRef = useRef<THREE.Group>(null);
+  usePartHighlight(carriageGroupRef, focusedLivePart === 'chopsticks');
+  const upperCableLRef = useRef<THREE.Mesh>(null);
+  const upperCableRRef = useRef<THREE.Mesh>(null);
+  const lowerCableLRef = useRef<THREE.Mesh>(null);
+  const lowerCableRRef = useRef<THREE.Mesh>(null);
+  const crownSheavesRef = useRef<THREE.Group>(null);
+  const drawworksDrumRef = useRef<THREE.Mesh>(null);
+  const qdArmRef = useRef<THREE.Group>(null);
+  const qdVentGroupRef = useRef<THREE.Group>(null);
   const galvTex = useMemo(() => getGalvanizedSteelTextures(), []);
   const amberBeaconMat = useMemo(
     () =>
@@ -379,12 +514,24 @@ export const MechazillaTower: React.FC<MechazillaTowerProps> = ({
       }),
     [],
   );
+  const qdVentMat = useMemo(
+    () =>
+      new THREE.MeshBasicMaterial({
+        color: '#e6f4ff',
+        transparent: true,
+        opacity: 0.34,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      }),
+    [],
+  );
 
   useEffect(() => {
     return () => {
       amberBeaconMat.dispose();
+      qdVentMat.dispose();
     };
-  }, [amberBeaconMat]);
+  }, [amberBeaconMat, qdVentMat]);
 
   const struts = useMemo<StrutTransform[]>(() => {
     const list: StrutTransform[] = [];
@@ -438,31 +585,82 @@ export const MechazillaTower: React.FC<MechazillaTowerProps> = ({
 
   useFrame(({ clock }) => {
     const t = clock.getElapsedTime();
+    const live = getLiveSnapshot();
+    const liveCarriageY = live.carriageY;
+
     if (beaconRef.current) {
       beaconRef.current.emissiveIntensity = Math.sin(t * 3.5) > 0.15 ? 3.2 : 0.25;
     }
     amberBeaconMat.emissiveIntensity = 1.15 + Math.sin(t * 2.4) * 0.65;
+
+    // 1. Imperatively sync Chopsticks carriage Y and 4 taut steel hoist/tension cables at 60-144 FPS
+    if (carriageGroupRef.current) {
+      carriageGroupRef.current.position.y = liveCarriageY;
+    }
+
+    const carriageTopY = liveCarriageY + 4.8;
+    const upperLen = Math.max(1.0, CROWN_SHEAVE_Y - carriageTopY);
+    const upperMidY = carriageTopY + upperLen * 0.5;
+    if (upperCableLRef.current) {
+      upperCableLRef.current.position.y = upperMidY;
+      upperCableLRef.current.scale.y = upperLen;
+    }
+    if (upperCableRRef.current) {
+      upperCableRRef.current.position.y = upperMidY;
+      upperCableRRef.current.scale.y = upperLen;
+    }
+
+    const carriageBotY = Math.max(DRAWWORKS_DRUM_Y + 0.8, liveCarriageY - 7.4);
+    const lowerLen = Math.max(0.8, carriageBotY - DRAWWORKS_DRUM_Y);
+    const lowerMidY = DRAWWORKS_DRUM_Y + lowerLen * 0.5;
+    if (lowerCableLRef.current) {
+      lowerCableLRef.current.position.y = lowerMidY;
+      lowerCableLRef.current.scale.y = lowerLen;
+    }
+    if (lowerCableRRef.current) {
+      lowerCableRRef.current.position.y = lowerMidY;
+      lowerCableRRef.current.scale.y = lowerLen;
+    }
+
+    // Rotate crown sheaves & ground drawworks drum proportionally to carriage travel
+    if (crownSheavesRef.current) {
+      crownSheavesRef.current.children.forEach((child) => {
+        child.rotation.z = liveCarriageY * 0.65;
+      });
+    }
+    if (drawworksDrumRef.current) {
+      drawworksDrumRef.current.rotation.y = liveCarriageY * 0.85;
+    }
+
+    // 2. Articulated Ship Quick Disconnect (SQD) Swing Arm (y = 90m)
+    // Standby (!hasLaunched): hugs Starship side with cryo frost vent
+    // PAD_IGNITION (t = 0..4s): smoothly swings open 75° away from rocket & stays retracted during flight/catch
+    let qdOpen = 1.0;
+    if (!live.hasLaunched) {
+      qdOpen = 0.0;
+    } else if (live.phase === 'PAD_IGNITION') {
+      qdOpen = THREE.MathUtils.smoothstep(live.time, 0.0, 4.0);
+    }
+    if (qdArmRef.current) {
+      qdArmRef.current.rotation.y = THREE.MathUtils.lerp(QD_CLOSED_RAD, QD_OPEN_RAD, qdOpen);
+    }
+
+    const ventStrength = Math.max(0, 1 - qdOpen * 1.6);
+    if (qdVentGroupRef.current) {
+      qdVentGroupRef.current.visible = ventStrength > 0.02;
+      if (ventStrength > 0.02) {
+        const billow = 0.88 + Math.sin(t * 2.8) * 0.16;
+        qdVentGroupRef.current.scale.set(billow, 0.92 + Math.cos(t * 2.1) * 0.12, billow);
+      }
+    }
+    qdVentMat.opacity = ventStrength * (0.28 + Math.sin(t * 3.4) * 0.06);
   });
-
-  const shockDepress = THREE.MathUtils.clamp(snapshot.shockCompressionY, 0, 2.2);
-  const shockStress = THREE.MathUtils.clamp(snapshot.shockForceMN / 6.5, 0, 1);
-
-  const shockRailColor = useMemo(() => {
-    const c = new THREE.Color('#8e9aa8'); // machined cushioned steel catch pad
-    c.lerp(new THREE.Color('#ea580c'), shockStress); // heated orange under high catch load
-    return c;
-  }, [shockStress]);
 
   if (!visible) return null;
 
   const carriageY = snapshot.carriageY;
   const clampProgress = THREE.MathUtils.clamp(snapshot.clampProgress, 0, 1);
   const openRad = (1 - clampProgress) * MAX_OPEN_RAD;
-
-  const hoistCableLen = Math.max(
-    2,
-    SIM_CONSTANTS.TOWER_HEIGHT - 2 - (carriageY + 5.5),
-  );
 
   // Compute exact dynamic hydraulic piston rod endpoints pinned to each pivoting truss arm
   const computeArmLugPos = (side: -1 | 1): [number, number, number] => {
@@ -597,27 +795,176 @@ export const MechazillaTower: React.FC<MechazillaTowerProps> = ({
           />
         </mesh>
 
-        {/* Folded Quick Disconnect (QD) Umbilical Arm */}
-        <group position={[TOWER_HALF_W + 0.8, 76, -5.8]} rotation={[0, 0.45, 0]}>
-          <mesh position={[4.5, 0, 0]} castShadow>
-            <boxGeometry args={[9, 1.4, 1.2]} />
-            <meshStandardMaterial color="#8f9aa6" metalness={0.58} roughness={0.36} />
+        {/* ===================== ARTICULATED SHIP QUICK DISCONNECT (SQD) SWING ARM (y = 90m) ===================== */}
+        <group
+          ref={qdArmRef}
+          position={[TOWER_HALF_W + 0.6, QD_ARM_Y, -4.2]}
+          rotation={[0, QD_CLOSED_RAD, 0]}
+        >
+          {/* Heavy Vertical Pivot Hinge Column */}
+          <mesh castShadow>
+            <cylinderGeometry args={[0.55, 0.55, 3.4, 12]} />
+            <meshStandardMaterial color="#3c4552" metalness={0.74} roughness={0.34} />
           </mesh>
+
+          {/* Upper & Lower Steel Lattice Boom Chords */}
+          {[-0.75, 0.75].map((cy) =>
+            [-0.48, 0.48].map((cz) => (
+              <mesh
+                key={`qd-chord-${cy}-${cz}`}
+                position={[QD_ARM_LEN * 0.5, cy, cz]}
+                rotation={[0, 0, Math.PI / 2]}
+                castShadow
+              >
+                <cylinderGeometry args={[0.11, 0.11, QD_ARM_LEN, 8]} />
+                <meshStandardMaterial
+                  color="#7f8b98"
+                  map={galvTex?.map}
+                  metalness={0.68}
+                  roughness={0.42}
+                />
+              </mesh>
+            )),
+          )}
+
+          {/* Lattice Vertical & Diagonal Cross-Bracing Bays */}
+          {[1.4, 3.0, 4.6, 6.2, 7.8, 9.4].map((bx, idx) => (
+            <group key={`qd-bay-${idx}`} position={[bx, 0, 0]}>
+              <mesh position={[0, 0, -0.48]}>
+                <boxGeometry args={[0.14, 1.5, 0.14]} />
+                <meshStandardMaterial color="#677380" metalness={0.66} roughness={0.44} />
+              </mesh>
+              <mesh position={[0, 0, 0.48]}>
+                <boxGeometry args={[0.14, 1.5, 0.14]} />
+                <meshStandardMaterial color="#677380" metalness={0.66} roughness={0.44} />
+              </mesh>
+              <mesh position={[0, 0.75, 0]}>
+                <boxGeometry args={[0.14, 0.14, 1.0]} />
+                <meshStandardMaterial color="#677380" metalness={0.66} roughness={0.44} />
+              </mesh>
+              <mesh position={[0, -0.75, 0]}>
+                <boxGeometry args={[0.14, 0.14, 1.0]} />
+                <meshStandardMaterial color="#677380" metalness={0.66} roughness={0.44} />
+              </mesh>
+            </group>
+          ))}
+
+          {/* Twin Insulated Stainless Cryogenic Propellant Feedlines */}
+          {[-0.22, 0.22].map((pz) => (
+            <mesh
+              key={`qd-pipe-${pz}`}
+              position={[QD_ARM_LEN * 0.5, 0.05, pz]}
+              rotation={[0, 0, Math.PI / 2]}
+            >
+              <cylinderGeometry args={[0.14, 0.14, QD_ARM_LEN - 0.3, 10]} />
+              <meshStandardMaterial color="#d8e2ec" metalness={0.84} roughness={0.24} />
+            </mesh>
+          ))}
+
+          {/* Articulated Umbilical Claw / Quick Disconnect Hood at Arm Tip */}
+          <group position={[QD_ARM_LEN, 0, 0]}>
+            <mesh castShadow>
+              <boxGeometry args={[0.95, 1.85, 1.65]} />
+              <meshStandardMaterial color="#46505e" metalness={0.74} roughness={0.34} />
+            </mesh>
+            {/* Left & Right Curved Clamping Jaws hugging Starship */}
+            {([-1, 1] as const).map((jside) => (
+              <mesh
+                key={`qd-jaw-${jside}`}
+                position={[0.62, 0, jside * 0.72]}
+                rotation={[0, -jside * 0.35, 0]}
+                castShadow
+              >
+                <boxGeometry args={[1.05, 1.25, 0.24]} />
+                <meshStandardMaterial color="#96a3b0" metalness={0.78} roughness={0.28} />
+              </mesh>
+            ))}
+
+            {/* Subtle Cryo Frost Vent Plume in Standby (!hasLaunched) */}
+            <group ref={qdVentGroupRef} position={[0.55, -0.4, 0]}>
+              <mesh position={[0.3, -0.45, 0.2]} material={qdVentMat}>
+                <sphereGeometry args={[0.78, 10, 10]} />
+              </mesh>
+              <mesh position={[0.85, -1.05, 0.45]} material={qdVentMat}>
+                <sphereGeometry args={[1.15, 10, 10]} />
+              </mesh>
+              <mesh position={[1.45, -1.65, 0.65]} material={qdVentMat}>
+                <sphereGeometry args={[1.45, 10, 10]} />
+              </mesh>
+            </group>
+          </group>
         </group>
 
-        {/* Steel Hoist Cables from Crown to Carriage */}
-        <mesh position={[TOWER_HALF_W + 1.1, carriageY + 5.5 + hoistCableLen / 2, -2.2]}>
-          <cylinderGeometry args={[0.09, 0.09, hoistCableLen, 6]} />
-          <meshStandardMaterial color="#dce4ec" metalness={0.75} roughness={0.25} />
+        {/* ===================== CROWN PULLEY SHEAVES (y = 144m) & GROUND DRAWWORKS DRUM ===================== */}
+        <group ref={crownSheavesRef} position={[0, CROWN_SHEAVE_Y, 0]}>
+          {/* Front 2 Hoist Sheaves above Carriage & Back 2 Return Sheaves above Drawworks */}
+          {[
+            [TOWER_HALF_W + 1.1, -2.2],
+            [TOWER_HALF_W + 1.1, 2.2],
+            [TOWER_HALF_W - 1.4, -2.2],
+            [TOWER_HALF_W - 1.4, 2.2],
+          ].map(([sx, sz], idx) => (
+            <group key={`sheave-${idx}`} position={[sx, 0, sz]}>
+              <mesh rotation={[Math.PI / 2, 0, 0]} castShadow>
+                <cylinderGeometry args={[0.92, 0.92, 0.38, 16]} />
+                <meshStandardMaterial color="#3f4956" metalness={0.82} roughness={0.3} />
+              </mesh>
+              <mesh rotation={[Math.PI / 2, 0, 0]}>
+                <torusGeometry args={[0.88, 0.1, 8, 16]} />
+                <meshStandardMaterial color="#98a4b2" metalness={0.86} roughness={0.24} />
+              </mesh>
+            </group>
+          ))}
+        </group>
+
+        {/* Ground Drawworks Hoist Drum & Electric Winch Drive at Tower Pedestal Base */}
+        <group position={[TOWER_HALF_W - 1.4, DRAWWORKS_DRUM_Y, 0]}>
+          <mesh ref={drawworksDrumRef} rotation={[Math.PI / 2, 0, 0]} castShadow>
+            <cylinderGeometry args={[1.25, 1.25, 5.4, 18]} />
+            <meshStandardMaterial color="#4a5562" metalness={0.82} roughness={0.32} />
+          </mesh>
+          {/* Twin Industrial Winch Drive Housings */}
+          {([-1, 1] as const).map((mside) => (
+            <mesh key={`winch-${mside}`} position={[0, 0, mside * 3.35]} castShadow>
+              <boxGeometry args={[2.1, 2.2, 1.4]} />
+              <meshStandardMaterial color="#343d48" metalness={0.72} roughness={0.42} />
+            </mesh>
+          ))}
+        </group>
+
+        {/* 4 Dynamic Taut Steel Hoist & Tension Cables (imperatively scaled in useFrame as carriageY moves) */}
+        {/* Upper Hoist Cables: Crown Sheaves (y = 144m) -> Moving Carriage Top */}
+        <mesh ref={upperCableLRef} position={[TOWER_HALF_W + 1.1, 100, -2.2]}>
+          <cylinderGeometry args={[0.095, 0.095, 1, 6]} />
+          <meshStandardMaterial color="#dce4ec" metalness={0.82} roughness={0.22} />
         </mesh>
-        <mesh position={[TOWER_HALF_W + 1.1, carriageY + 5.5 + hoistCableLen / 2, 2.2]}>
-          <cylinderGeometry args={[0.09, 0.09, hoistCableLen, 6]} />
-          <meshStandardMaterial color="#dce4ec" metalness={0.75} roughness={0.25} />
+        <mesh ref={upperCableRRef} position={[TOWER_HALF_W + 1.1, 100, 2.2]}>
+          <cylinderGeometry args={[0.095, 0.095, 1, 6]} />
+          <meshStandardMaterial color="#dce4ec" metalness={0.82} roughness={0.22} />
         </mesh>
+        {/* Lower Tension Cables: Moving Carriage Bottom -> Ground Tension Base */}
+        <mesh ref={lowerCableLRef} position={[TOWER_HALF_W + 1.1, 40, -2.2]}>
+          <cylinderGeometry args={[0.085, 0.085, 1, 6]} />
+          <meshStandardMaterial color="#c6d0da" metalness={0.8} roughness={0.26} />
+        </mesh>
+        <mesh ref={lowerCableRRef} position={[TOWER_HALF_W + 1.1, 40, 2.2]}>
+          <cylinderGeometry args={[0.085, 0.085, 1, 6]} />
+          <meshStandardMaterial color="#c6d0da" metalness={0.8} roughness={0.26} />
+        </mesh>
+        {/* Continuous Return Lines from Crown Sheaves (y = 144m) down to Ground Drawworks Drum */}
+        {([-2.2, 2.2] as const).map((cz) => (
+          <mesh
+            key={`return-cable-${cz}`}
+            position={[TOWER_HALF_W - 1.4, (CROWN_SHEAVE_Y + DRAWWORKS_DRUM_Y) * 0.5, cz]}
+          >
+            <cylinderGeometry args={[0.085, 0.085, CROWN_SHEAVE_Y - DRAWWORKS_DRUM_Y, 6]} />
+            <meshStandardMaterial color="#b9c4cf" metalness={0.78} roughness={0.28} />
+          </mesh>
+        ))}
       </group>
 
       {/* ===================== SCISSOR-PIVOT LATTICE CHOPSTICKS CARRIAGE & ARMS ===================== */}
-      <group position={[0, carriageY, 0]}>
+      <group ref={carriageGroupRef} position={[0, carriageY, 0]}>
         {/* Structural Carriage Frame wrapping the tower +X face */}
         <group position={[SIM_CONSTANTS.TOWER_X, -2.15, 0]}>
           <mesh position={[5.8, 0, 0]} castShadow receiveShadow>
@@ -686,9 +1033,6 @@ export const MechazillaTower: React.FC<MechazillaTowerProps> = ({
             rotY={-side * openRad}
             armStruts={armStruts}
             galvTex={galvTex}
-            shockDepress={shockDepress}
-            shockStress={shockStress}
-            shockRailColor={shockRailColor}
             showAlignmentLasers={showAlignmentLasers}
             onSelectPart={onSelectPart}
           />

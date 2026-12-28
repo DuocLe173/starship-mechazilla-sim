@@ -147,37 +147,44 @@ void main() {
   vec2 ringPos = vec2(cos(angle), sin(angle));
 
   // Fast downward-scrolling 3D FBM fire turbulence (softer & wider in vacuum)
-  float turbScale = mix(uIsCore > 0.5 ? 1.85 : 2.4, 1.35, vac);
-  vec3 noiseCoord = vec3(ringPos * turbScale, vUv.y * mix(6.2, 3.8, vac) + uTime * mix(18.5, 13.0, vac));
+  float turbScale = mix(uIsCore > 0.5 ? 1.85 : 2.65, 1.35, vac);
+  vec3 noiseCoord = vec3(ringPos * turbScale, vUv.y * mix(6.4, 3.8, vac) + uTime * mix(19.5, 13.0, vac));
   float fbm = fbm3(noiseCoord);
 
-  // Secondary finer roaring streak layer
-  vec3 fineCoord = vec3(ringPos * 4.2, vUv.y * 11.0 + uTime * 27.0);
+  // Secondary finer roaring flame tongues for torn-edge outer shell
+  vec3 fineCoord = vec3(ringPos * 4.8, vUv.y * 12.5 + uTime * 29.0);
   float streaks = noise3D(fineCoord);
+  float tornEdge = smoothstep(0.18, 0.82, fbm * 0.62 + streaks * 0.38);
 
   // Smooth axial envelope: soft fade-in right at nozzle (no hard flat cap ring!)
   float nozzleFade = smoothstep(1.0, mix(0.92, 0.87, vac), vUv.y);
-  // Turbulent wispy feather-out toward the plume tail (more gossamer in vacuum)
-  float tailErosion = (fbm - 0.48) * mix(uIsCore > 0.5 ? 0.22 : 0.42, 0.52, vac);
+  // Turbulent torn-edge wispy feather-out toward the plume tail
+  float tailErosion = (fbm * 0.72 + streaks * 0.28 - 0.46) * mix(uIsCore > 0.5 ? 0.24 : 0.52, 0.54, vac);
   float tailFade = smoothstep(0.0, mix(0.46, 0.62, vac), vUv.y + tailErosion);
   float axialEnvelope = nozzleFade * tailFade;
 
-  // Crisp standing Methalox Mach Shock Diamonds along inner core at sea level (fades out cleanly in vacuum)
-  float machJitter = sin(uTime * 36.0) * 0.22 + cos(uTime * 58.0) * 0.10;
-  float machCoord = (1.0 - vUv.y) * 30.0 - machJitter;
-  float machNodePrimary = pow(0.5 + 0.5 * cos(machCoord), 11.0);
-  float machNodeHalo = pow(0.5 + 0.5 * cos(machCoord), 3.2) * 0.38;
+  // Sharp pulsing Methalox Mach Shock Diamonds along inner blue-white core (fades cleanly in vacuum)
+  float machJitter = sin(uTime * 38.0) * 0.24 + cos(uTime * 61.0) * 0.12;
+  float machPulse = 0.86 + 0.14 * sin(uTime * 46.0 + vUv.y * 9.0);
+  float machCoord = (1.0 - vUv.y) * 32.0 - machJitter;
+  float machNodePrimary = pow(0.5 + 0.5 * cos(machCoord), 13.0);
+  float machNodeHalo = pow(0.5 + 0.5 * cos(machCoord), 3.6) * 0.42;
   float machAtmoVis = smoothstep(0.16, 0.72, atmo);
-  float machEnvelope = smoothstep(0.18, 0.88, vUv.y) * smoothstep(0.99, 0.90, vUv.y) * machAtmoVis;
-  float machWave = (machNodePrimary + machNodeHalo) * machEnvelope;
-  float machBoost = machWave * (uIsCore > 0.5 ? 1.85 : 0.36);
+  float machEnvelope = smoothstep(0.16, 0.90, vUv.y) * smoothstep(0.99, 0.91, vUv.y) * machAtmoVis;
+  float machWave = (machNodePrimary + machNodeHalo) * machEnvelope * machPulse;
+  float machBoost = machWave * (uIsCore > 0.5 ? 2.15 : 0.32);
 
-  // Sea-level Blackbody Methalox Color Ramp (blue-white methane core -> solar gold -> fiery golden-orange)
-  float flicker = 0.93 + 0.07 * sin(uTime * 52.0 + vUv.y * 12.0);
-  vec3 colNozzle = vec3(1.96, 2.24, 2.92);  // Blinding blue-white methane throat
-  vec3 colMid    = vec3(2.46, 1.80, 0.90);  // Intense solar white-gold
-  vec3 colOuter  = vec3(2.12, 0.78, 0.14);  // Roaring golden-orange outer fire
-  vec3 colTail   = vec3(1.38, 0.36, 0.05);  // Ember wisps
+  // Layer 1 (Core): Sharp Blue-White Methalox Core (#d8f3ff -> #ffffff)
+  // Layer 2 (Outer): Turbulent Torn-Edge Golden-Orange Fire Shell
+  float flicker = 0.93 + 0.07 * sin(uTime * 54.0 + vUv.y * 12.0);
+  vec3 coreHot    = vec3(2.55, 2.68, 2.95);  // Pure incandescent white throat (#ffffff)
+  vec3 coreBlue   = vec3(1.65, 2.28, 2.85);  // Sharp Methalox blue-white (#d8f3ff)
+  vec3 coreTail   = vec3(1.95, 1.55, 0.95);  // Warm golden-white core tail
+
+  vec3 outerHot   = vec3(2.38, 1.92, 1.12);  // Blazing white-gold inner fire
+  vec3 outerMid   = vec3(2.24, 1.02, 0.18);  // Vivid golden-orange fire shell
+  vec3 outerDeep  = vec3(1.88, 0.54, 0.07);  // Torn-edge fiery orange-amber
+  vec3 outerTail  = vec3(1.24, 0.26, 0.03);  // Ember tips
 
   // High-Altitude SpaceX Vacuum Ionized Plume Palette (cyan-white throat -> electric violet-blue -> luminous magenta-violet bloom)
   vec3 vacNozzle = vec3(2.15, 2.42, 3.10);  // Incandescent cyan-white ionized throat
@@ -188,9 +195,15 @@ void main() {
   // Temperature parameter along plume + turbulence modulation
   float heat = clamp(vUv.y * 0.92 + (fbm - 0.5) * 0.38 + (uIsCore > 0.5 ? 0.30 : 0.0), 0.0, 1.0);
 
-  vec3 atmoColor = mix(colTail, colOuter, smoothstep(0.08, 0.42, heat));
-  atmoColor = mix(atmoColor, colMid, smoothstep(0.42, 0.76, heat));
-  atmoColor = mix(atmoColor, colNozzle, smoothstep(0.76, 0.98, heat));
+  vec3 atmoColor;
+  if (uIsCore > 0.5) {
+    atmoColor = mix(coreTail, coreBlue, smoothstep(0.15, 0.58, heat));
+    atmoColor = mix(atmoColor, coreHot, smoothstep(0.58, 0.96, heat));
+  } else {
+    atmoColor = mix(outerTail, outerDeep, smoothstep(0.06, 0.34, heat));
+    atmoColor = mix(atmoColor, outerMid, smoothstep(0.34, 0.68, heat));
+    atmoColor = mix(atmoColor, outerHot, smoothstep(0.68, 0.96, heat));
+  }
 
   vec3 vacColor = mix(vacTail, vacOuter, smoothstep(0.08, 0.42, heat));
   vacColor = mix(vacColor, vacMid, smoothstep(0.42, 0.74, heat));
@@ -203,21 +216,21 @@ void main() {
   float colorBlend = smoothstep(0.08, 0.92, vac);
   vec3 color = mix(atmoColor, vacColor, colorBlend) * flicker;
 
-  // Add crisp incandescent blue-white Mach shock diamond standing nodes at sea level
-  vec3 machColor = vec3(1.92, 2.22, 3.05);
+  // Add crisp incandescent blue-white Methalox Mach shock diamond standing nodes at sea level
+  vec3 machColor = vec3(1.85, 2.38, 3.15);
   color += machColor * machBoost * fresnel;
 
-  // Break up outer sheath with roaring longitudinal fire streaks (softer gaseous veil in vacuum)
+  // Break up outer sheath with roaring torn-edge fire tongues (softer gaseous veil in vacuum)
   float atmoDensity = uIsCore > 0.5
-    ? mix(0.78, 1.15, fbm)
-    : mix(0.42, 1.22, fbm * 0.68 + streaks * 0.32);
+    ? mix(0.82, 1.18, fbm)
+    : mix(0.28, 1.28, tornEdge);
   float vacDensity = mix(0.55, 1.05, fbm * 0.78 + streaks * 0.22);
   float fireDensity = mix(atmoDensity, vacDensity, vac);
 
   float throttleVis = smoothstep(0.01, 0.18, uThrottle);
   float vacAlphaSoft = mix(1.0, uIsCore > 0.5 ? 0.92 : 0.76, vac);
   float alpha = fresnel * axialEnvelope * fireDensity * uOpacity * vacAlphaSoft * throttleVis;
-  alpha = clamp(alpha + machBoost * fresnel * axialEnvelope * 0.45 * throttleVis, 0.0, 1.0);
+  alpha = clamp(alpha + machBoost * fresnel * axialEnvelope * 0.48 * throttleVis, 0.0, 1.0);
 
   if (alpha < 0.004) discard;
 
@@ -795,96 +808,161 @@ export const ShipExhaustFX: React.FC<ShipExhaustFXProps> = ({
 };
 
 /* ============================================================================
- * 3. SOFT FEATHERED BILLOWING CLOUD SHADER (Ground Smoke + Ascent Trail)
- * Custom Fresnel + 3D Noise cloud ShaderMaterial on instanced spheres so every
- * smoke puff has soft feathered sunlit cloud edges instead of hard golf balls!
+ * 3. SOFT TEXTURED CAMERA-FACING BILLBOARD SMOKE (3 TYPES, <= 110 INSTANCES)
+ *    + VELOCITY-STRETCHED INCANDESCENT OLM TRENCH SPARKS
+ *
+ * - ONE cached 128x128 painterly multi-puff cloud sprite CanvasTexture (zero hard edges)
+ * - Single InstancedMesh of PlaneGeometry(1, 1) facing camera.quaternion (1 draw call!)
+ * - 3 distinct realistic smoke layers (Total = 108 <= 110):
+ *     a. Standby Cryo Vent Mist (!hasLaunched): 22 cool pale blue-white LOX mist puffs
+ *     b. Pad Water Deluge Steam (PAD_IGNITION / early LIFTOFF / catch): 60 billowing puffs
+ *        tinted warm glowing orange-gold near flame core & cool sunlit white further out
+ *     c. High-Altitude Ascent Contrail (atmosphereFactor > 0.35): 26 slender crisp puffs
+ * - Plus 42 velocity-stretched incandescent OLM trench sparks shooting radially outward
  * ========================================================================== */
-const CLOUD_VERTEX_SHADER = /* glsl */ `
+let cachedCloudSpriteTexture: THREE.CanvasTexture | null = null;
+
+function getSoftCloudSpriteTexture(): THREE.CanvasTexture {
+  if (cachedCloudSpriteTexture) return cachedCloudSpriteTexture;
+
+  const size = 128;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+
+  if (ctx) {
+    ctx.clearRect(0, 0, size, size);
+
+    // 11 overlapping soft feathered radial puffs for painterly cloud silhouette (zero hard ring)
+    const puffs: Array<[number, number, number, number, number]> = [
+      // [cx, cy, radius, coreAlpha, warmLift]
+      [64, 62, 46, 0.34, 1.0],
+      [48, 56, 32, 0.30, 1.0],
+      [80, 58, 30, 0.28, 0.99],
+      [62, 44, 28, 0.28, 1.0],
+      [56, 76, 30, 0.24, 0.92],
+      [76, 74, 28, 0.22, 0.90],
+      [40, 68, 24, 0.20, 0.94],
+      [88, 66, 22, 0.18, 0.93],
+      [66, 52, 24, 0.26, 1.0],
+      [52, 48, 22, 0.22, 1.0],
+      [74, 48, 20, 0.20, 1.0],
+    ];
+
+    for (const [cx, cy, r, a, shade] of puffs) {
+      const grad = ctx.createRadialGradient(cx, cy, r * 0.08, cx, cy, r);
+      const hi = Math.round(255 * shade);
+      const mid = Math.round(244 * shade);
+      const lo = Math.round(224 * shade);
+      grad.addColorStop(0.0, `rgba(${hi},${hi},${hi},${a})`);
+      grad.addColorStop(0.45, `rgba(${mid},${mid},${mid},${(a * 0.65).toFixed(3)})`);
+      grad.addColorStop(0.78, `rgba(${lo},${lo},${lo},${(a * 0.18).toFixed(3)})`);
+      grad.addColorStop(1.0, `rgba(${lo},${lo},${lo},0.0)`);
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.arc(cx, cy, r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Soft radial mask so border pixels are guaranteed 0 alpha
+    ctx.globalCompositeOperation = 'destination-in';
+    const mask = ctx.createRadialGradient(64, 64, 26, 64, 64, 62);
+    mask.addColorStop(0.0, 'rgba(255,255,255,1.0)');
+    mask.addColorStop(0.72, 'rgba(255,255,255,0.82)');
+    mask.addColorStop(1.0, 'rgba(255,255,255,0.0)');
+    ctx.fillStyle = mask;
+    ctx.fillRect(0, 0, size, size);
+    ctx.globalCompositeOperation = 'source-over';
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.generateMipmaps = true;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  cachedCloudSpriteTexture = tex;
+  return tex;
+}
+
+const BILLBOARD_SMOKE_VERTEX_SHADER = /* glsl */ `
 #include <common>
 #include <logdepthbuf_pars_vertex>
 
-uniform float uTime;
+attribute float aAlpha;
 
-varying vec3 vNormalView;
-varying vec3 vViewDir;
-varying vec3 vWorldNormal;
-varying vec3 vLocalPos;
+varying vec2 vUv;
 varying vec3 vInstColor;
+varying float vAlpha;
 
 void main() {
-  vLocalPos = position;
+  vUv = uv;
+  vAlpha = aAlpha;
 
   #ifdef USE_INSTANCING_COLOR
     vInstColor = instanceColor;
   #else
-    vInstColor = vec3(0.96, 0.94, 0.91);
+    vInstColor = vec3(0.96, 0.96, 0.96);
   #endif
 
-  vec3 pos = position;
   vec4 mvPosition;
-
   #ifdef USE_INSTANCING
-    mat4 instMat = instanceMatrix;
-    mvPosition = modelViewMatrix * instMat * vec4(pos, 1.0);
-    mat3 normalInst = mat3(instMat);
-    vNormalView = normalize(normalMatrix * (normalInst * normal));
-    vWorldNormal = normalize(mat3(modelMatrix) * (normalInst * normal));
+    mvPosition = modelViewMatrix * instanceMatrix * vec4(position, 1.0);
   #else
-    mvPosition = modelViewMatrix * vec4(pos, 1.0);
-    vNormalView = normalize(normalMatrix * normal);
-    vWorldNormal = normalize(mat3(modelMatrix) * normal);
+    mvPosition = modelViewMatrix * vec4(position, 1.0);
   #endif
 
-  vViewDir = normalize(-mvPosition.xyz);
   gl_Position = projectionMatrix * mvPosition;
   #include <logdepthbuf_vertex>
 }
 `;
 
-const CLOUD_FRAGMENT_SHADER = /* glsl */ `
+const BILLBOARD_SMOKE_FRAGMENT_SHADER = /* glsl */ `
 #include <common>
 #include <logdepthbuf_pars_fragment>
 
-uniform float uTime;
-uniform float uBaseOpacity;
+uniform sampler2D uMap;
 
-varying vec3 vNormalView;
-varying vec3 vViewDir;
-varying vec3 vWorldNormal;
-varying vec3 vLocalPos;
+varying vec2 vUv;
 varying vec3 vInstColor;
-
-${GLSL_NOISE_3D}
+varying float vAlpha;
 
 void main() {
-  // Soft Fresnel edge feathering: outer rim smoothly dissolves to 0.0 alpha!
-  float ndotv = abs(dot(normalize(vNormalView), normalize(vViewDir)));
-  float softEdge = pow(clamp(ndotv, 0.0, 1.0), 1.85);
+  if (vAlpha <= 0.004) discard;
+  vec4 tex = texture2D(uMap, vUv);
+  float alpha = tex.a * vAlpha;
+  if (alpha <= 0.006) discard;
 
-  // Fast 1-octave volumetric cloud wisps (3x faster GPU fragment shader on integrated laptops!)
-  float puffNoise = noise3D(vLocalPos * 4.2 + vec3(0.0, -uTime * 0.45, uTime * 0.25));
-  float wispEdge = smoothstep(0.06, 0.68, softEdge * (0.68 + puffNoise * 0.62));
-
-  // Warm Boca Chica sunlight shading (bright sunlit top, soft warm-taupe/gray shadow underside)
-  vec3 sunDir = normalize(vec3(0.55, 0.78, 0.35));
-  float sunLit = dot(normalize(vWorldNormal), sunDir) * 0.5 + 0.5;
-  vec3 shadowTint = vInstColor * vec3(0.75, 0.72, 0.71);
-  vec3 highlightTint = vInstColor * vec3(1.06, 1.04, 1.00);
-  vec3 finalColor = mix(shadowTint, highlightTint, smoothstep(0.12, 0.86, sunLit + (puffNoise - 0.5) * 0.28));
-
-  float alpha = wispEdge * uBaseOpacity;
-  if (alpha < 0.01) discard;
+  // Subtle sunlit vertical shading across each painterly billboard puff
+  float sunGrad = mix(0.86, 1.06, smoothstep(0.12, 0.88, vUv.y));
+  vec3 color = tex.rgb * vInstColor * sunGrad;
 
   #include <logdepthbuf_fragment>
-  gl_FragColor = vec4(finalColor, alpha);
+  gl_FragColor = vec4(color, alpha);
 }
 `;
 
-const GROUND_SMOKE_COUNT = 68;
-const TRAIL_SMOKE_COUNT = 28;
+const CRYO_MIST_COUNT = 22;
+const DELUGE_STEAM_COUNT = 60;
+const CONTRAIL_COUNT = 26;
+const TOTAL_SMOKE_BILLBOARDS = CRYO_MIST_COUNT + DELUGE_STEAM_COUNT + CONTRAIL_COUNT; // 108 <= 110
+const OLM_SPARK_COUNT = 42;
 
-interface SmokeParticle {
-  layer: 'core_steam' | 'mid_billow' | 'outer_dust';
+interface CryoMistParticle {
+  source: 'skirt' | 'tank';
+  angle: number;
+  radius: number;
+  fallSpeed: number;
+  driftSpeed: number;
+  life: number;
+  maxLife: number;
+  baseScale: number;
+  rollSeed: number;
+}
+
+interface DelugeSteamParticle {
+  band: 'core' | 'mid' | 'outer';
   angle: number;
   radius: number;
   speed: number;
@@ -896,10 +974,20 @@ interface SmokeParticle {
   seed: number;
 }
 
-interface TrailParticle {
+interface ContrailParticle {
   offsetFrac: number;
   driftAngle: number;
   driftSpeed: number;
+  seed: number;
+}
+
+interface OlmSparkParticle {
+  angle: number;
+  speed: number;
+  upSpeed: number;
+  life: number;
+  maxLife: number;
+  width: number;
   seed: number;
 }
 
@@ -912,89 +1000,138 @@ export const GroundSmokePlume: React.FC<GroundSmokePlumeProps> = ({
   snapshot,
   visible,
 }) => {
-  const groundMeshRef = useRef<THREE.InstancedMesh>(null);
-  const trailMeshRef = useRef<THREE.InstancedMesh>(null);
+  const smokeMeshRef = useRef<THREE.InstancedMesh>(null);
+  const sparkMeshRef = useRef<THREE.InstancedMesh>(null);
   const padBounceLightRef = useRef<THREE.PointLight>(null);
+
   const dummy = useMemo(() => new THREE.Object3D(), []);
   const colorTmp = useMemo(() => new THREE.Color(), []);
+  const sparkVelTmp = useMemo(() => new THREE.Vector3(), []);
+  const sparkUpAxis = useMemo(() => new THREE.Vector3(0, 1, 0), []);
+  const sparkQuatTmp = useMemo(() => new THREE.Quaternion(), []);
 
-  const groundCloudMat = useMemo(
-    () =>
-      new THREE.ShaderMaterial({
-        vertexShader: CLOUD_VERTEX_SHADER,
-        fragmentShader: CLOUD_FRAGMENT_SHADER,
-        uniforms: {
-          uTime: { value: 0 },
-          uBaseOpacity: { value: 0.84 },
-        },
-        transparent: true,
-        depthWrite: false,
-      }),
-    [],
-  );
+  // Per-instance alpha buffer for smooth billboard opacity fading
+  const alphaArray = useMemo(() => new Float32Array(TOTAL_SMOKE_BILLBOARDS), []);
+  const smokeGeometry = useMemo(() => {
+    const geom = new THREE.PlaneGeometry(1, 1);
+    geom.setAttribute('aAlpha', new THREE.InstancedBufferAttribute(alphaArray, 1));
+    return geom;
+  }, [alphaArray]);
 
-  const trailCloudMat = useMemo(
-    () =>
-      new THREE.ShaderMaterial({
-        vertexShader: CLOUD_VERTEX_SHADER,
-        fragmentShader: CLOUD_FRAGMENT_SHADER,
-        uniforms: {
-          uTime: { value: 0 },
-          uBaseOpacity: { value: 0.72 },
-        },
-        transparent: true,
-        depthWrite: false,
-      }),
-    [],
-  );
-
-  useEffect(() => {
-    return () => {
-      groundCloudMat.dispose();
-      trailCloudMat.dispose();
-    };
-  }, [groundCloudMat, trailCloudMat]);
-
-  const groundParticles = useMemo<SmokeParticle[]>(() => {
-    const list: SmokeParticle[] = [];
-    for (let i = 0; i < GROUND_SMOKE_COUNT; i++) {
-      const layer: SmokeParticle['layer'] =
-        i < 24 ? 'core_steam' : i < 48 ? 'mid_billow' : 'outer_dust';
-      const a = (i / GROUND_SMOKE_COUNT) * Math.PI * 2 + (i % 11) * 0.23;
-      const isCore = layer === 'core_steam';
-      const isOuter = layer === 'outer_dust';
-      list.push({
-        layer,
-        angle: a,
-        radius: isCore ? 2 + (i % 9) * 1.15 : isOuter ? 6.5 + (i % 15) * 2.0 : 3.8 + (i % 13) * 1.6,
-        speed: isCore ? 17 + (i % 11) * 2.3 : isOuter ? 31 + (i % 13) * 3.6 : 23 + (i % 12) * 3.0,
-        y: isCore ? 2.4 + (i % 6) * 1.35 : isOuter ? 1.6 + (i % 5) * 1.05 : 2.8 + (i % 7) * 1.55,
-        vy: isCore ? 3.5 + (i % 6) * 0.9 : isOuter ? 1.5 + (i % 5) * 0.6 : 2.6 + (i % 6) * 0.8,
-        life: (i / GROUND_SMOKE_COUNT) * 3.8,
-        maxLife: isCore ? 2.3 + (i % 6) * 0.28 : isOuter ? 3.4 + (i % 8) * 0.38 : 2.9 + (i % 7) * 0.34,
-        baseScale: isCore ? 12.6 + (i % 6) * 2.9 : isOuter ? 16.5 + (i % 7) * 3.8 : 14.5 + (i % 7) * 3.4,
-        seed: i * 1.37,
-      });
-    }
-    return list;
+  const smokeMaterial = useMemo(() => {
+    const spriteTex = getSoftCloudSpriteTexture();
+    return new THREE.ShaderMaterial({
+      vertexShader: BILLBOARD_SMOKE_VERTEX_SHADER,
+      fragmentShader: BILLBOARD_SMOKE_FRAGMENT_SHADER,
+      uniforms: {
+        uMap: { value: spriteTex },
+      },
+      transparent: true,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
   }, []);
 
-  const trailParticles = useMemo<TrailParticle[]>(() => {
-    return Array.from({ length: TRAIL_SMOKE_COUNT }, (_, i) => ({
-      offsetFrac: i / TRAIL_SMOKE_COUNT,
+  useEffect(() => {
+    const sMesh = smokeMeshRef.current;
+    if (sMesh) {
+      colorTmp.setRGB(0.95, 0.97, 1.0);
+      dummy.position.set(0, -600, 0);
+      dummy.scale.setScalar(0.001);
+      dummy.updateMatrix();
+      for (let i = 0; i < TOTAL_SMOKE_BILLBOARDS; i++) {
+        sMesh.setMatrixAt(i, dummy.matrix);
+        sMesh.setColorAt(i, colorTmp);
+        alphaArray[i] = 0;
+      }
+      sMesh.instanceMatrix.needsUpdate = true;
+      if (sMesh.instanceColor) sMesh.instanceColor.needsUpdate = true;
+    }
+
+    const spMesh = sparkMeshRef.current;
+    if (spMesh) {
+      colorTmp.setRGB(1.2, 0.85, 0.35);
+      dummy.position.set(0, -600, 0);
+      dummy.scale.setScalar(0.001);
+      dummy.updateMatrix();
+      for (let i = 0; i < OLM_SPARK_COUNT; i++) {
+        spMesh.setMatrixAt(i, dummy.matrix);
+        spMesh.setColorAt(i, colorTmp);
+      }
+      spMesh.instanceMatrix.needsUpdate = true;
+      if (spMesh.instanceColor) spMesh.instanceColor.needsUpdate = true;
+    }
+
+    return () => {
+      smokeGeometry.dispose();
+      smokeMaterial.dispose();
+    };
+  }, [smokeGeometry, smokeMaterial, alphaArray, dummy, colorTmp]);
+
+  // 1. Standby Cryo Vent Mist particles (22)
+  const cryoParticles = useMemo<CryoMistParticle[]>(() => {
+    return Array.from({ length: CRYO_MIST_COUNT }, (_, i) => ({
+      source: i < 15 ? 'skirt' : 'tank',
+      angle: (i / CRYO_MIST_COUNT) * Math.PI * 2 + (i % 5) * 0.31,
+      radius: i < 15 ? 4.2 + (i % 6) * 0.95 : 4.6 + (i % 4) * 0.55,
+      fallSpeed: 1.8 + (i % 5) * 0.55,
+      driftSpeed: 1.4 + (i % 7) * 0.45,
+      life: (i / CRYO_MIST_COUNT) * 4.5,
+      maxLife: 3.8 + (i % 5) * 0.48,
+      baseScale: i < 15 ? 8.5 + (i % 5) * 2.2 : 6.2 + (i % 4) * 1.5,
+      rollSeed: i * 1.618,
+    }));
+  }, []);
+
+  // 2. Pad Water Deluge Steam particles (60)
+  const delugeParticles = useMemo<DelugeSteamParticle[]>(() => {
+    return Array.from({ length: DELUGE_STEAM_COUNT }, (_, i) => {
+      const band: DelugeSteamParticle['band'] =
+        i < 22 ? 'core' : i < 44 ? 'mid' : 'outer';
+      const isCore = band === 'core';
+      const isOuter = band === 'outer';
+      return {
+        band,
+        angle: (i / DELUGE_STEAM_COUNT) * Math.PI * 2 + (i % 11) * 0.21,
+        radius: isCore ? 2.4 + (i % 7) * 1.1 : isOuter ? 7.0 + (i % 12) * 1.8 : 4.2 + (i % 10) * 1.4,
+        speed: isCore ? 22 + (i % 9) * 2.6 : isOuter ? 38 + (i % 11) * 3.4 : 29 + (i % 10) * 3.0,
+        y: isCore ? 2.2 + (i % 5) * 1.2 : isOuter ? 1.8 + (i % 5) * 1.0 : 2.6 + (i % 6) * 1.4,
+        vy: isCore ? 3.2 + (i % 5) * 0.85 : isOuter ? 1.8 + (i % 5) * 0.6 : 2.5 + (i % 5) * 0.75,
+        life: (i / DELUGE_STEAM_COUNT) * 3.2,
+        maxLife: isCore ? 2.1 + (i % 5) * 0.24 : isOuter ? 3.2 + (i % 6) * 0.34 : 2.7 + (i % 6) * 0.28,
+        baseScale: isCore ? 13.5 + (i % 5) * 2.8 : isOuter ? 19.5 + (i % 6) * 3.8 : 16.5 + (i % 6) * 3.2,
+        seed: i * 1.37,
+      };
+    });
+  }, []);
+
+  // 3. High-Altitude Ascent Contrail particles (26)
+  const contrailParticles = useMemo<ContrailParticle[]>(() => {
+    return Array.from({ length: CONTRAIL_COUNT }, (_, i) => ({
+      offsetFrac: i / CONTRAIL_COUNT,
       driftAngle: (i * 2.39996) % (Math.PI * 2),
-      driftSpeed: 1.8 + (i % 6) * 0.9,
+      driftSpeed: 1.0 + (i % 5) * 0.45,
       seed: i * 1.73,
     }));
   }, []);
 
-  useFrame(({ clock }, rawDelta) => {
+  // 4. Velocity-Stretched Incandescent OLM Trench Sparks (42)
+  const olmSparks = useMemo<OlmSparkParticle[]>(() => {
+    return Array.from({ length: OLM_SPARK_COUNT }, (_, i) => ({
+      angle: (i / OLM_SPARK_COUNT) * Math.PI * 2 + ((i * 19) % 100) * 0.008,
+      speed: 42 + ((i * 37) % 100) * 0.58,
+      upSpeed: 6 + ((i * 53) % 100) * 0.22,
+      life: (i / OLM_SPARK_COUNT) * 1.3,
+      maxLife: 0.75 + ((i * 29) % 100) * 0.009,
+      width: 0.14 + ((i * 17) % 100) * 0.0014,
+      seed: i * 2.13,
+    }));
+  }, []);
+
+  useFrame(({ clock, camera }, rawDelta) => {
     const dt = Math.min(rawDelta, 0.05);
     const t = clock.getElapsedTime();
     const liveSnap = getLiveSnapshot();
-
-    groundCloudMat.uniforms.uTime.value = t;
-    trailCloudMat.uniforms.uTime.value = t;
 
     // -------- Dynamic Pad / Tower / Hull Firelight Bounce PointLight --------
     const bounceLight = padBounceLightRef.current;
@@ -1039,6 +1176,7 @@ export const GroundSmokePlume: React.FC<GroundSmokePlumeProps> = ({
       bounceLight.intensity = THREE.MathUtils.clamp(activeThrust * 28.0 * flicker, 0, 28);
     }
 
+    const inAtmo = visible && liveSnap.atmosphereFactor >= 0.35;
     const isPadOrLiftoff =
       liveSnap.phase === 'PAD_IGNITION' || liveSnap.phase === 'LIFTOFF_ASCENT';
     const isCatchPhase =
@@ -1046,32 +1184,81 @@ export const GroundSmokePlume: React.FC<GroundSmokePlumeProps> = ({
       liveSnap.phase === 'SHIP_CATCH' ||
       liveSnap.phase === 'SHIP_BELLYFLOP_FLIP';
 
-    // -------- A. 68-INSTANCE SOFT BILLOWING GROUND SMOKE & WATER DELUGE STEAM --------
-    const gMesh = groundMeshRef.current;
-    if (gMesh) {
-      let emissionStrength = 0;
+    // -------- UNIFIED 108-INSTANCE SOFT BILLBOARD SMOKE (3 REALISTIC TYPES) --------
+    const sMesh = smokeMeshRef.current;
+    if (sMesh) {
+      // --- Type A (0..21): Standby Cryo Vent Mist (!hasLaunched) ---
+      const showCryo = inAtmo && !liveSnap.hasLaunched;
+      const windX = THREE.MathUtils.clamp(liveSnap.currentWindMs * 0.45, 0.8, 7.5);
+
+      for (let i = 0; i < CRYO_MIST_COUNT; i++) {
+        const p = cryoParticles[i];
+        p.life += dt;
+        if (p.life >= p.maxLife) {
+          p.life = 0;
+        }
+
+        if (!showCryo) {
+          alphaArray[i] = 0;
+          dummy.position.set(0, -600, 0);
+          dummy.scale.setScalar(0.001);
+          dummy.updateMatrix();
+          sMesh.setMatrixAt(i, dummy.matrix);
+          continue;
+        }
+
+        const u = p.life / p.maxLife;
+        const startY = p.source === 'skirt' ? 23.5 : 74.0;
+        const radial = p.radius + u * p.driftSpeed * 4.4;
+        const px = Math.cos(p.angle) * radial + u * windX * 3.8;
+        const pz = Math.sin(p.angle) * radial + Math.sin(t * 0.45 + p.rollSeed) * 1.4;
+        // Heavy cold LOX mist sinks lazily downward around skirt & OLM legs
+        const py = Math.max(1.8, startY - u * p.fallSpeed * (p.source === 'skirt' ? 9.5 : 14.0));
+
+        const env = Math.sin(u * Math.PI);
+        const sc = p.baseScale * (0.68 + u * 1.25);
+
+        dummy.position.set(px, py, pz);
+        dummy.quaternion.copy(camera.quaternion);
+        dummy.rotateZ(p.rollSeed + u * 0.55);
+        dummy.scale.set(sc * 1.22, sc * 0.88, 1);
+        dummy.updateMatrix();
+        sMesh.setMatrixAt(i, dummy.matrix);
+
+        // Cool pale blue-white heavy LOX mist
+        colorTmp.setRGB(
+          THREE.MathUtils.lerp(0.84, 0.92, u),
+          THREE.MathUtils.lerp(0.93, 0.97, u),
+          THREE.MathUtils.lerp(1.0, 0.99, u),
+        );
+        sMesh.setColorAt(i, colorTmp);
+        alphaArray[i] = env * (p.source === 'skirt' ? 0.52 : 0.36);
+      }
+
+      // --- Type B (22..81): Pad Water Deluge Steam ---
+      let delugeStrength = 0;
       let delugeBoost = 0;
       let originX = 0;
       let originZ = 0;
       let warmCoreTint = false;
 
-      if (visible && liveSnap.atmosphereFactor >= 0.35) {
+      if (inAtmo && liveSnap.hasLaunched) {
         if (isPadOrLiftoff) {
           const altFade = THREE.MathUtils.clamp(
             1 - (liveSnap.booster.pos.y - 22) / 245,
             0,
             1,
           );
-          const earlyLiftoffDeluge =
+          const earlyDeluge =
             liveSnap.phase === 'PAD_IGNITION'
-              ? Math.max(liveSnap.waterDelugeIntensity, 0.78)
-              : Math.max(liveSnap.waterDelugeIntensity, altFade * 0.92);
-          delugeBoost = earlyLiftoffDeluge;
-          emissionStrength = Math.max(
-            earlyLiftoffDeluge * 1.12,
-            liveSnap.booster.throttle * altFade * 1.08,
+              ? Math.max(liveSnap.waterDelugeIntensity, 0.82)
+              : Math.max(liveSnap.waterDelugeIntensity, altFade * 0.94);
+          delugeBoost = earlyDeluge;
+          delugeStrength = Math.max(
+            earlyDeluge * 1.14,
+            liveSnap.booster.throttle * altFade * 1.1,
           );
-          warmCoreTint = liveSnap.booster.throttle > 0.18;
+          warmCoreTint = liveSnap.booster.throttle > 0.14;
         } else if (isCatchPhase) {
           const activeVeh =
             liveSnap.focusVehicle === 'SHIP' ? liveSnap.ship : liveSnap.booster;
@@ -1081,7 +1268,7 @@ export const GroundSmokePlume: React.FC<GroundSmokePlumeProps> = ({
             activeVeh.throttle > 0.04
           ) {
             const prox = THREE.MathUtils.clamp(1 - activeVeh.pos.y / 125, 0, 1);
-            emissionStrength = activeVeh.throttle * prox * 0.95;
+            delugeStrength = activeVeh.throttle * prox * 0.96;
             originX = activeVeh.pos.x;
             originZ = activeVeh.pos.z;
             warmCoreTint = true;
@@ -1089,153 +1276,229 @@ export const GroundSmokePlume: React.FC<GroundSmokePlumeProps> = ({
         }
       }
 
-      for (let i = 0; i < GROUND_SMOKE_COUNT; i++) {
-        const p = groundParticles[i];
-        p.life += dt * (0.88 + emissionStrength * 1.12);
+      for (let i = 0; i < DELUGE_STEAM_COUNT; i++) {
+        const idx = CRYO_MIST_COUNT + i;
+        const p = delugeParticles[i];
+        p.life += dt * (0.9 + delugeStrength * 1.15);
 
         if (p.life >= p.maxLife) {
           p.life = 0;
-          p.radius = p.layer === 'core_steam'
-            ? 2.0 + ((p.seed * 13.7) % 4.8)
-            : 3.8 + ((p.seed * 17.3) % 8.2);
-          p.y = p.layer === 'outer_dust'
-            ? 1.5 + ((p.seed * 5.3) % 2.6)
-            : 2.3 + ((p.seed * 7.1) % 4.0);
+          p.radius = p.band === 'core'
+            ? 2.2 + ((p.seed * 13.7) % 4.5)
+            : 4.0 + ((p.seed * 17.3) % 7.8);
+          p.y = p.band === 'outer'
+            ? 1.8 + ((p.seed * 5.3) % 2.5)
+            : 2.4 + ((p.seed * 7.1) % 3.8);
         }
 
-        if (emissionStrength <= 0.02) {
+        if (delugeStrength <= 0.02) {
+          alphaArray[idx] = 0;
           dummy.position.set(0, -600, 0);
           dummy.scale.setScalar(0.001);
           dummy.updateMatrix();
-          gMesh.setMatrixAt(i, dummy.matrix);
+          sMesh.setMatrixAt(idx, dummy.matrix);
           continue;
         }
 
-        const tNorm = p.life / p.maxLife;
-        const delugeOutward = 1.0 + delugeBoost * 0.42;
-        const radialBoost =
-          (p.layer === 'outer_dust' ? 1.62 : p.layer === 'core_steam' ? 1.05 : 1.35) *
-          delugeOutward;
+        const u = p.life / p.maxLife;
+        const horizShoot = 1.0 + delugeBoost * 0.48;
+        const bandMult = p.band === 'outer' ? 1.58 : p.band === 'core' ? 1.02 : 1.32;
+        // Shoots horizontally out of the OLM flame trench then curls upward
         const radialDist =
-          p.radius + tNorm * p.speed * radialBoost * (1.22 + emissionStrength * 2.15);
-        const riseBoost = p.layer === 'core_steam' ? 1.42 : p.layer === 'outer_dust' ? 0.70 : 1.12;
+          p.radius + Math.pow(u, 0.85) * p.speed * bandMult * horizShoot * (1.15 + delugeStrength * 1.95);
+        const riseMult = p.band === 'core' ? 1.32 : p.band === 'outer' ? 0.72 : 1.05;
         const curlY =
           p.y +
-          tNorm * p.vy * riseBoost * (3.4 + emissionStrength * 5.6) +
-          Math.pow(tNorm, 1.9) * (isPadOrLiftoff ? 32 : 14) * riseBoost;
+          u * p.vy * riseMult * (2.6 + delugeStrength * 4.4) +
+          Math.pow(u, 2.15) * (isPadOrLiftoff ? 28 : 13) * riseMult;
 
-        const x = originX + Math.cos(p.angle) * radialDist;
-        const z = originZ + Math.sin(p.angle) * radialDist;
+        const px = originX + Math.cos(p.angle) * radialDist;
+        const pz = originZ + Math.sin(p.angle) * radialDist;
 
-        const envelope = Math.sin(tNorm * Math.PI);
-        const rawScale =
-          p.baseScale *
-          (0.76 + tNorm * 1.75) *
-          Math.max(0.01, envelope) *
-          (0.84 + emissionStrength * 0.78);
-        const scale = THREE.MathUtils.clamp(rawScale, 0.01, 54);
+        const env = Math.sin(u * Math.PI);
+        const sc = THREE.MathUtils.clamp(
+          p.baseScale * (0.72 + u * 1.85) * (0.85 + delugeStrength * 0.65),
+          1.0,
+          62,
+        );
 
-        dummy.position.set(x, curlY, z);
-        dummy.rotation.set(p.seed + tNorm * 0.65, p.angle, tNorm * 0.45);
+        dummy.position.set(px, curlY, pz);
+        dummy.quaternion.copy(camera.quaternion);
+        dummy.rotateZ(p.seed + u * (i % 2 === 0 ? 0.85 : -0.85));
         dummy.scale.set(
-          scale * (p.layer === 'outer_dust' ? 1.2 : 1.04),
-          scale * (p.layer === 'outer_dust' ? 0.7 : 0.85),
-          scale * (p.layer === 'outer_dust' ? 1.2 : 1.04),
+          sc * (p.band === 'outer' ? 1.32 : 1.14),
+          sc * (p.band === 'outer' ? 0.82 : 0.96),
+          1,
         );
         dummy.updateMatrix();
-        gMesh.setMatrixAt(i, dummy.matrix);
+        sMesh.setMatrixAt(idx, dummy.matrix);
 
-        // Multi-layered sunlit palette: bright white deluge steam -> warm fire-lit billows -> light-taupe outer dust
-        if (p.layer === 'core_steam') {
-          if (warmCoreTint && tNorm < 0.30) {
-            colorTmp.setRGB(1.0, 0.89, 0.70); // warm fire-lit inner steam
-          } else {
-            const r = THREE.MathUtils.lerp(0.995, 0.95, tNorm);
-            const g = THREE.MathUtils.lerp(0.995, 0.945, tNorm);
-            const b = THREE.MathUtils.lerp(0.99, 0.935, tNorm);
-            colorTmp.setRGB(r, g, b); // bright sunlit white deluge steam
-          }
-        } else if (p.layer === 'mid_billow') {
-          if (warmCoreTint && tNorm < 0.22) {
-            colorTmp.setRGB(0.99, 0.87, 0.69);
-          } else {
-            const r = THREE.MathUtils.lerp(0.97, 0.89, tNorm);
-            const g = THREE.MathUtils.lerp(0.95, 0.85, tNorm);
-            const b = THREE.MathUtils.lerp(0.92, 0.80, tNorm);
-            colorTmp.setRGB(r, g, b); // warm cream billows
-          }
-        } else {
-          const r = THREE.MathUtils.lerp(0.90, 0.80, tNorm);
-          const g = THREE.MathUtils.lerp(0.85, 0.74, tNorm);
-          const b = THREE.MathUtils.lerp(0.78, 0.66, tNorm);
-          colorTmp.setRGB(r, g, b); // light-taupe Boca Chica dust skirt
-        }
-        gMesh.setColorAt(i, colorTmp);
+        // Dynamic radial thermal lighting: glowing orange-gold near flame core -> cool white further out
+        const coreGlowFactor = warmCoreTint
+          ? THREE.MathUtils.clamp(1 - radialDist / 38, 0, 1) * (1 - u * 0.65)
+          : 0;
+        const coolR = p.band === 'outer' ? 0.92 : 0.97;
+        const coolG = p.band === 'outer' ? 0.93 : 0.98;
+        const coolB = p.band === 'outer' ? 0.95 : 1.0;
+
+        colorTmp.setRGB(
+          THREE.MathUtils.lerp(coolR, 1.08, coreGlowFactor),
+          THREE.MathUtils.lerp(coolG, 0.72, coreGlowFactor),
+          THREE.MathUtils.lerp(coolB, 0.36, coreGlowFactor),
+        );
+        sMesh.setColorAt(idx, colorTmp);
+        alphaArray[idx] = THREE.MathUtils.clamp(
+          env * (0.68 + delugeStrength * 0.22) * (p.band === 'outer' ? 0.78 : 0.92),
+          0,
+          0.92,
+        );
       }
 
-      gMesh.instanceMatrix.needsUpdate = true;
-      if (gMesh.instanceColor) {
-        gMesh.instanceColor.needsUpdate = true;
+      // --- Type C (82..107): High-Altitude Ascent Contrail (atmosphereFactor > 0.35) ---
+      const showContrail =
+        visible &&
+        liveSnap.hasLaunched &&
+        (liveSnap.phase === 'LIFTOFF_ASCENT' || liveSnap.phase === 'MAX_Q_SPACE') &&
+        liveSnap.atmosphereFactor > 0.35 &&
+        liveSnap.booster.throttle > 0.2 &&
+        liveSnap.booster.pos.y > 32;
+
+      const atmoTrailFade = THREE.MathUtils.smoothstep(liveSnap.atmosphereFactor, 0.35, 0.58);
+
+      for (let i = 0; i < CONTRAIL_COUNT; i++) {
+        const idx = CRYO_MIST_COUNT + DELUGE_STEAM_COUNT + i;
+        if (!showContrail) {
+          alphaArray[idx] = 0;
+          dummy.position.set(0, -600, 0);
+          dummy.scale.setScalar(0.001);
+          dummy.updateMatrix();
+          sMesh.setMatrixAt(idx, dummy.matrix);
+          continue;
+        }
+
+        const tp = contrailParticles[i];
+        const age = (tp.offsetFrac + t * 0.46) % 1;
+        const maxColLen = Math.min(260, Math.max(24, liveSnap.booster.pos.y - 6));
+        const dropDist = 28 + age * maxColLen;
+
+        // Follow rocket pitch angle so contrail stretches cleanly behind ascending stack
+        const sinPitch = Math.sin(liveSnap.booster.pitch);
+        const cosPitch = Math.cos(liveSnap.booster.pitch);
+        const spread = 1.4 + age * 9.5 * (tp.driftSpeed * 0.45);
+        const px =
+          liveSnap.booster.pos.x +
+          sinPitch * dropDist +
+          Math.cos(tp.driftAngle + age * 1.6) * spread;
+        const py = Math.max(4, liveSnap.booster.pos.y - cosPitch * dropDist);
+        const pz =
+          liveSnap.booster.pos.z +
+          Math.sin(tp.driftAngle + age * 1.6) * spread;
+
+        // Crisp, slender white condensation trail
+        const sc = 5.4 + age * 13.5;
+        const env = Math.sin(age * Math.PI);
+
+        dummy.position.set(px, py, pz);
+        dummy.quaternion.copy(camera.quaternion);
+        dummy.rotateZ(tp.seed + age * 0.9);
+        dummy.scale.set(sc * 0.92, sc * 1.18, 1);
+        dummy.updateMatrix();
+        sMesh.setMatrixAt(idx, dummy.matrix);
+
+        // Warm exhaust reflection right near plume, crisp sunlit white condensation along trail
+        const nearPlume = THREE.MathUtils.clamp(1 - age / 0.18, 0, 1);
+        colorTmp.setRGB(
+          THREE.MathUtils.lerp(0.97, 1.04, nearPlume),
+          THREE.MathUtils.lerp(0.98, 0.86, nearPlume),
+          THREE.MathUtils.lerp(1.0, 0.66, nearPlume),
+        );
+        sMesh.setColorAt(idx, colorTmp);
+        alphaArray[idx] = env * 0.72 * atmoTrailFade;
+      }
+
+      sMesh.instanceMatrix.needsUpdate = true;
+      if (sMesh.instanceColor) {
+        sMesh.instanceColor.needsUpdate = true;
+      }
+      const alphaAttr = smokeGeometry.getAttribute('aAlpha') as THREE.InstancedBufferAttribute;
+      if (alphaAttr) {
+        alphaAttr.needsUpdate = true;
       }
     }
 
-    // -------- B. 28-INSTANCE ASCENDING EXHAUST SMOKE COLUMN (LIFTOFF_ASCENT) --------
-    const tMesh = trailMeshRef.current;
-    if (tMesh) {
-      const showTrail =
-        visible &&
-        liveSnap.phase === 'LIFTOFF_ASCENT' &&
-        liveSnap.atmosphereFactor >= 0.35 &&
-        liveSnap.booster.throttle > 0.2 &&
-        liveSnap.booster.pos.y > 26;
+    // -------- VELOCITY-STRETCHED INCANDESCENT OLM TRENCH SPARKS (42 INSTANCES) --------
+    const spMesh = sparkMeshRef.current;
+    if (spMesh) {
+      let sparkIntensity = 0;
+      if (inAtmo && liveSnap.hasLaunched && isPadOrLiftoff && liveSnap.booster.throttle > 0.15) {
+        const altFade = THREE.MathUtils.clamp(
+          1 - (liveSnap.booster.pos.y - 22) / 115,
+          0,
+          1,
+        );
+        sparkIntensity = liveSnap.booster.throttle * altFade;
+      }
 
-      for (let i = 0; i < TRAIL_SMOKE_COUNT; i++) {
-        if (!showTrail) {
+      for (let i = 0; i < OLM_SPARK_COUNT; i++) {
+        const sp = olmSparks[i];
+        sp.life += dt * (0.95 + sparkIntensity * 0.9);
+        if (sp.life >= sp.maxLife) {
+          sp.life = 0;
+        }
+
+        if (sparkIntensity <= 0.03) {
           dummy.position.set(0, -600, 0);
           dummy.scale.setScalar(0.001);
           dummy.updateMatrix();
-          tMesh.setMatrixAt(i, dummy.matrix);
+          spMesh.setMatrixAt(i, dummy.matrix);
           continue;
         }
 
-        const tp = trailParticles[i];
-        const age = (tp.offsetFrac + t * 0.42) % 1;
-        const maxColLen = Math.min(220, Math.max(20, liveSnap.booster.pos.y - 2));
-        const dropY = 26 + age * maxColLen;
-        const py = Math.max(4, liveSnap.booster.pos.y - dropY);
+        const u = sp.life / sp.maxLife;
+        const tAge = sp.life;
+        const horizSpeed = sp.speed * (0.75 + sparkIntensity * 0.55);
+        const vx = Math.cos(sp.angle) * horizSpeed;
+        const vz = Math.sin(sp.angle) * horizSpeed;
+        const vy = sp.upSpeed - 14.5 * tAge; // ballistic gravity arc
 
-        const spread = 2.5 + age * 14.5 * (tp.driftSpeed * 0.35);
-        const px = liveSnap.booster.pos.x + Math.cos(tp.driftAngle + age * 2.0) * spread;
-        const pz = liveSnap.booster.pos.z + Math.sin(tp.driftAngle + age * 2.0) * spread;
+        const px = Math.cos(sp.angle) * (4.5 + horizSpeed * tAge * (1 - u * 0.18));
+        const pz = Math.sin(sp.angle) * (4.5 + horizSpeed * tAge * (1 - u * 0.18));
+        const py = Math.max(1.2, 2.6 + sp.upSpeed * tAge - 7.25 * tAge * tAge);
 
-        const env = Math.sin(age * Math.PI);
-        const sc = (7.4 + age * 19.5) * Math.max(0.05, env);
+        sparkVelTmp.set(vx, vy, vz);
+        const speedMag = sparkVelTmp.length();
+        if (speedMag > 0.01) {
+          sparkVelTmp.divideScalar(speedMag);
+          sparkQuatTmp.setFromUnitVectors(sparkUpAxis, sparkVelTmp);
+        }
+
+        const fade = Math.sin(u * Math.PI) * sparkIntensity;
+        const streakLen = THREE.MathUtils.clamp(speedMag * 0.095 * (0.6 + fade * 0.6), 0.6, 7.5);
+        const w = sp.width * (0.55 + fade * 0.7);
 
         dummy.position.set(px, py, pz);
-        dummy.rotation.set(tp.seed + age, tp.driftAngle, age * 0.5);
-        dummy.scale.set(sc, sc * 0.88, sc);
+        dummy.quaternion.copy(sparkQuatTmp);
+        dummy.scale.set(w, streakLen, w);
         dummy.updateMatrix();
-        tMesh.setMatrixAt(i, dummy.matrix);
+        spMesh.setMatrixAt(i, dummy.matrix);
 
-        if (age < 0.2) {
-          colorTmp.setRGB(1.0, 0.89, 0.72);
-        } else {
-          const r = THREE.MathUtils.lerp(0.965, 0.875, age);
-          const g = THREE.MathUtils.lerp(0.953, 0.86, age);
-          const b = THREE.MathUtils.lerp(0.928, 0.83, age);
-          colorTmp.setRGB(r, g, b);
-        }
-        tMesh.setColorAt(i, colorTmp);
+        // Incandescent white-gold near trench -> fiery orange-red at outer tips
+        colorTmp.setRGB(
+          THREE.MathUtils.lerp(1.4, 1.05, u),
+          THREE.MathUtils.lerp(1.15, 0.42, u),
+          THREE.MathUtils.lerp(0.68, 0.1, u),
+        );
+        spMesh.setColorAt(i, colorTmp);
       }
 
-      tMesh.instanceMatrix.needsUpdate = true;
-      if (tMesh.instanceColor) {
-        tMesh.instanceColor.needsUpdate = true;
+      spMesh.instanceMatrix.needsUpdate = true;
+      if (spMesh.instanceColor) {
+        spMesh.instanceColor.needsUpdate = true;
       }
     }
   });
 
-  const showAtmoSmoke = visible && snapshot.atmosphereFactor >= 0.35;
+  const showAtmoFX = visible && snapshot.atmosphereFactor >= 0.35;
 
   return (
     <group>
@@ -1249,26 +1512,30 @@ export const GroundSmokePlume: React.FC<GroundSmokePlumeProps> = ({
         decay={1.6}
       />
 
-      {/* 68-instance Soft Fresnel-Feathered Billowing Ground Smoke & Deluge Steam */}
+      {/* Unified 108-instance Soft Textured Camera-Facing Billboard Smoke (Cryo Mist + Deluge Steam + Contrail) */}
       <instancedMesh
-        ref={groundMeshRef}
-        visible={showAtmoSmoke}
-        args={[undefined, undefined, GROUND_SMOKE_COUNT]}
-        material={groundCloudMat}
+        ref={smokeMeshRef}
+        visible={showAtmoFX}
+        args={[smokeGeometry, smokeMaterial, TOTAL_SMOKE_BILLBOARDS]}
         frustumCulled={false}
-      >
-        <sphereGeometry args={[0.5, 16, 12]} />
-      </instancedMesh>
+      />
 
-      {/* 28-instance Soft Fresnel-Feathered Ascending Smoke Column (Total = 96 <= 96) */}
+      {/* 42-instance Velocity-Stretched Incandescent OLM Trench Sparks */}
       <instancedMesh
-        ref={trailMeshRef}
-        visible={showAtmoSmoke}
-        args={[undefined, undefined, TRAIL_SMOKE_COUNT]}
-        material={trailCloudMat}
+        ref={sparkMeshRef}
+        visible={showAtmoFX}
+        args={[undefined, undefined, OLM_SPARK_COUNT]}
         frustumCulled={false}
       >
-        <sphereGeometry args={[0.5, 14, 10]} />
+        <boxGeometry args={[1, 1, 1]} />
+        <meshBasicMaterial
+          color="#ffffff"
+          transparent
+          opacity={0.95}
+          blending={THREE.AdditiveBlending}
+          depthWrite={false}
+          toneMapped={false}
+        />
       </instancedMesh>
     </group>
   );

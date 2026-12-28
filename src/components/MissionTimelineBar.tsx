@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Play,
   Pause,
@@ -12,6 +12,11 @@ import {
   Orbit,
   Rocket,
   Satellite,
+  Focus,
+  Flame,
+  Clapperboard,
+  ChevronUp,
+  Layers,
 } from 'lucide-react';
 import {
   MISSION_PHASES,
@@ -22,6 +27,7 @@ import {
   type VisualOptions,
 } from '../sim/types';
 import { rocketAudio } from '../audio/rocketAudio';
+import { useSimStore } from '../store/useSimStore';
 
 export interface MissionTimelineBarProps {
   snapshot: SimSnapshot;
@@ -35,20 +41,24 @@ export interface MissionTimelineBarProps {
   onLaunch: () => void;
 }
 
+type PopoverType = 'phase' | 'camera' | null;
+
 const TIME_SCALES = [0.5, 1, 2] as const;
 
 const CAMERA_ITEMS: Array<{
   mode: CameraMode;
   label: string;
-  keyHint: string;
+  keyHint?: string;
   icon: React.FC<{ className?: string }>;
 }> = [
-  { mode: 'overview', label: 'Tổng quát', keyHint: '1', icon: Globe },
-  { mode: 'chopsticks', label: 'Cánh tay', keyHint: '2', icon: Crosshair },
-  { mode: 'booster_onboard', label: 'Thân tàu', keyHint: '3', icon: Video },
-  { mode: 'flap_cam', label: 'Cánh tà', keyHint: '4', icon: Wind },
+  { mode: 'overview', label: 'Toàn cảnh', keyHint: '1', icon: Globe },
+  { mode: 'chopsticks', label: 'Đôi đũa', keyHint: '2', icon: Crosshair },
+  { mode: 'booster_onboard', label: 'Thân tên lửa', keyHint: '3', icon: Video },
+  { mode: 'flap_cam', label: 'Cánh lướt', keyHint: '4', icon: Wind },
   { mode: 'tower_top', label: 'Đỉnh tháp', keyHint: '5', icon: TowerControl },
-  { mode: 'return_cam', label: 'Trở về', keyHint: '6', icon: ArrowDownToLine },
+  { mode: 'return_cam', label: 'Góc trở về', keyHint: '6', icon: ArrowDownToLine },
+  { mode: 'telephoto', label: 'Ống kính xa', icon: Focus },
+  { mode: 'engine_bay', label: 'Đuôi động cơ', icon: Flame },
   { mode: 'free', label: 'Tự do', keyHint: '7', icon: Orbit },
 ];
 
@@ -63,66 +73,156 @@ function clamp01(v: number): number {
 }
 
 /**
- * SpaceX broadcast circular SVG arc dial gauge (240 deg sweep)
+ * Compact SpaceX broadcast circular SVG arc dial gauge (240 deg sweep)
+ * Adaptive crystal-clear Apple Liquid Glass in daylight & smoked glass in night/space
  */
 const CircularDialGauge: React.FC<{
   label: string;
   value: string;
   unit: string;
   progress: number;
+  arcColor: string;
+  needleColor: string;
+  unitClassName: string;
+  valueClassName?: string;
+  isDarkSky: boolean;
   size?: number;
-}> = ({ label, value, unit, progress, size = 76 }) => {
-  const r = 30;
-  const cx = 38;
-  const cy = 38;
+}> = ({
+  label,
+  value,
+  unit,
+  progress,
+  arcColor,
+  needleColor,
+  unitClassName,
+  valueClassName,
+  isDarkSky,
+  size = 60,
+}) => {
+  const r = 23.5;
+  const cx = 30;
+  const cy = 30;
+  const clamped = clamp01(progress);
   const circumference = 2 * Math.PI * r;
   const sweepFraction = 240 / 360;
   const arcLength = circumference * sweepFraction;
-  const filledLength = arcLength * clamp01(progress);
+  const filledLength = arcLength * clamped;
+
+  // Needle tip geometry along the 240 deg sweep (start at 150 deg)
+  const angleRad = ((150 + clamped * 240) * Math.PI) / 180;
+  const cosA = Math.cos(angleRad);
+  const sinA = Math.sin(angleRad);
+  const innerX = cx + cosA * (r - 3.6);
+  const innerY = cy + sinA * (r - 3.6);
+  const outerX = cx + cosA * (r + 2.0);
+  const outerY = cy + sinA * (r + 2.0);
+  const tipX = cx + cosA * r;
+  const tipY = cy + sinA * r;
+
+  const resolvedValueClass =
+    valueClassName ?? (isDarkSky ? 'text-white' : 'text-slate-950');
 
   return (
     <div
-      className="relative flex shrink-0 flex-col items-center justify-center"
+      className={`relative flex shrink-0 flex-col items-center justify-center rounded-full border ${
+        isDarkSky
+          ? 'border-white/16 bg-slate-950/50 shadow-[inset_0_1px_2px_rgba(0,0,0,0.55)]'
+          : 'border-white/50 bg-white/25 shadow-[inset_0_1px_1px_rgba(255,255,255,0.68)]'
+      }`}
       style={{ width: size, height: size }}
     >
       <svg
-        viewBox="0 0 76 76"
+        viewBox="0 0 60 60"
         className="h-full w-full"
         aria-label={`${label}: ${value} ${unit}`}
       >
+        {/* Recessed track */}
         <circle
           cx={cx}
           cy={cy}
           r={r}
           fill="none"
-          stroke="rgba(255,255,255,0.14)"
-          strokeWidth="3.2"
+          stroke={isDarkSky ? 'rgba(148, 163, 184, 0.24)' : 'rgba(15, 23, 42, 0.16)'}
+          strokeWidth="3.3"
           strokeLinecap="round"
           strokeDasharray={`${arcLength} ${circumference}`}
           transform={`rotate(150 ${cx} ${cy})`}
         />
+
+        {/* Soft glow behind active arc */}
+        {clamped > 0.005 && (
+          <circle
+            cx={cx}
+            cy={cy}
+            r={r}
+            fill="none"
+            stroke={arcColor}
+            strokeOpacity={isDarkSky ? '0.36' : '0.24'}
+            strokeWidth="5.4"
+            strokeLinecap="round"
+            strokeDasharray={`${filledLength} ${circumference}`}
+            transform={`rotate(150 ${cx} ${cy})`}
+            style={{ transition: 'stroke-dasharray 140ms linear, stroke 200ms ease' }}
+          />
+        )}
+
+        {/* Vivid color-coded active arc */}
         <circle
           cx={cx}
           cy={cy}
           r={r}
           fill="none"
-          stroke="#ffffff"
-          strokeWidth="3.2"
+          stroke={arcColor}
+          strokeWidth="3.3"
           strokeLinecap="round"
           strokeDasharray={`${filledLength} ${circumference}`}
           transform={`rotate(150 ${cx} ${cy})`}
-          style={{ transition: 'stroke-dasharray 140ms linear' }}
+          style={{ transition: 'stroke-dasharray 140ms linear, stroke 200ms ease' }}
+        />
+
+        {/* High-contrast needle tick & tip marker */}
+        <circle
+          cx={tipX}
+          cy={tipY}
+          r="3.8"
+          fill={needleColor}
+          fillOpacity={isDarkSky ? '0.38' : '0.26'}
+        />
+        <line
+          x1={innerX}
+          y1={innerY}
+          x2={outerX}
+          y2={outerY}
+          stroke={needleColor}
+          strokeWidth="2.2"
+          strokeLinecap="round"
+        />
+        <circle
+          cx={tipX}
+          cy={tipY}
+          r="1.7"
+          fill="#ffffff"
+          stroke={needleColor}
+          strokeWidth="1.0"
         />
       </svg>
 
       <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center pt-1">
-        <span className="text-[8px] font-medium tracking-wider text-neutral-400 uppercase">
+        <span
+          className={`text-[7px] font-bold tracking-wider uppercase ${
+            isDarkSky ? 'text-slate-300/90' : 'text-slate-800'
+          }`}
+        >
           {label}
         </span>
-        <span className="font-mono-tech text-[13px] leading-tight font-semibold text-white tabular-nums">
+        <span
+          className={`font-mono-tech text-[11px] leading-tight font-bold tabular-nums ${
+            isDarkSky ? 'drop-shadow-[0_1px_2px_rgba(0,0,0,0.85)]' : ''
+          } ${resolvedValueClass}`}
+        >
           {value}
         </span>
-        <span className="font-mono-tech text-[9px] leading-none text-neutral-400">
+        <span className={`font-mono-tech text-[8px] leading-none font-bold ${unitClassName}`}>
           {unit}
         </span>
       </div>
@@ -131,85 +231,13 @@ const CircularDialGauge: React.FC<{
 };
 
 /**
- * Live 2D Vehicle Attitude Silhouette rotating smoothly with live pitch
- */
-const VehicleAttitudeIndicator: React.FC<{
-  focusVehicle: ActiveFocusVehicle;
-  pitchRad: number;
-}> = ({ focusVehicle, pitchRad }) => {
-  const pitchDeg = (-pitchRad * 180) / Math.PI;
-  const displayDeg = Math.round(Math.abs((pitchRad * 180) / Math.PI));
-
-  return (
-    <div
-      className="relative flex h-[72px] w-[62px] shrink-0 flex-col items-center justify-center rounded-2xl border border-white/14 bg-white/[0.04] shadow-[inset_0_1px_0_rgba(255,255,255,0.12)]"
-      title={`Góc nghiêng thân tàu: ${displayDeg}°`}
-    >
-      <svg viewBox="0 0 48 56" className="h-12 w-10 overflow-visible">
-        <line
-          x1="6"
-          y1="28"
-          x2="42"
-          y2="28"
-          stroke="rgba(255,255,255,0.14)"
-          strokeWidth="0.75"
-          strokeDasharray="2 2"
-        />
-        <g transform={`rotate(${pitchDeg.toFixed(1)} 24 28)`}>
-          {focusVehicle === 'STACK' && (
-            <>
-              <path
-                d="M24 5 C21.5 9 20.5 14 20.5 18 L20.5 25 L27.5 25 L27.5 18 C27.5 14 26.5 9 24 5 Z"
-                fill="#f8fafc"
-              />
-              <polygon points="20.5,10 18.2,14 20.5,14" fill="#cbd5e1" />
-              <polygon points="27.5,10 29.8,14 27.5,14" fill="#cbd5e1" />
-              <polygon points="20.5,20 17.8,24.5 20.5,24.5" fill="#cbd5e1" />
-              <polygon points="27.5,20 30.2,24.5 27.5,24.5" fill="#cbd5e1" />
-              <rect x="20.5" y="26" width="7" height="23" rx="0.8" fill="#d4d4d8" />
-              <rect x="17.8" y="27.5" width="2.4" height="2" fill="#a3a3a3" />
-              <rect x="27.8" y="27.5" width="2.4" height="2" fill="#a3a3a3" />
-            </>
-          )}
-
-          {focusVehicle === 'BOOSTER' && (
-            <>
-              <rect x="20" y="9" width="8" height="38" rx="1" fill="#e5e5e5" />
-              <rect x="20" y="9" width="8" height="3.2" fill="#737373" />
-              <rect x="16.5" y="13" width="3" height="2.6" fill="#a3a3a3" />
-              <rect x="28.5" y="13" width="3" height="2.6" fill="#a3a3a3" />
-              <rect x="21" y="47" width="6" height="2" fill="#a3a3a3" />
-            </>
-          )}
-
-          {focusVehicle === 'SHIP' && (
-            <>
-              <path
-                d="M24 8 C20.5 13 19.5 20 19.5 26 L19.5 46 L28.5 46 L28.5 26 C28.5 20 27.5 13 24 8 Z"
-                fill="#f8fafc"
-              />
-              <polygon points="19.5,15 16,21 19.5,21.5" fill="#d4d4d8" />
-              <polygon points="28.5,15 32,21 28.5,21.5" fill="#d4d4d8" />
-              <polygon points="19.5,35 15,45 19.5,45.5" fill="#d4d4d8" />
-              <polygon points="28.5,35 33,45 28.5,45.5" fill="#d4d4d8" />
-            </>
-          )}
-        </g>
-      </svg>
-      <span className="font-mono-tech -mt-1 text-[9px] text-neutral-300 tabular-nums">
-        {displayDeg}°
-      </span>
-    </div>
-  );
-};
-
-/**
- * SpaceX circular dot-matrix Raptor engine cluster graphic (33 Booster / 6 Ship)
+ * Compact SpaceX circular dot-matrix Raptor engine cluster graphic (33 Booster / 6 Ship)
  */
 const RaptorEngineClusterGraphic: React.FC<{
   focusVehicle: ActiveFocusVehicle;
   activeEngines: number;
-}> = ({ focusVehicle, activeEngines }) => {
+  isDarkSky: boolean;
+}> = ({ focusVehicle, activeEngines, isDarkSky }) => {
   const isShip = focusVehicle === 'SHIP';
 
   const boosterDots = useMemo(() => {
@@ -266,17 +294,21 @@ const RaptorEngineClusterGraphic: React.FC<{
 
   return (
     <div
-      className="flex shrink-0 items-center gap-2 rounded-2xl border border-white/14 bg-white/[0.04] px-2.5 py-1 shadow-[inset_0_1px_0_rgba(255,255,255,0.12)]"
+      className={`flex shrink-0 items-center gap-1.5 rounded-full border py-1 pr-2.5 pl-1.5 ${
+        isDarkSky
+          ? 'border-white/16 bg-slate-950/50 shadow-[inset_0_1px_2px_rgba(0,0,0,0.5)]'
+          : 'border-white/50 bg-white/25 shadow-[inset_0_1px_1px_rgba(255,255,255,0.68)]'
+      }`}
       title={`Cụm động cơ Raptor: ${activeEngines}/${totalEngines} đang hoạt động`}
     >
-      <svg viewBox="0 0 60 60" className="h-[60px] w-[60px]">
+      <svg viewBox="0 0 60 60" className="h-[46px] w-[46px]">
         <circle
           cx="30"
           cy="30"
           r="26"
-          fill="rgba(255,255,255,0.02)"
-          stroke="rgba(255,255,255,0.16)"
-          strokeWidth="1"
+          fill={isDarkSky ? 'rgba(15, 23, 42, 0.72)' : 'rgba(255, 255, 255, 0.38)'}
+          stroke={isDarkSky ? 'rgba(148, 163, 184, 0.28)' : 'rgba(15, 23, 42, 0.22)'}
+          strokeWidth="1.1"
         />
 
         {isShip
@@ -289,17 +321,33 @@ const RaptorEngineClusterGraphic: React.FC<{
                     <circle
                       cx={dot.x}
                       cy={dot.y}
-                      r={radius + 2}
-                      fill="rgba(196, 181, 253, 0.35)"
+                      r={radius + 2.4}
+                      fill={isDarkSky ? 'rgba(239, 68, 68, 0.48)' : 'rgba(234, 88, 12, 0.42)'}
                     />
                   )}
                   <circle
                     cx={dot.x}
                     cy={dot.y}
                     r={radius}
-                    fill={lit ? '#ffffff' : '#262626'}
-                    stroke={lit ? '#ddd6fe' : 'rgba(255,255,255,0.18)'}
-                    strokeWidth="0.8"
+                    fill={
+                      lit
+                        ? isDarkSky
+                          ? '#fb923c'
+                          : '#ea580c'
+                        : isDarkSky
+                          ? '#1e293b'
+                          : '#334155'
+                    }
+                    stroke={
+                      lit
+                        ? isDarkSky
+                          ? '#fef08a'
+                          : '#dc2626'
+                        : isDarkSky
+                          ? 'rgba(148, 163, 184, 0.38)'
+                          : '#1e293b'
+                    }
+                    strokeWidth={lit ? '1.0' : '0.85'}
                   />
                 </g>
               );
@@ -313,31 +361,65 @@ const RaptorEngineClusterGraphic: React.FC<{
                     <circle
                       cx={dot.x}
                       cy={dot.y}
-                      r={radius + 1.5}
-                      fill="rgba(196, 181, 253, 0.35)"
+                      r={radius + 1.8}
+                      fill={isDarkSky ? 'rgba(239, 68, 68, 0.48)' : 'rgba(234, 88, 12, 0.42)'}
                     />
                   )}
                   <circle
                     cx={dot.x}
                     cy={dot.y}
                     r={radius}
-                    fill={lit ? '#ffffff' : '#262626'}
-                    stroke={lit ? '#ddd6fe' : 'rgba(255,255,255,0.16)'}
-                    strokeWidth="0.6"
+                    fill={
+                      lit
+                        ? isDarkSky
+                          ? '#fb923c'
+                          : '#ea580c'
+                        : isDarkSky
+                          ? '#1e293b'
+                          : '#334155'
+                    }
+                    stroke={
+                      lit
+                        ? isDarkSky
+                          ? '#ef4444'
+                          : '#dc2626'
+                        : isDarkSky
+                          ? 'rgba(148, 163, 184, 0.36)'
+                          : '#1e293b'
+                    }
+                    strokeWidth={lit ? '0.85' : '0.7'}
                   />
                 </g>
               );
             })}
       </svg>
 
-      <div className="hidden flex-col justify-center sm:flex">
-        <span className="text-[9px] font-medium tracking-wider text-neutral-400 uppercase">
-          {isShip ? 'Starship' : 'Super Heavy'}
+      <div className="flex flex-col justify-center">
+        <span
+          className={`text-[8px] font-bold tracking-wider uppercase ${
+            isDarkSky ? 'text-slate-300/90' : 'text-slate-800'
+          }`}
+        >
+          {isShip ? 'Ship' : 'Booster'}
         </span>
-        <span className="font-mono-tech text-xs font-semibold text-white tabular-nums">
+        <span
+          className={`font-mono-tech text-[11px] font-bold tabular-nums ${
+            isDarkSky
+              ? `drop-shadow-[0_1px_2px_rgba(0,0,0,0.85)] ${
+                  activeEngines > 0 ? 'text-amber-300' : 'text-white'
+                }`
+              : 'text-slate-950'
+          }`}
+        >
           {activeEngines}/{totalEngines}
         </span>
-        <span className="text-[9px] text-neutral-400">Raptor</span>
+        <span
+          className={`text-[8px] font-bold ${
+            isDarkSky ? 'text-orange-300/90' : 'text-orange-700'
+          }`}
+        >
+          Raptor
+        </span>
       </div>
     </div>
   );
@@ -354,18 +436,64 @@ export const MissionTimelineBar: React.FC<MissionTimelineBarProps> = ({
   onChangeTimeScale,
   onLaunch,
 }) => {
+  const setVisuals = useSimStore((s) => s.setVisuals);
+  const [openPopover, setOpenPopover] = useState<PopoverType>(null);
+  const dockRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!openPopover) return;
+
+    const handlePointerDown = (event: PointerEvent) => {
+      if (dockRef.current && !dockRef.current.contains(event.target as Node)) {
+        setOpenPopover(null);
+      }
+    };
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setOpenPopover(null);
+      }
+    };
+
+    document.addEventListener('pointerdown', handlePointerDown);
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown);
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [openPopover]);
+
   const activeOrder = getPhaseOrder(snapshot.phase);
   const isStandby = !snapshot.hasLaunched;
+  const isDarkSky = visuals.timeOfDay === 'night' || snapshot.atmosphereFactor < 0.35;
+
+  const pillClass = isDarkSky ? 'liquid-glass-pill-dark' : 'liquid-glass-pill';
+  const activePillClass = isDarkSky
+    ? 'liquid-glass-active'
+    : 'liquid-glass-active-light';
+  const popoverClass = isDarkSky
+    ? 'liquid-glass-popover-dark'
+    : 'liquid-glass-popover';
+
+  const currentPhaseMeta = MISSION_PHASES.find((p) => p.id === snapshot.phase);
+  const currentPhaseLabel = isStandby
+    ? '01 · Sẵn sàng phóng'
+    : snapshot.phase === 'MISSION_COMPLETE'
+      ? '10 · Hoàn tất nhiệm vụ'
+      : snapshot.phase === 'ABORT_DIVERT'
+        ? 'Hủy bắt né tháp'
+        : currentPhaseMeta
+          ? `${String(currentPhaseMeta.order).padStart(2, '0')} · ${currentPhaseMeta.shortLabel}`
+          : '01 · Kích hoạt động cơ';
+
+  const activeCameraMeta =
+    CAMERA_ITEMS.find((c) => c.mode === cameraMode) ?? CAMERA_ITEMS[0];
+  const ActiveCameraIcon = activeCameraMeta.icon;
 
   const activeEngines =
     snapshot.focusVehicle === 'SHIP'
       ? snapshot.ship.activeEngines
       : snapshot.booster.activeEngines;
-
-  const activePitch =
-    snapshot.focusVehicle === 'SHIP'
-      ? snapshot.ship.pitch
-      : snapshot.booster.pitch;
 
   const isHighSpeed = snapshot.displaySpeedKmh >= 500;
   const speedValue = isHighSpeed
@@ -389,6 +517,7 @@ export const MissionTimelineBar: React.FC<MissionTimelineBarProps> = ({
 
   const gForceValue = snapshot.gForce.toFixed(1);
   const gForceProgress = clamp01(snapshot.gForce / 6);
+  const isHighG = snapshot.gForce > 2.5;
 
   const showStarlink =
     snapshot.phase === 'ORBIT_STARLINK' || snapshot.ship.deployedStarlinkCount > 0;
@@ -408,52 +537,51 @@ export const MissionTimelineBar: React.FC<MissionTimelineBarProps> = ({
   };
 
   return (
-    <div className="relative w-full">
+    <div className="@container pointer-events-none relative flex w-full justify-center px-2.5 pb-3 sm:px-4">
       {/* Pre-Launch Standby Liquid Glass Launch Pill (Bottom-Right Corner) */}
       {isStandby && (
-        <div className="pointer-events-none absolute right-5 bottom-full z-20 mb-4 flex justify-end">
+        <div className="pointer-events-none absolute right-4 bottom-full z-20 mb-3 flex justify-end sm:right-5">
           <button
             type="button"
             onClick={handleLaunchClick}
-            className="liquid-glass-cta pointer-events-auto inline-flex items-center gap-2.5 rounded-full px-6 py-2.5 text-xs font-bold tracking-[0.12em] text-white uppercase transition-all duration-200 ease-out hover:-translate-y-0.5 active:translate-y-0 active:scale-[0.94] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/80"
+            className="liquid-glass-cta pointer-events-auto inline-flex items-center gap-2.5 rounded-full px-6 py-2.5 text-xs font-bold tracking-[0.12em] text-white uppercase transition-all duration-200 ease-out hover:-translate-y-0.5 active:translate-y-0 active:scale-[0.94] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/85"
           >
-            <Rocket className="relative z-10 h-4 w-4 drop-shadow-[0_1px_4px_rgba(0,0,0,0.4)]" />
+            <Rocket className="relative z-10 h-4 w-4 drop-shadow-[0_1px_4px_rgba(0,0,0,0.45)]" />
             <span className="relative z-10">Bắt đầu phóng</span>
           </button>
         </div>
       )}
 
-      {/* Clean SpaceX Broadcast Bottom Bar */}
-      <footer
-        aria-label="Dòng thời gian nhiệm vụ và thông số bay"
-        className="w-full border-t border-white/12 bg-gradient-to-t from-black/88 via-neutral-950/78 to-neutral-950/55 px-3 py-2 backdrop-blur-xl sm:px-5"
+      {/* Compact Centered Floating Liquid Glass V5 Dock + Popovers */}
+      <div
+        ref={dockRef}
+        className="pointer-events-auto relative flex w-full max-w-[820px] flex-col items-center"
       >
-        <div className="flex items-center justify-between gap-3">
-          {/* Left Gauge Cluster: Speed & Altitude */}
-          <div className="hidden shrink-0 items-center gap-1.5 md:flex">
-            <CircularDialGauge
-              label="TỐC ĐỘ"
-              value={speedValue}
-              unit={speedUnit}
-              progress={speedProgress}
-            />
-            <CircularDialGauge
-              label="ĐỘ CAO"
-              value={altValue}
-              unit={altUnit}
-              progress={altProgress}
-            />
-          </div>
+        {/* Phase Selector Liquid Glass Popover (2-column grid of all 10 phases) */}
+        {openPopover === 'phase' && (
+          <div
+            role="dialog"
+            aria-label="Chọn giai đoạn nhiệm vụ"
+            className={`${popoverClass} absolute bottom-full left-1/2 z-30 mb-2.5 w-[min(92vw,520px)] -translate-x-1/2 rounded-2xl p-3`}
+          >
+            <div className="mb-2 flex items-center justify-between px-1">
+              <span
+                className={`text-[11px] font-bold tracking-wider uppercase ${
+                  isDarkSky ? 'text-slate-100' : 'text-slate-950'
+                }`}
+              >
+                10 giai đoạn nhiệm vụ
+              </span>
+              <span
+                className={`font-mono-tech text-[10px] font-medium ${
+                  isDarkSky ? 'text-slate-200/80' : 'text-slate-700'
+                }`}
+              >
+                Chọn để nhảy nhanh
+              </span>
+            </div>
 
-          {/* Center: 10-Phase Timeline + Compact Playback & 7-Camera Pill Row */}
-          <div className="flex min-w-0 flex-1 flex-col gap-2">
-            {/* 10-Phase Interactive Mission Timeline */}
-            <div className="relative flex items-center justify-between gap-1">
-              <div
-                className="pointer-events-none absolute top-1/2 right-2 left-2 h-px -translate-y-1/2 bg-white/14"
-                aria-hidden="true"
-              />
-
+            <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
               {MISSION_PHASES.map((phase) => {
                 const isCurrent = snapshot.phase === phase.id && snapshot.hasLaunched;
                 const isCompleted = snapshot.hasLaunched && activeOrder > phase.order;
@@ -466,48 +594,229 @@ export const MissionTimelineBar: React.FC<MissionTimelineBarProps> = ({
                     onClick={() => {
                       rocketAudio.unlock();
                       onJumpPhase(phase.id);
+                      setOpenPopover(null);
                     }}
-                    title={`${num}. ${phase.title}`}
-                    className={`group relative z-10 flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] transition-all duration-200 ease-out active:scale-[0.94] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-white/60 ${
+                    className={`flex items-center gap-2 rounded-xl px-2.5 py-2 text-left text-xs transition-all duration-200 ease-out active:scale-[0.96] focus-visible:outline-none focus-visible:ring-1 ${
                       isCurrent
-                        ? 'border-white bg-white text-neutral-950 shadow-[inset_0_1px_0_rgba(255,255,255,0.9),0_2px_10px_rgba(255,255,255,0.22)]'
+                        ? isDarkSky
+                          ? 'bg-white font-semibold text-slate-950 shadow-[inset_0_1px_0_rgba(255,255,255,1),0_6px_18px_rgba(255,255,255,0.24)] [text-shadow:none] focus-visible:ring-white/80'
+                          : 'bg-slate-900 font-semibold text-white shadow-[0_6px_18px_rgba(15,23,42,0.28)] focus-visible:ring-slate-900/80'
                         : isCompleted
-                          ? 'border-white/25 bg-neutral-950/90 text-neutral-200 hover:-translate-y-[0.5px] hover:border-white/45 hover:text-white'
-                          : 'border-white/14 bg-neutral-950/80 text-neutral-400 hover:-translate-y-[0.5px] hover:border-white/30 hover:text-neutral-200'
+                          ? isDarkSky
+                            ? 'border border-white/24 bg-white/[0.14] text-white hover:bg-white/[0.22] focus-visible:ring-white/80'
+                            : 'border border-white/60 bg-white/50 text-slate-950 hover:bg-white/70 focus-visible:ring-slate-900/70'
+                          : isDarkSky
+                            ? 'border border-white/14 bg-white/[0.06] text-slate-100 hover:border-white/30 hover:bg-white/[0.16] hover:text-white focus-visible:ring-white/80'
+                            : 'border border-white/45 bg-white/32 text-slate-900 hover:border-white/75 hover:bg-white/58 hover:text-slate-950 focus-visible:ring-slate-900/70'
                     }`}
                   >
                     <span
                       className={`h-1.5 w-1.5 shrink-0 rounded-full ${
                         isCurrent
-                          ? 'bg-neutral-950'
+                          ? isDarkSky
+                            ? 'bg-slate-950'
+                            : 'bg-white'
                           : isCompleted
-                            ? 'bg-white/75'
-                            : 'bg-neutral-600 group-hover:bg-neutral-400'
+                            ? isDarkSky
+                              ? 'bg-emerald-300'
+                              : 'bg-emerald-600'
+                            : isDarkSky
+                              ? 'bg-white/45'
+                              : 'bg-slate-600/60'
                       }`}
                     />
-                    <span className="font-mono-tech font-medium tabular-nums">{num}</span>
-                    <span
-                      className={`max-w-[96px] truncate ${
-                        isCurrent ? 'inline font-semibold text-neutral-950' : 'hidden 2xl:inline'
-                      }`}
-                    >
-                      {phase.shortLabel}
+                    <span className="font-mono-tech shrink-0 text-[11px] font-bold tabular-nums opacity-85">
+                      {num}
                     </span>
+                    <span className="truncate font-semibold">{phase.shortLabel}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
 
-                    {!isCurrent && (
-                      <span className="pointer-events-none absolute bottom-full left-1/2 mb-2 -translate-x-1/2 whitespace-nowrap rounded-full border border-white/18 bg-neutral-950/95 px-2.5 py-1 text-[11px] text-neutral-100 opacity-0 shadow-lg transition-opacity duration-150 group-hover:opacity-100 2xl:hidden">
-                        {num} · {phase.shortLabel}
+        {/* Camera Selector Liquid Glass Popover (3-column grid of all 9 cameras) */}
+        {openPopover === 'camera' && (
+          <div
+            role="dialog"
+            aria-label="Chọn góc nhìn camera"
+            className={`${popoverClass} absolute bottom-full left-1/2 z-30 mb-2.5 w-[min(92vw,460px)] -translate-x-1/2 rounded-2xl p-3`}
+          >
+            <div className="mb-2 flex items-center justify-between px-1">
+              <span
+                className={`text-[11px] font-bold tracking-wider uppercase ${
+                  isDarkSky ? 'text-slate-100' : 'text-slate-950'
+                }`}
+              >
+                9 góc máy theo dõi
+              </span>
+              <span
+                className={`font-mono-tech text-[10px] font-medium ${
+                  isDarkSky ? 'text-slate-200/80' : 'text-slate-700'
+                }`}
+              >
+                Phím tắt 1 đến 7
+              </span>
+            </div>
+
+            <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3">
+              {CAMERA_ITEMS.map(({ mode, label, keyHint, icon: Icon }) => {
+                const active = cameraMode === mode;
+                return (
+                  <button
+                    key={mode}
+                    type="button"
+                    onClick={() => {
+                      if (visuals.autoDirector) {
+                        setVisuals({ autoDirector: false });
+                      }
+                      onChangeCamera(mode);
+                      setOpenPopover(null);
+                    }}
+                    className={`flex items-center justify-between gap-1.5 rounded-xl px-2.5 py-2 text-left text-xs font-semibold transition-all duration-200 ease-out active:scale-[0.96] focus-visible:outline-none focus-visible:ring-1 ${
+                      active
+                        ? isDarkSky
+                          ? 'bg-white text-slate-950 shadow-[inset_0_1px_0_rgba(255,255,255,1),0_6px_18px_rgba(255,255,255,0.24)] [text-shadow:none] focus-visible:ring-white/80'
+                          : 'bg-slate-900 text-white shadow-[0_6px_18px_rgba(15,23,42,0.28)] focus-visible:ring-slate-900/80'
+                        : isDarkSky
+                          ? 'border border-white/16 bg-white/[0.07] text-slate-100 hover:border-white/32 hover:bg-white/[0.18] hover:text-white focus-visible:ring-white/80'
+                          : 'border border-white/45 bg-white/34 text-slate-900 hover:border-white/75 hover:bg-white/60 hover:text-slate-950 focus-visible:ring-slate-900/70'
+                    }`}
+                  >
+                    <span className="flex min-w-0 items-center gap-1.5">
+                      <Icon className="h-3.5 w-3.5 shrink-0" />
+                      <span className="truncate">{label}</span>
+                    </span>
+                    {keyHint && (
+                      <span
+                        className={`font-mono-tech shrink-0 text-[10px] ${
+                          active
+                            ? isDarkSky
+                              ? 'text-slate-600'
+                              : 'text-slate-300'
+                            : isDarkSky
+                              ? 'text-slate-300/75'
+                              : 'text-slate-600'
+                        }`}
+                      >
+                        {keyHint}
                       </span>
                     )}
                   </button>
                 );
               })}
             </div>
+          </div>
+        )}
 
-            {/* Compact Playback (Play/Pause, Reset, Speed) + 7-Camera Pill Switcher */}
-            <div className="flex flex-wrap items-center justify-center gap-2">
-              {/* Playback & Speed Pill Dock */}
-              <div className="pill-dock flex items-center gap-0.5">
+        {/* Compact Floating Translucent Liquid Glass Capsule */}
+        <footer
+          aria-label="Điều khiển nhiệm vụ và thông số bay"
+          className={`${
+            isDarkSky ? 'liquid-glass-bar-dark' : 'liquid-glass-bar'
+          } flex w-full items-center justify-between gap-2 rounded-3xl px-2.5 py-2 sm:gap-3 sm:rounded-full sm:px-3.5`}
+        >
+          {/* Left Compact Telemetry Gauges (Speed & Altitude) */}
+          <div className="hidden shrink-0 items-center gap-1.5 @3xl:flex">
+            <CircularDialGauge
+              label="TỐC ĐỘ"
+              value={speedValue}
+              unit={speedUnit}
+              progress={speedProgress}
+              arcColor={isDarkSky ? '#38bdf8' : '#0284c7'}
+              needleColor={isDarkSky ? '#f43f5e' : '#dc2626'}
+              unitClassName={isDarkSky ? 'text-sky-300' : 'text-sky-700'}
+              valueClassName={isDarkSky ? 'text-white' : 'text-slate-950'}
+              isDarkSky={isDarkSky}
+              size={58}
+            />
+            <CircularDialGauge
+              label="ĐỘ CAO"
+              value={altValue}
+              unit={altUnit}
+              progress={altProgress}
+              arcColor={isDarkSky ? '#34d399' : '#059669'}
+              needleColor={isDarkSky ? '#6ee7b7' : '#dc2626'}
+              unitClassName={isDarkSky ? 'text-emerald-300' : 'text-emerald-700'}
+              valueClassName={isDarkSky ? 'text-white' : 'text-slate-950'}
+              isDarkSky={isDarkSky}
+              size={58}
+            />
+          </div>
+
+          {/* Center Controls: Phase Popover + Camera Popover + Director + Playback */}
+          <div className="flex min-w-0 flex-1 flex-col items-center justify-center gap-1.5">
+            {/* Top Row: Two Sleek Popover Selectors + Director Pill */}
+            <div className="flex max-w-full flex-wrap items-center justify-center gap-1.5">
+              {/* Phase Selector Trigger */}
+              <button
+                type="button"
+                onClick={() =>
+                  setOpenPopover((prev) => (prev === 'phase' ? null : 'phase'))
+                }
+                aria-expanded={openPopover === 'phase'}
+                aria-haspopup="dialog"
+                title="Chọn giai đoạn nhiệm vụ"
+                className={`${
+                  openPopover === 'phase' ? activePillClass : pillClass
+                } h-7 max-w-[205px] px-2.5 text-[11px] font-semibold`}
+              >
+                <Layers className="h-3.5 w-3.5 shrink-0" />
+                <span className="truncate">{currentPhaseLabel}</span>
+                <ChevronUp
+                  className={`h-3.5 w-3.5 shrink-0 transition-transform duration-200 ${
+                    openPopover === 'phase' ? 'rotate-180' : ''
+                  }`}
+                />
+              </button>
+
+              {/* Camera Selector Trigger */}
+              <button
+                type="button"
+                onClick={() =>
+                  setOpenPopover((prev) => (prev === 'camera' ? null : 'camera'))
+                }
+                aria-expanded={openPopover === 'camera'}
+                aria-haspopup="dialog"
+                title="Chọn góc nhìn camera"
+                className={`${
+                  openPopover === 'camera' ? activePillClass : pillClass
+                } h-7 px-2.5 text-[11px] font-semibold`}
+              >
+                <ActiveCameraIcon className="h-3.5 w-3.5 shrink-0" />
+                <span className="truncate">{activeCameraMeta.label}</span>
+                <ChevronUp
+                  className={`h-3.5 w-3.5 shrink-0 transition-transform duration-200 ${
+                    openPopover === 'camera' ? 'rotate-180' : ''
+                  }`}
+                />
+              </button>
+
+              {/* Compact Auto Director Toggle */}
+              <button
+                type="button"
+                onClick={() => setVisuals({ autoDirector: !visuals.autoDirector })}
+                aria-pressed={visuals.autoDirector}
+                title="Tự động chuyển góc máy theo từng pha bay"
+                className={`${
+                  visuals.autoDirector ? activePillClass : pillClass
+                } h-7 px-2.5 text-[11px] font-semibold`}
+              >
+                <Clapperboard className="h-3.5 w-3.5 shrink-0" />
+                <span className="hidden @md:inline">Đạo diễn</span>
+              </button>
+            </div>
+
+            {/* Bottom Row: Compact Playback & Speed Controls */}
+            <div className="flex flex-wrap items-center justify-center gap-1.5">
+              <div
+                className={`flex shrink-0 items-center gap-0.5 rounded-full border p-0.5 ${
+                  isDarkSky
+                    ? 'border-white/18 bg-white/[0.08] shadow-[inset_0_1px_0_rgba(255,255,255,0.22)]'
+                    : 'border-white/48 bg-white/30 shadow-[inset_0_1px_0_rgba(255,255,255,0.68)]'
+                }`}
+              >
                 <button
                   type="button"
                   onClick={handlePlayPause}
@@ -525,12 +834,16 @@ export const MissionTimelineBar: React.FC<MissionTimelineBarProps> = ({
                         ? 'Tạm dừng · Phím P'
                         : 'Tiếp tục · Phím P'
                   }
-                  className="flex h-7 w-7 items-center justify-center rounded-full text-white transition-all duration-200 ease-out hover:bg-white/14 active:scale-[0.92] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-white/60"
+                  className={`flex h-6 w-6 items-center justify-center rounded-full transition-all duration-200 ease-out active:scale-[0.92] focus-visible:outline-none focus-visible:ring-1 ${
+                    isDarkSky
+                      ? 'text-white hover:bg-white/20 focus-visible:ring-white/80'
+                      : 'text-slate-950 hover:bg-white/50 focus-visible:ring-slate-900/70'
+                  }`}
                 >
                   {snapshot.isRunning && !isStandby ? (
-                    <Pause className="h-3.5 w-3.5" />
+                    <Pause className="h-3 w-3" />
                   ) : (
-                    <Play className="h-3.5 w-3.5 translate-x-[0.5px]" />
+                    <Play className="h-3 w-3 translate-x-[0.5px]" />
                   )}
                 </button>
 
@@ -539,12 +852,21 @@ export const MissionTimelineBar: React.FC<MissionTimelineBarProps> = ({
                   onClick={onReset}
                   aria-label="Chạy lại kịch bản"
                   title="Chạy lại từ đầu · Phím R"
-                  className="flex h-7 w-7 items-center justify-center rounded-full text-neutral-300 transition-all duration-200 ease-out hover:bg-white/14 hover:text-white active:scale-[0.92] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-white/60"
+                  className={`flex h-6 w-6 items-center justify-center rounded-full transition-all duration-200 ease-out active:scale-[0.92] focus-visible:outline-none focus-visible:ring-1 ${
+                    isDarkSky
+                      ? 'text-slate-100/90 hover:bg-white/20 hover:text-white focus-visible:ring-white/80'
+                      : 'text-slate-900 hover:bg-white/50 hover:text-slate-950 focus-visible:ring-slate-900/70'
+                  }`}
                 >
-                  <RotateCcw className="h-3.5 w-3.5" />
+                  <RotateCcw className="h-3 w-3" />
                 </button>
 
-                <span className="mx-0.5 h-3.5 w-px bg-white/14" aria-hidden="true" />
+                <span
+                  className={`mx-0.5 h-3 w-px ${
+                    isDarkSky ? 'bg-white/22' : 'bg-slate-900/20'
+                  }`}
+                  aria-hidden="true"
+                />
 
                 <div
                   className="flex items-center gap-0.5"
@@ -558,10 +880,14 @@ export const MissionTimelineBar: React.FC<MissionTimelineBarProps> = ({
                         key={scale}
                         type="button"
                         onClick={() => onChangeTimeScale(scale)}
-                        className={`font-mono-tech h-7 rounded-full px-2 text-[11px] font-medium transition-all duration-200 ease-out active:scale-[0.94] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-white/60 ${
+                        className={`font-mono-tech h-6 rounded-full px-2 text-[10px] font-bold transition-all duration-200 ease-out active:scale-[0.94] focus-visible:outline-none focus-visible:ring-1 ${
                           active
-                            ? 'bg-white text-neutral-950 shadow-[inset_0_1px_0_rgba(255,255,255,0.9)]'
-                            : 'text-neutral-300 hover:bg-white/12 hover:text-white'
+                            ? isDarkSky
+                              ? 'bg-white text-slate-950 shadow-[inset_0_1px_0_rgba(255,255,255,0.98)] [text-shadow:none] focus-visible:ring-white/80'
+                              : 'bg-slate-900 text-white shadow-[0_2px_8px_rgba(15,23,42,0.28)] focus-visible:ring-slate-900/70'
+                            : isDarkSky
+                              ? 'text-slate-100/90 hover:bg-white/18 hover:text-white focus-visible:ring-white/80'
+                              : 'text-slate-900 hover:bg-white/48 hover:text-slate-950 focus-visible:ring-slate-900/70'
                         }`}
                       >
                         {scale}x
@@ -571,37 +897,10 @@ export const MissionTimelineBar: React.FC<MissionTimelineBarProps> = ({
                 </div>
               </div>
 
-              {/* 7-Camera Tactile Pill Switcher */}
-              <div
-                className="pill-dock flex items-center gap-0.5"
-                role="group"
-                aria-label="Chuyển góc nhìn camera"
-              >
-                {CAMERA_ITEMS.map(({ mode, label, keyHint, icon: Icon }) => {
-                  const active = cameraMode === mode;
-                  return (
-                    <button
-                      key={mode}
-                      type="button"
-                      onClick={() => onChangeCamera(mode)}
-                      title={`Phím ${keyHint}: ${label}`}
-                      className={`flex h-7 items-center gap-1 rounded-full px-2.5 text-[11px] font-medium transition-all duration-200 ease-out active:scale-[0.94] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-white/60 ${
-                        active
-                          ? 'bg-white text-neutral-950 shadow-[inset_0_1px_0_rgba(255,255,255,0.9),0_2px_10px_rgba(255,255,255,0.2)]'
-                          : 'text-neutral-300 hover:bg-white/12 hover:text-white'
-                      }`}
-                    >
-                      <Icon className="h-3 w-3 shrink-0" />
-                      <span className="hidden lg:inline">{label}</span>
-                    </button>
-                  );
-                })}
-              </div>
-
               {showStarlink && (
-                <div className="pill-btn h-8 px-2.5 text-white">
+                <div className={`${pillClass} h-7 px-2.5`}>
                   <Satellite className="h-3 w-3" />
-                  <span className="font-mono-tech text-[11px] font-semibold tabular-nums">
+                  <span className="font-mono-tech text-[11px] font-bold tabular-nums">
                     {snapshot.ship.deployedStarlinkCount}/{snapshot.ship.starlinks.length}
                   </span>
                 </div>
@@ -609,28 +908,61 @@ export const MissionTimelineBar: React.FC<MissionTimelineBarProps> = ({
             </div>
           </div>
 
-          {/* Right SpaceX Flight-Status Cluster: Attitude + G-Force + Raptor Dot-Matrix */}
-          <div className="hidden shrink-0 items-center gap-2 lg:flex">
-            <VehicleAttitudeIndicator
-              focusVehicle={snapshot.focusVehicle}
-              pitchRad={activePitch}
-            />
-
-            <CircularDialGauge
-              label="G-FORCE"
-              value={gForceValue}
-              unit="G"
-              progress={gForceProgress}
-              size={72}
-            />
+          {/* Right Compact Telemetry Gauges (G-Force + Raptor Dot-Matrix) */}
+          <div className="hidden shrink-0 items-center gap-1.5 @3xl:flex">
+            <div className="hidden @4xl:block">
+              <CircularDialGauge
+                label="G-FORCE"
+                value={gForceValue}
+                unit="G"
+                progress={gForceProgress}
+                arcColor={
+                  isDarkSky
+                    ? isHighG
+                      ? '#ef4444'
+                      : '#f59e0b'
+                    : isHighG
+                      ? '#dc2626'
+                      : '#d97706'
+                }
+                needleColor={
+                  isDarkSky
+                    ? isHighG
+                      ? '#f43f5e'
+                      : '#fbbf24'
+                    : '#dc2626'
+                }
+                unitClassName={
+                  isDarkSky
+                    ? isHighG
+                      ? 'text-rose-300'
+                      : 'text-amber-300'
+                    : isHighG
+                      ? 'text-red-700'
+                      : 'text-amber-700'
+                }
+                valueClassName={
+                  isDarkSky
+                    ? isHighG
+                      ? 'text-rose-100'
+                      : 'text-white'
+                    : isHighG
+                      ? 'text-red-700'
+                      : 'text-slate-950'
+                }
+                isDarkSky={isDarkSky}
+                size={58}
+              />
+            </div>
 
             <RaptorEngineClusterGraphic
               focusVehicle={snapshot.focusVehicle}
               activeEngines={activeEngines}
+              isDarkSky={isDarkSky}
             />
           </div>
-        </div>
-      </footer>
+        </footer>
+      </div>
     </div>
   );
 };

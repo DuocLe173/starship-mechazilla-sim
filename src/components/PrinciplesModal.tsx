@@ -94,17 +94,12 @@ export const PrinciplesModal: React.FC<PrinciplesModalProps> = ({
     >
       <div className="flex max-h-[86vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-white/15 bg-neutral-950/92 text-neutral-100 backdrop-blur-xl">
         {/* Modal Header */}
-        <div className="flex items-center justify-between border-b border-white/15 px-5 py-3.5">
+        <div className="flex items-center justify-between border-b border-white/15 px-5 py-3">
           <div className="flex items-center gap-2.5">
             <BookOpen className="h-4 w-4 text-white" />
-            <div>
-              <h2 className="font-display text-sm font-semibold tracking-wide text-white">
-                Nguyên lý kỹ thuật Starship và Mechazilla
-              </h2>
-              <p className="text-xs text-neutral-400">
-                Phân tích khí động lực học, thuật toán điều khiển PID và cơ khí bắt tên lửa
-              </p>
-            </div>
+            <h2 className="font-display text-sm font-semibold tracking-wide text-white">
+              Nguyên lý kỹ thuật Starship và Mechazilla
+            </h2>
           </div>
           <button
             type="button"
