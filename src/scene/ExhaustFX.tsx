@@ -3800,4 +3800,339 @@ export const ProgressiveAerodynamicFX: React.FC<{ visible: boolean }> = ({ visib
   );
 };
 
+/* ============================================================================
+ * 6. POST-CATCH COOLING & CRYOGENIC VENT MIST FX (64 Soft Camera-Facing Billboards)
+ *    - ZERO cones, ZERO hard spheres — soft feathered FBM + painterly cloud sprites
+ *    - 40 Gravity-Biased Cryogenic LOX Vent Mist Billboards (20 left -X, 20 right +X)
+ *      emitting sideways from upper vent ports (y = veh.pos.y + (isShip ? 30 : 58)),
+ *      billowing outward 1..14m while curling downward gently under cold-gas gravity
+ *    - 24 Post-Catch Cooling Steam Billboards rising & billowing gently around the
+ *      hot Raptor engine skirt (y = veh.pos.y + 2) and Chopsticks catch rails
+ *      (y = live.carriageY - 1.5)
+ *    - Zero GPU cost (visible = false) whenever inactive or in space
+ * ========================================================================== */
+const POST_CATCH_LOX_VENT_COUNT = 40;
+const POST_CATCH_COOL_STEAM_COUNT = 24;
+const POST_CATCH_TOTAL_BILLBOARDS =
+  POST_CATCH_LOX_VENT_COUNT + POST_CATCH_COOL_STEAM_COUNT; // 64
+
+const POST_CATCH_MIST_VERTEX_SHADER = /* glsl */ `
+#include <common>
+#include <logdepthbuf_pars_vertex>
+
+attribute float aAlpha;
+attribute float aSeed;
+
+varying vec2 vUv;
+varying vec3 vInstColor;
+varying float vAlpha;
+varying float vSeed;
+
+void main() {
+  vUv = uv;
+  vAlpha = aAlpha;
+  vSeed = aSeed;
+
+  #ifdef USE_INSTANCING_COLOR
+    vInstColor = instanceColor;
+  #else
+    vInstColor = vec3(0.92, 0.96, 1.0);
+  #endif
+
+  vec4 mvPosition;
+  #ifdef USE_INSTANCING
+    mvPosition = modelViewMatrix * instanceMatrix * vec4(position, 1.0);
+  #else
+    mvPosition = modelViewMatrix * vec4(position, 1.0);
+  #endif
+
+  gl_Position = projectionMatrix * mvPosition;
+  #include <logdepthbuf_vertex>
+}
+`;
+
+const POST_CATCH_MIST_FRAGMENT_SHADER = /* glsl */ `
+#include <common>
+#include <logdepthbuf_pars_fragment>
+
+uniform sampler2D uMap;
+uniform float uTime;
+
+varying vec2 vUv;
+varying vec3 vInstColor;
+varying float vAlpha;
+varying float vSeed;
+
+${GLSL_NOISE_3D}
+
+void main() {
+  if (vAlpha <= 0.004) discard;
+
+  vec4 tex = texture2D(uMap, vUv);
+  if (tex.a <= 0.005) discard;
+
+  // Soft 3D FBM wispy breakup so every billboard reads as organic curling vapor (zero geometric edges)
+  float fbm = fbm3(vec3(vUv * 2.6 + vec2(vSeed * 1.37, -uTime * 0.22), vSeed * 0.71 + uTime * 0.18));
+  float wispMod = mix(0.62, 1.24, smoothstep(0.18, 0.84, fbm));
+  float alpha = clamp(tex.a * wispMod * vAlpha, 0.0, 0.92);
+  if (alpha <= 0.006) discard;
+
+  // Gentle sunlit top-to-bottom shading across each volumetric mist puff
+  float sunGrad = mix(0.84, 1.08, smoothstep(0.10, 0.90, vUv.y));
+  vec3 color = tex.rgb * vInstColor * sunGrad;
+
+  #include <logdepthbuf_fragment>
+  gl_FragColor = vec4(color, alpha);
+}
+`;
+
+interface PostCatchLoxParticle {
+  side: -1 | 1;
+  phase: number;
+  speed: number;
+  spreadMult: number;
+  fallRate: number;
+  zJitter: number;
+  yJitter: number;
+  baseScale: number;
+  rollSeed: number;
+}
+
+interface PostCatchSteamParticle {
+  zone: 'skirt' | 'rail';
+  side: -1 | 1;
+  angle: number;
+  phase: number;
+  speed: number;
+  riseHeight: number;
+  outwardDist: number;
+  xOffset: number;
+  baseScale: number;
+  rollSeed: number;
+}
+
+export const PostCatchCoolingVentFX: React.FC<{ visible: boolean }> = ({ visible }) => {
+  const meshRef = useRef<THREE.InstancedMesh>(null);
+  const dummy = useMemo(() => new THREE.Object3D(), []);
+  const colorTmp = useMemo(() => new THREE.Color(), []);
+
+  const { geometry, alphaArray, seedArray } = useMemo(() => {
+    const geom = new THREE.PlaneGeometry(1, 1);
+    const alphas = new Float32Array(POST_CATCH_TOTAL_BILLBOARDS);
+    const seeds = new Float32Array(POST_CATCH_TOTAL_BILLBOARDS);
+    for (let i = 0; i < POST_CATCH_TOTAL_BILLBOARDS; i++) {
+      seeds[i] = (i * 1.6180339) % 17.0;
+    }
+    geom.setAttribute('aAlpha', new THREE.InstancedBufferAttribute(alphas, 1));
+    geom.setAttribute('aSeed', new THREE.InstancedBufferAttribute(seeds, 1));
+    return { geometry: geom, alphaArray: alphas, seedArray: seeds };
+  }, []);
+
+  const material = useMemo(() => {
+    const spriteTex = getSoftCloudSpriteTexture();
+    return new THREE.ShaderMaterial({
+      vertexShader: POST_CATCH_MIST_VERTEX_SHADER,
+      fragmentShader: POST_CATCH_MIST_FRAGMENT_SHADER,
+      uniforms: {
+        uMap: { value: spriteTex },
+        uTime: { value: 0 },
+      },
+      transparent: true,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+  }, []);
+
+  // 40 Gravity-Biased Cryogenic LOX Vent Mist particles (20 left -X, 20 right +X)
+  const loxParticles = useMemo<PostCatchLoxParticle[]>(() => {
+    return Array.from({ length: POST_CATCH_LOX_VENT_COUNT }, (_, i) => {
+      const side: -1 | 1 = i < 20 ? -1 : 1;
+      const localIdx = i % 20;
+      return {
+        side,
+        phase: localIdx / 20,
+        speed: 0.42 + ((i * 29) % 100) * 0.0028,
+        spreadMult: 0.78 + ((i * 43) % 100) * 0.0038,
+        fallRate: 0.65 + ((i * 31) % 100) * 0.0075,
+        zJitter: (((i * 53) % 100) / 100 - 0.5) * 3.8,
+        yJitter: (((i * 19) % 100) / 100 - 0.5) * 1.6,
+        baseScale: 2.8 + ((i * 37) % 100) * 0.026,
+        rollSeed: i * 1.37,
+      };
+    });
+  }, []);
+
+  // 24 Post-Catch Cooling Steam particles (12 around hot Raptor skirt, 12 around Chopsticks catch rails)
+  const steamParticles = useMemo<PostCatchSteamParticle[]>(() => {
+    return Array.from({ length: POST_CATCH_COOL_STEAM_COUNT }, (_, i) => {
+      const zone: 'skirt' | 'rail' = i < 12 ? 'skirt' : 'rail';
+      const localIdx = i % 12;
+      const side: -1 | 1 = localIdx % 2 === 0 ? -1 : 1;
+      return {
+        zone,
+        side,
+        angle: (localIdx / 12) * Math.PI * 2 + (localIdx % 3) * 0.27,
+        phase: localIdx / 12,
+        speed: 0.34 + ((i * 23) % 100) * 0.0022,
+        riseHeight: zone === 'skirt' ? 6.5 + (localIdx % 5) * 1.6 : 4.5 + (localIdx % 5) * 1.35,
+        outwardDist: zone === 'skirt' ? 3.5 + (localIdx % 4) * 1.45 : 2.2 + (localIdx % 4) * 1.15,
+        xOffset: (((localIdx * 41) % 100) / 100 - 0.5) * 7.2,
+        baseScale: zone === 'skirt' ? 3.6 + (localIdx % 4) * 0.95 : 3.1 + (localIdx % 4) * 0.85,
+        rollSeed: (i + 40) * 1.49,
+      };
+    });
+  }, []);
+
+  useEffect(() => {
+    const mesh = meshRef.current;
+    if (mesh) {
+      colorTmp.setRGB(0.92, 0.96, 1.0);
+      dummy.position.set(0, -600, 0);
+      dummy.scale.setScalar(0.001);
+      dummy.updateMatrix();
+      for (let i = 0; i < POST_CATCH_TOTAL_BILLBOARDS; i++) {
+        mesh.setMatrixAt(i, dummy.matrix);
+        mesh.setColorAt(i, colorTmp);
+        alphaArray[i] = 0;
+      }
+      mesh.instanceMatrix.needsUpdate = true;
+      if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+    }
+    return () => {
+      geometry.dispose();
+      material.dispose();
+    };
+  }, [geometry, material, alphaArray, seedArray, dummy, colorTmp]);
+
+  useFrame(({ clock, camera }) => {
+    const mesh = meshRef.current;
+    if (!mesh) return;
+
+    const live = getLiveSnapshot();
+    const intensity = live.rcsVentIntensity;
+    const isActive = visible && intensity > 0.01 && live.atmosphereFactor > 0.5;
+
+    if (!isActive) {
+      mesh.visible = false;
+      return;
+    }
+
+    const isShip =
+      live.focusVehicle === 'SHIP' && !live.ship.attachedToBooster && live.ship.visible;
+    const veh = isShip ? live.ship : live.booster;
+    if (!veh.visible) {
+      mesh.visible = false;
+      return;
+    }
+
+    mesh.visible = true;
+    const t = clock.getElapsedTime();
+    material.uniforms.uTime.value = t;
+
+    const ventPortY = veh.pos.y + (isShip ? 30 : 58);
+    const skirtY = veh.pos.y + 2;
+    const railY = live.carriageY - 1.5;
+    const halfArmGap = live.armGapZ * 0.5;
+    const windDriftX = THREE.MathUtils.clamp(live.currentWindMs * 0.16, -2.5, 3.2);
+
+    // 1. 40 Gravity-Biased Cryogenic LOX Vent Mist Billboards (20 left -X, 20 right +X)
+    for (let i = 0; i < POST_CATCH_LOX_VENT_COUNT; i++) {
+      const p = loxParticles[i];
+      const u = (t * p.speed + p.phase) % 1.0;
+
+      // Billow sideways 1..14m from hull vent port (r = 4.5m), decelerating into ambient air
+      const lateralDist = 1.0 + Math.pow(u, 0.72) * 13.0 * p.spreadMult;
+      const px = veh.pos.x + p.side * (4.35 + lateralDist) + windDriftX * u * 1.4;
+      // Cold dense LOX vapor curls gently downward under gravity
+      const py =
+        ventPortY +
+        p.yJitter -
+        Math.pow(u, 1.45) * (5.2 + p.fallRate * 6.8) +
+        Math.sin(t * 1.1 + p.rollSeed) * 0.45 * u;
+      const pz =
+        veh.pos.z +
+        p.zJitter * (0.25 + u * 1.35) +
+        Math.cos(t * 0.85 + p.rollSeed) * 0.75 * u;
+
+      // Expand softly from tight vent jet into wide feathered mist
+      const sc = p.baseScale * (0.62 + u * 2.35);
+      const lifeEnv = Math.sin(u * Math.PI);
+      const smoothTail = 1.0 - THREE.MathUtils.smoothstep(u, 0.65, 1.0) * 0.35;
+
+      dummy.position.set(px, py, pz);
+      dummy.quaternion.copy(camera.quaternion);
+      dummy.rotateZ(p.rollSeed + u * p.side * 0.75);
+      dummy.scale.set(sc * 1.24, sc * 0.92, 1);
+      dummy.updateMatrix();
+      mesh.setMatrixAt(i, dummy.matrix);
+
+      // Cool pale icy blue-white cryogenic LOX vapor
+      colorTmp.setRGB(
+        THREE.MathUtils.lerp(0.86, 0.95, u),
+        THREE.MathUtils.lerp(0.94, 0.98, u),
+        1.0,
+      );
+      mesh.setColorAt(i, colorTmp);
+      alphaArray[i] = lifeEnv * smoothTail * intensity * 0.48;
+    }
+
+    // 2. 24 Post-Catch Cooling Steam Billboards (12 hot Raptor skirt + 12 Chopsticks catch rails)
+    for (let i = 0; i < POST_CATCH_COOL_STEAM_COUNT; i++) {
+      const idx = POST_CATCH_LOX_VENT_COUNT + i;
+      const p = steamParticles[i];
+      const u = (t * p.speed + p.phase) % 1.0;
+
+      let px: number;
+      let py: number;
+      let pz: number;
+
+      if (p.zone === 'skirt') {
+        // Billow gently up and outward from around the hot Raptor engine skirt (y = veh.pos.y + 2)
+        const radial = 3.8 + Math.pow(u, 0.82) * p.outwardDist * 1.35;
+        px = veh.pos.x + Math.cos(p.angle + u * 0.45) * radial + windDriftX * u;
+        py = skirtY + Math.pow(u, 0.9) * p.riseHeight;
+        pz = veh.pos.z + Math.sin(p.angle + u * 0.45) * radial;
+      } else {
+        // Billow gently up and outward along the Chopsticks catch rails (y = live.carriageY - 1.5)
+        px = veh.pos.x + p.xOffset * (0.6 + u * 0.55) + windDriftX * u;
+        py = railY + Math.pow(u, 0.88) * p.riseHeight;
+        pz = veh.pos.z + p.side * (halfArmGap + 0.7 + Math.pow(u, 0.8) * p.outwardDist);
+      }
+
+      const sc = p.baseScale * (0.68 + u * 1.95);
+      const lifeEnv = Math.sin(u * Math.PI);
+
+      dummy.position.set(px, py, pz);
+      dummy.quaternion.copy(camera.quaternion);
+      dummy.rotateZ(p.rollSeed + u * (i % 2 === 0 ? 0.6 : -0.6));
+      dummy.scale.set(sc * 1.16, sc * 0.96, 1);
+      dummy.updateMatrix();
+      mesh.setMatrixAt(idx, dummy.matrix);
+
+      // Soft sunlit warm-white cooling steam
+      colorTmp.setRGB(
+        THREE.MathUtils.lerp(0.95, 0.93, u),
+        THREE.MathUtils.lerp(0.96, 0.95, u),
+        THREE.MathUtils.lerp(0.98, 0.99, u),
+      );
+      mesh.setColorAt(idx, colorTmp);
+      alphaArray[idx] = lifeEnv * intensity * (p.zone === 'skirt' ? 0.44 : 0.38);
+    }
+
+    mesh.instanceMatrix.needsUpdate = true;
+    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+    const alphaAttr = geometry.getAttribute('aAlpha') as THREE.InstancedBufferAttribute;
+    if (alphaAttr) alphaAttr.needsUpdate = true;
+  });
+
+  return (
+    <instancedMesh
+      ref={meshRef}
+      visible={false}
+      args={[geometry, material, POST_CATCH_TOTAL_BILLBOARDS]}
+      frustumCulled={false}
+    />
+  );
+};
+
 export default BoosterExhaustFX;

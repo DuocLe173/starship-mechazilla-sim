@@ -8,7 +8,11 @@ import {
   type VisualOptions,
 } from '../sim/types';
 import { getLiveSnapshot } from '../store/useSimStore';
-import { getGalvanizedSteelTextures, type PBRTextureSet } from './pbrTextures';
+import {
+  getConcreteFormworkTextures,
+  getGalvanizedSteelTextures,
+  type PBRTextureSet,
+} from './pbrTextures';
 import { usePartHighlight } from './usePartHighlight';
 
 export interface MechazillaTowerProps {
@@ -244,6 +248,7 @@ interface ChopsticksArmTrussProps {
   armStruts: StrutTransform[];
   galvTex: PBRTextureSet | null;
   showAlignmentLasers: boolean;
+  worklightGlow: number;
   onSelectPart?: (id: InspectablePartId) => void;
 }
 
@@ -252,6 +257,7 @@ const ChopsticksArmTruss: React.FC<ChopsticksArmTrussProps> = ({
   armStruts,
   galvTex,
   showAlignmentLasers,
+  worklightGlow,
   onSelectPart,
 }) => {
   const armGroupRef = useRef<THREE.Group>(null);
@@ -517,6 +523,29 @@ const ChopsticksArmTruss: React.FC<ChopsticksArmTrussProps> = ({
         </group>
       </group>
 
+      {/* Industrial Night & Sunset LED Worklights along Chopsticks Arm Lattice */}
+      {worklightGlow > 0.05 && (
+        <group>
+          {[5.2, 11.4, 17.6, 23.2].map((lx) => (
+            <group key={`arm-light-${lx}`} position={[lx, ARM_Y_BOT - 0.16, -side * 0.42]}>
+              <mesh>
+                <boxGeometry args={[1.15, 0.16, 0.28]} />
+                <meshStandardMaterial color="#2a313b" metalness={0.75} roughness={0.38} />
+              </mesh>
+              <mesh position={[0, -0.09, 0]}>
+                <boxGeometry args={[0.98, 0.07, 0.22]} />
+                <meshStandardMaterial
+                  color="#fff3d6"
+                  emissive="#ffcf82"
+                  emissiveIntensity={2.4 * worklightGlow}
+                  toneMapped={false}
+                />
+              </mesh>
+            </group>
+          ))}
+        </group>
+      )}
+
       {/* Alignment Beacons ONLY when visuals.showCatchEnvelope is true */}
       {showAlignmentLasers && (
         <>
@@ -563,6 +592,7 @@ export const MechazillaTower: React.FC<MechazillaTowerProps> = ({
   const qdArmRef = useRef<THREE.Group>(null);
   const qdVentGroupRef = useRef<THREE.Group>(null);
   const galvTex = useMemo(() => getGalvanizedSteelTextures(), []);
+  const concreteTex = useMemo(() => getConcreteFormworkTextures(), []);
   const amberBeaconMat = useMemo(
     () =>
       new THREE.MeshStandardMaterial({
@@ -748,16 +778,66 @@ export const MechazillaTower: React.FC<MechazillaTowerProps> = ({
   if (!visible) return null;
 
   const showAlignmentLasers = Boolean(visuals?.showCatchEnvelope);
+  const timeOfDay = visuals?.timeOfDay ?? 'golden';
+  const worklightGlow =
+    timeOfDay === 'night' ? 1.0 : timeOfDay === 'golden' ? 0.58 : 0.06;
 
   return (
     <group>
       {/* ===================== 146M GALVANIZED SILVER-GREY LATTICE TOWER ===================== */}
       <group position={[SIM_CONSTANTS.TOWER_X, 0, SIM_CONSTANTS.TOWER_Z]}>
-        {/* Reinforced Concrete Pedestal Base */}
+        {/* Reinforced Concrete Pedestal Base with Cast-in-Place Formwork PBR Detail */}
         <mesh position={[0, 3, 0]} receiveShadow castShadow>
           <boxGeometry args={[14.5, 6, 14.5]} />
-          <meshStandardMaterial color="#b2afa7" roughness={0.86} metalness={0.08} />
+          <meshStandardMaterial
+            color="#b4b0a8"
+            map={concreteTex?.map}
+            roughnessMap={concreteTex?.roughnessMap}
+            bumpMap={concreteTex?.bumpMap}
+            bumpScale={0.055}
+            roughness={0.88}
+            metalness={0.06}
+          />
         </mesh>
+
+        {/* Industrial Worklights & Floodlight Bars along Mechazilla Tower Bays (dramatic at night & sunset) */}
+        {worklightGlow > 0.05 && (
+          <group>
+            {[18, 42, 66, 90, 114, 138].map((by, idx) => (
+              <group key={`tower-bay-light-${by}`} position={[0, by, 0]}>
+                {/* +X Pad-facing warm sodium/LED industrial worklight bar */}
+                <mesh position={[TOWER_HALF_W + 0.18, 0, 0]}>
+                  <boxGeometry args={[0.24, 0.26, 4.6]} />
+                  <meshStandardMaterial color="#272e38" metalness={0.76} roughness={0.38} />
+                </mesh>
+                <mesh position={[TOWER_HALF_W + 0.31, 0, 0]}>
+                  <boxGeometry args={[0.08, 0.16, 4.2]} />
+                  <meshStandardMaterial
+                    color={idx % 2 === 0 ? '#fff2d2' : '#e0f0ff'}
+                    emissive={idx % 2 === 0 ? '#ffca78' : '#a8d4ff'}
+                    emissiveIntensity={2.6 * worklightGlow}
+                    toneMapped={false}
+                  />
+                </mesh>
+                {/* ±Z Side bay industrial service worklights */}
+                {([-1, 1] as const).map((zSide) => (
+                  <mesh
+                    key={`bay-side-${zSide}`}
+                    position={[0, 0, zSide * (TOWER_HALF_W + 0.22)]}
+                  >
+                    <boxGeometry args={[3.2, 0.14, 0.08]} />
+                    <meshStandardMaterial
+                      color="#ffe8bc"
+                      emissive="#ffbe66"
+                      emissiveIntensity={2.1 * worklightGlow}
+                      toneMapped={false}
+                    />
+                  </mesh>
+                ))}
+              </group>
+            ))}
+          </group>
+        )}
 
         {/* 4 Galvanized Steel Corner Columns */}
         {[
@@ -1102,9 +1182,21 @@ export const MechazillaTower: React.FC<MechazillaTowerProps> = ({
             armStruts={armStruts}
             galvTex={galvTex}
             showAlignmentLasers={showAlignmentLasers}
+            worklightGlow={worklightGlow}
             onSelectPart={onSelectPart}
           />
         ))}
+
+        {/* Dynamic Carriage & Chopsticks Industrial Worklight Illumination at Night & Golden Hour */}
+        {worklightGlow > 0.2 && (
+          <pointLight
+            position={[-2, -4.5, 0]}
+            color={timeOfDay === 'night' ? '#ffd596' : '#ffbe78'}
+            intensity={timeOfDay === 'night' ? 420 : 180}
+            distance={85}
+            decay={1.65}
+          />
+        )}
 
         {/* Alignment Cross-Beam ONLY when visuals.showCatchEnvelope is true */}
         {showAlignmentLasers && (

@@ -16,6 +16,7 @@ import { StarshipUpperStage } from './StarshipUpperStage';
 import {
   GroundSmokePlume,
   OffshoreExplosionFX,
+  PostCatchCoolingVentFX,
   ProgressiveAerodynamicFX,
 } from './ExhaustFX';
 import { TelemetryOverlay3D } from './TelemetryOverlay3D';
@@ -47,6 +48,7 @@ const SimTicker: React.FC<SimTickerProps> = ({ onTick }) => {
 };
 
 interface TimeOfDayConfig {
+  hdrFile: string;
   bg: string;
   fog: string;
   zenith: string;
@@ -72,6 +74,7 @@ interface TimeOfDayConfig {
 const TIME_OF_DAY_CONFIGS: Record<TimeOfDay, TimeOfDayConfig> = {
   // Ban ngày trong lành — Fresh Bright Coastal Daylight
   dawn: {
+    hdrFile: '/assets/day_sky.hdr',
     bg: '#64a8e8',
     fog: '#cfe7ff',
     zenith: '#1f66b8',
@@ -88,13 +91,14 @@ const TIME_OF_DAY_CONFIGS: Record<TimeOfDay, TimeOfDayConfig> = {
     envIntensity: 1.25,
     sunScatter: [0.36, 0.32, 0.24],
     sunCorona: [0.95, 0.88, 0.72],
-    cloudShadow: [0.72, 0.804, 0.878],
+    cloudShadow: [0.62, 0.73, 0.84],
     cloudRim: [1.0, 1.0, 1.0],
     fogDensity: 0.00010,
     nightFactor: 0.0,
   },
   // Hoàng hôn rực rỡ — Rich Dramatic Coastal Sunset
   golden: {
+    hdrFile: '/assets/texas_golden_hour.hdr',
     bg: '#c46d7a',
     fog: '#f2a172',
     zenith: '#233368',
@@ -108,16 +112,17 @@ const TIME_OF_DAY_CONFIGS: Record<TimeOfDay, TimeOfDayConfig> = {
     hemiIntensity: 0.95,
     rimColor: '#ffc896',
     rimIntensity: 0.82,
-    envIntensity: 1.05,
+    envIntensity: 1.1,
     sunScatter: [0.72, 0.34, 0.14],
-    sunCorona: [1.15, 0.62, 0.26],
-    cloudShadow: [0.392, 0.314, 0.431],
-    cloudRim: [1.0, 0.761, 0.522],
+    sunCorona: [1.18, 0.64, 0.26],
+    cloudShadow: [0.34, 0.28, 0.41],
+    cloudRim: [1.0, 0.78, 0.52],
     fogDensity: 0.00013,
     nightFactor: 0.0,
   },
   // Ban đêm sáng trăng — Luminous Moonlit Coastal Night (NEVER pitch black)
   night: {
+    hdrFile: '/assets/night_sky.hdr',
     bg: '#0f1f3a',
     fog: '#1b3154',
     zenith: '#060d1c',
@@ -131,11 +136,11 @@ const TIME_OF_DAY_CONFIGS: Record<TimeOfDay, TimeOfDayConfig> = {
     hemiIntensity: 0.85,
     rimColor: '#8eb8f2',
     rimIntensity: 0.68,
-    envIntensity: 0.48,
+    envIntensity: 0.58,
     sunScatter: [0.14, 0.22, 0.38],
     sunCorona: [0.42, 0.58, 0.82],
-    cloudShadow: [0.10, 0.16, 0.27],
-    cloudRim: [0.46, 0.60, 0.78],
+    cloudShadow: [0.09, 0.15, 0.26],
+    cloudRim: [0.48, 0.62, 0.80],
     fogDensity: 0.00014,
     nightFactor: 1.0,
   },
@@ -227,13 +232,14 @@ const SKY_FRAGMENT_SHADER = `
       }
     }
 
-    // ===================== ULTRA-FAST HARDWARE-TEXTURED COASTAL CLOUDS (3 fetches!) =====================
+    // ===================== BEER-LAMBERT + HENYEY-GREENSTEIN SILVER-LINING COASTAL CLOUDS =====================
     float horizonCloudFade = smoothstep(0.02, 0.24, dir.y);
     if (horizonCloudFade > 0.001) {
       vec2 cloudUv = dir.xz / (max(dir.y, 0.04) + 0.14);
       vec2 windDrift = vec2(uTime * 0.0024, uTime * 0.0009);
+      vec2 sunStepDir = normalize(sunDir.xz + vec2(1e-5));
 
-      // Single hardware bilinear fetch gives macro FBM (R), fine FBM (G), and precomputed gradients (B, A)
+      // Hardware bilinear fetches: macro FBM (R), fine FBM (G), gradients (B, A)
       vec4 n1 = texture2D(uNoiseTex, cloudUv * 0.14 + windDrift);
       vec4 n2 = texture2D(uNoiseTex, cloudUv * 0.34 - windDrift * 0.7 + vec2(n1.r * 0.14, -n1.g * 0.10));
 
@@ -243,25 +249,45 @@ const SKY_FRAGMENT_SHADER = `
 
       // Layer 2: Scattered coastal cumulus bands
       float cumVal = n1.r * 0.68 + n2.g * 0.32;
-      float cumDensity = smoothstep(0.50, 0.78, cumVal);
+      float cumDensity = smoothstep(0.49, 0.78, cumVal);
 
-      // Instant directional self-shadowing from precomputed gradient (B, A)
+      // 2 offset optical-depth taps marched toward uSunDir for Beer-Lambert volumetric self-shadowing
+      vec2 baseCloudCoord = cloudUv * 0.14 + windDrift;
+      float tapNear = texture2D(uNoiseTex, baseCloudCoord + sunStepDir * 0.026).r;
+      float tapFar  = texture2D(uNoiseTex, baseCloudCoord + sunStepDir * 0.068).r;
+      float occNear = smoothstep(0.47, 0.79, tapNear);
+      float occFar  = smoothstep(0.47, 0.79, tapFar);
+      float shadowDensity = cumDensity * 0.42 + occNear * 0.44 + occFar * 0.34;
+      float beerTrans = exp(-shadowDensity * 2.2);
+      // Powder-sugar multiple-scatter lift at wispy cloud borders
+      float powder = 1.0 - exp(-cumDensity * 2.8);
+
+      // Henyey-Greenstein forward scattering phase function (g = 0.74 for crisp silver/gold lining)
+      float cosTheta = dot(dir, sunDir);
+      float gHG = 0.74;
+      float g2 = gHG * gHG;
+      float hgPhase = (1.0 - g2) / (4.0 * 3.14159265 * pow(max(1.0 + g2 - 2.0 * gHG * cosTheta, 0.08), 1.5));
+      float hgBoost = clamp(hgPhase * 0.55, 0.0, 2.2);
+
+      // Combine gradient self-shadowing + Beer-Lambert transmittance for volumetric cloud bellies
       vec2 grad = (n1.ba * 2.0 - 1.0);
-      float selfShadow = clamp(dot(grad, normalize(sunDir.xz)) * 0.9 + 0.56, 0.0, 1.0);
+      float gradLight = clamp(dot(grad, sunStepDir) * 0.75 + 0.52, 0.0, 1.0);
+      float litFactor = clamp(beerTrans * 0.76 + gradLight * 0.36 + (1.0 - cumDensity) * 0.14, 0.0, 1.0);
 
-      float sunFacing = pow(sunDot, 2.2) * 0.52 + selfShadow * 0.68;
-      vec3 cumCol = mix(uCloudShadowColor, uCloudRimColor, clamp(sunFacing, 0.0, 1.0));
+      vec3 cumCol = mix(uCloudShadowColor, uCloudRimColor, litFactor);
 
-      float silverLining = pow(sunDot, 6.0) * (1.0 - cumDensity * 0.48) * 0.58;
-      cumCol += uSunCoronaColor * mix(1.35, 1.05, uNightFactor) * silverLining;
+      // Sun-facing edges burst with Henyey-Greenstein forward-scattered silver/gold lining
+      float edgeMask = smoothstep(0.05, 0.55, cumDensity) * (1.0 - cumDensity * 0.58);
+      float silverLining = hgBoost * beerTrans * (0.45 + 0.75 * edgeMask) * (0.55 + 0.45 * powder);
+      cumCol += uSunCoronaColor * mix(1.45, 0.92, uNightFactor) * silverLining;
 
       vec3 cirrusBase = mix(vec3(0.84, 0.88, 0.94), vec3(0.18, 0.27, 0.42), uNightFactor);
       vec3 cirrusCol = mix(cirrusBase, uCloudRimColor, 0.55 + 0.45 * pow(sunDot, 1.8));
-      cirrusCol += uSunScatterColor * 0.65 * pow(sunDot, 5.0);
+      cirrusCol += uSunScatterColor * 0.65 * pow(sunDot, 5.0) + uSunCoronaColor * hgBoost * 0.22;
 
       float cloudVisibility = mix(1.0, 0.72, uNightFactor);
       skyCol = mix(skyCol, cirrusCol, cirrusMask * horizonCloudFade * 0.70 * cloudVisibility);
-      skyCol = mix(skyCol, cumCol, cumDensity * horizonCloudFade * 0.84 * cloudVisibility);
+      skyCol = mix(skyCol, cumCol, cumDensity * horizonCloudFade * 0.86 * cloudVisibility);
     }
 
     // Fade cleanly to pure cosmic black (#000000) as atmosphereFactor approaches 0
@@ -365,6 +391,200 @@ const SHOOTING_STAR_FRAGMENT = `
     #include <logdepthbuf_fragment>
   }
 `;
+
+// ===================== MILKY WAY GALACTIC DUST BAND + SPECTRAL STARS + SPACE SOLAR CORONA =====================
+const MILKY_WAY_FRAGMENT = `
+  #include <common>
+  #include <logdepthbuf_pars_fragment>
+  uniform sampler2D uNoiseTex;
+  uniform float uOpacity;
+  uniform float uSolarCoronaOpacity;
+  uniform vec3 uSpaceSunDir;
+  varying vec3 vWorldPosition;
+
+  void main() {
+    vec3 dir = normalize(vWorldPosition);
+
+    // Tilt galactic plane ~34 deg across the celestial sphere for a dramatic orbital diagonal band
+    vec3 galNormal = normalize(vec3(0.32, 0.82, -0.48));
+    vec3 galRight  = normalize(cross(vec3(0.0, 1.0, 0.0), galNormal));
+    vec3 galFwd    = cross(galNormal, galRight);
+
+    float lat = dot(dir, galNormal);
+    float lon = atan(dot(dir, galFwd), dot(dir, galRight));
+
+    float bandCore = exp(-pow(lat * 5.2, 2.0));
+    float bandHalo = exp(-pow(lat * 2.4, 2.0));
+
+    vec2 mwUv = vec2(lon * 0.32, lat * 1.6);
+    vec4 mw1 = texture2D(uNoiseTex, mwUv * 0.65 + vec2(0.14, 0.27));
+    vec4 mw2 = texture2D(uNoiseTex, mwUv * 1.85 - vec2(mw1.r * 0.16, mw1.g * 0.12));
+
+    // Dark cosmic dust rift running down the middle of the galactic core
+    float dustRift = smoothstep(0.36, 0.72, mw1.r * 0.58 + mw2.g * 0.42);
+    float riftCarve = 1.0 - exp(-pow(lat * 15.0, 2.0)) * dustRift * 0.62;
+
+    float starClouds = smoothstep(0.24, 0.82, mw1.g * 0.62 + mw2.r * 0.38);
+    float bulge = pow(max(0.0, cos(lon - 1.1)), 3.0) * 0.65 + 0.35;
+
+    vec3 deepDust = vec3(0.05, 0.08, 0.18);
+    vec3 blueNeb  = vec3(0.16, 0.26, 0.48);
+    vec3 warmCore = vec3(0.46, 0.38, 0.30);
+
+    vec3 mwCol = mix(deepDust, blueNeb, starClouds);
+    mwCol = mix(mwCol, warmCore, bandCore * bulge * (0.45 + 0.55 * starClouds));
+    float mwIntensity = (bandHalo * 0.28 + bandCore * 0.72 * (0.45 + 0.55 * starClouds)) * riftCarve;
+
+    // Subtle deep-space Solar Corona Glare around the orbital Sun direction
+    float sDot = max(dot(dir, normalize(uSpaceSunDir)), 0.0);
+    float sunDisc = smoothstep(0.9991, 0.99965, sDot);
+    float sunHaloInner = pow(sDot, 160.0) * 1.15;
+    float sunHaloOuter = pow(sDot, 18.0) * 0.28;
+    vec3 coronaCol = vec3(1.0, 0.95, 0.86) * (sunHaloOuter + sunHaloInner) + vec3(2.4, 2.25, 1.95) * sunDisc;
+
+    vec3 finalCol = mwCol * mwIntensity * uOpacity * 0.52 + coronaCol * uSolarCoronaOpacity;
+    float alpha = clamp(mwIntensity * 0.52 * uOpacity + (sunHaloOuter + sunHaloInner + sunDisc) * uSolarCoronaOpacity, 0.0, 1.0);
+    if (alpha < 0.002) discard;
+    gl_FragColor = vec4(finalCol, alpha);
+    #include <logdepthbuf_fragment>
+  }
+`;
+
+const SPECTRAL_STARS_VERTEX = `
+  #include <common>
+  #include <logdepthbuf_pars_vertex>
+  attribute float aSize;
+  attribute vec3 aColor;
+  attribute float aPhase;
+  uniform float uTime;
+  uniform float uPixelRatio;
+  varying vec3 vStarColor;
+  varying float vTwinkle;
+
+  void main() {
+    vStarColor = aColor;
+    vTwinkle = 0.82 + 0.18 * sin(uTime * 1.8 + aPhase);
+    vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
+    gl_PointSize = clamp(aSize * uPixelRatio * (3800.0 / max(-mvPosition.z, 600.0)), 1.2, 6.5);
+    gl_Position = projectionMatrix * mvPosition;
+    #include <logdepthbuf_vertex>
+  }
+`;
+
+const SPECTRAL_STARS_FRAGMENT = `
+  #include <common>
+  #include <logdepthbuf_pars_fragment>
+  uniform float uOpacity;
+  varying vec3 vStarColor;
+  varying float vTwinkle;
+
+  void main() {
+    vec2 p = gl_PointCoord * 2.0 - 1.0;
+    float r2 = dot(p, p);
+    if (r2 > 1.0) discard;
+    float core = exp(-r2 * 5.2);
+    float halo = exp(-r2 * 1.8) * 0.42;
+    float alpha = (core + halo) * vTwinkle * uOpacity;
+    if (alpha < 0.01) discard;
+    gl_FragColor = vec4(vStarColor * (1.0 + core * 0.65), alpha);
+    #include <logdepthbuf_fragment>
+  }
+`;
+
+const SpectralStarfield: React.FC<{ isSpaceWorld: boolean }> = ({ isSpaceWorld }) => {
+  const matRef = useRef<THREE.ShaderMaterial>(null);
+
+  const { geometry, uniforms } = useMemo(() => {
+    const count = 2400;
+    const positions = new Float32Array(count * 3);
+    const colors = new Float32Array(count * 3);
+    const sizes = new Float32Array(count);
+    const phases = new Float32Array(count);
+
+    // Authentic Harvard spectral classes: O/B blue-white, A/F warm white, G golden, K/M soft orange
+    const palette: Array<[number, number, number]> = [
+      [0.68, 0.82, 1.0], // O/B blue-white
+      [0.82, 0.90, 1.0], // B/A crisp blue-white
+      [0.98, 0.97, 0.94], // A/F warm white
+      [1.0, 0.93, 0.76], // G golden solar
+      [1.0, 0.80, 0.56], // K/M soft orange
+    ];
+
+    let seed = 1337;
+    const rand = () => {
+      seed = (seed * 16807) % 2147483647;
+      return (seed - 1) / 2147483646;
+    };
+
+    for (let i = 0; i < count; i++) {
+      const u = rand();
+      const v = rand();
+      const theta = u * Math.PI * 2;
+      const phi = Math.acos(2 * v - 1);
+      const rad = 9600 + rand() * 2400;
+
+      positions[i * 3] = rad * Math.sin(phi) * Math.cos(theta);
+      positions[i * 3 + 1] = rad * Math.cos(phi);
+      positions[i * 3 + 2] = rad * Math.sin(phi) * Math.sin(theta);
+
+      // Weight spectral distribution realistically (fewer O/B, more A/F/G/K)
+      const pick = rand();
+      const specIdx =
+        pick < 0.14 ? 0 : pick < 0.34 ? 1 : pick < 0.64 ? 2 : pick < 0.84 ? 3 : 4;
+      const c = palette[specIdx];
+      const lum = 0.78 + rand() * 0.55;
+      colors[i * 3] = c[0] * lum;
+      colors[i * 3 + 1] = c[1] * lum;
+      colors[i * 3 + 2] = c[2] * lum;
+
+      sizes[i] = 2.0 + Math.pow(rand(), 3.0) * 6.8;
+      phases[i] = rand() * Math.PI * 2;
+    }
+
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    geo.setAttribute('aColor', new THREE.BufferAttribute(colors, 3));
+    geo.setAttribute('aSize', new THREE.BufferAttribute(sizes, 1));
+    geo.setAttribute('aPhase', new THREE.BufferAttribute(phases, 1));
+
+    return {
+      geometry: geo,
+      uniforms: {
+        uTime: { value: 0 },
+        uPixelRatio: { value: typeof window !== 'undefined' ? Math.min(window.devicePixelRatio, 1.5) : 1 },
+        uOpacity: { value: 1.0 },
+      },
+    };
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      geometry.dispose();
+    };
+  }, [geometry]);
+
+  useFrame(({ clock }) => {
+    if (matRef.current) {
+      matRef.current.uniforms.uTime.value = clock.getElapsedTime();
+      matRef.current.uniforms.uOpacity.value = isSpaceWorld ? 1.0 : 0.78;
+    }
+  });
+
+  return (
+    <points geometry={geometry} frustumCulled={false} renderOrder={-6}>
+      <shaderMaterial
+        ref={matRef}
+        vertexShader={SPECTRAL_STARS_VERTEX}
+        fragmentShader={SPECTRAL_STARS_FRAGMENT}
+        uniforms={uniforms}
+        transparent
+        blending={THREE.AdditiveBlending}
+        depthWrite={false}
+        toneMapped={false}
+      />
+    </points>
+  );
+};
 
 const ShootingStars: React.FC = () => {
   const groupRefs = useRef<Array<THREE.Group | null>>([]);
@@ -502,6 +722,7 @@ const DynamicAtmosphere: React.FC<DynamicAtmosphereProps> = ({
   const fogRef = useRef<THREE.FogExp2>(null);
   const skyMatRef = useRef<THREE.ShaderMaterial>(null);
   const veilMatRef = useRef<THREE.ShaderMaterial>(null);
+  const milkyWayMatRef = useRef<THREE.ShaderMaterial>(null);
 
   const preset = TIME_OF_DAY_CONFIGS[timeOfDay] ?? TIME_OF_DAY_CONFIGS.golden;
   const isNight = timeOfDay === 'night';
@@ -541,6 +762,16 @@ const DynamicAtmosphere: React.FC<DynamicAtmosphereProps> = ({
       uTime: { value: 0 },
       uReentry: { value: 0 },
       uNoiseTex: { value: getSeamlessNoiseTexture() },
+    }),
+    [],
+  );
+
+  const milkyWayUniforms = useMemo(
+    () => ({
+      uNoiseTex: { value: getSeamlessNoiseTexture() },
+      uOpacity: { value: 0.85 },
+      uSolarCoronaOpacity: { value: 0.0 },
+      uSpaceSunDir: { value: new THREE.Vector3(260, 115, 190).normalize() },
     }),
     [],
   );
@@ -596,6 +827,10 @@ const DynamicAtmosphere: React.FC<DynamicAtmosphereProps> = ({
       veilMatRef.current.uniforms.uVeilOpacity.value = veilIntensity;
       veilMatRef.current.uniforms.uTime.value = t;
       veilMatRef.current.uniforms.uReentry.value = isReentry ? 1.0 : 0.0;
+    }
+    if (milkyWayMatRef.current) {
+      milkyWayMatRef.current.uniforms.uOpacity.value = isSpaceWorld ? 1.0 : 0.34;
+      milkyWayMatRef.current.uniforms.uSolarCoronaOpacity.value = isSpaceWorld ? 1.0 : 0.0;
     }
   });
 
@@ -655,26 +890,43 @@ const DynamicAtmosphere: React.FC<DynamicAtmosphereProps> = ({
         </mesh>
       )}
 
-      {/* Multi-Layer Deep Space & Night Coastal Starfield + Animated Shooting Stars */}
+      {/* Multi-Layer Deep Space & Night Coastal Starfield + Milky Way + Spectral Stars + Solar Corona + Shooting Stars */}
       {showStars && (
         <group>
+          {/* Subtle Milky Way galactic dust band + deep-space Solar Corona glare */}
+          <mesh frustumCulled={false} renderOrder={-8}>
+            <sphereGeometry args={[13200, 40, 28]} />
+            <shaderMaterial
+              ref={milkyWayMatRef}
+              vertexShader={SKY_VERTEX_SHADER}
+              fragmentShader={MILKY_WAY_FRAGMENT}
+              uniforms={milkyWayUniforms}
+              side={THREE.BackSide}
+              blending={THREE.AdditiveBlending}
+              depthWrite={false}
+              transparent
+              toneMapped={false}
+            />
+          </mesh>
+          {/* Spectral-class colored stars (O/B blue-white, A/F warm white, G golden, K/M soft orange) */}
+          <SpectralStarfield isSpaceWorld={isSpaceWorld} />
           {/* Primary crisp bright starfield */}
           <Stars
             radius={9000}
             depth={2500}
-            count={isSpaceWorld ? 4500 : 2800}
-            factor={isSpaceWorld ? 6.5 : 5.4}
-            saturation={0.14}
+            count={isSpaceWorld ? 3600 : 2200}
+            factor={isSpaceWorld ? 5.8 : 4.8}
+            saturation={0.22}
             fade
-            speed={0.25}
+            speed={0.22}
           />
           {/* Secondary faint dense starfield layer for deeper Milky Way depth */}
           <Stars
             radius={10500}
             depth={3200}
-            count={isSpaceWorld ? 6500 : 3400}
-            factor={isSpaceWorld ? 2.6 : 2.2}
-            saturation={0.28}
+            count={isSpaceWorld ? 5200 : 2800}
+            factor={isSpaceWorld ? 2.4 : 2.0}
+            saturation={0.32}
             fade
             speed={0.12}
           />
@@ -746,7 +998,9 @@ export const StarbaseScene: React.FC<StarbaseSceneProps> = ({
   onBackgroundClick,
 }) => {
   const timeOfDay = visuals.timeOfDay ?? 'golden';
-  const envIntensity = TIME_OF_DAY_CONFIGS[timeOfDay]?.envIntensity ?? 1.15;
+  const todConfig = TIME_OF_DAY_CONFIGS[timeOfDay] ?? TIME_OF_DAY_CONFIGS.golden;
+  const envIntensity = todConfig.envIntensity;
+  const hdrFile = todConfig.hdrFile;
 
   return (
     <Canvas
@@ -755,8 +1009,8 @@ export const StarbaseScene: React.FC<StarbaseSceneProps> = ({
         antialias: true,
         powerPreference: 'high-performance',
         logarithmicDepthBuffer: true,
-        toneMapping: THREE.ACESFilmicToneMapping,
-        toneMappingExposure: 1.08,
+        toneMapping: THREE.AgXToneMapping,
+        toneMappingExposure: 1.06,
       }}
       camera={{ fov: 44, near: 0.8, far: 25000, position: [56, 72, 74] }}
       className="h-full w-full"
@@ -766,7 +1020,8 @@ export const StarbaseScene: React.FC<StarbaseSceneProps> = ({
 
       <Suspense fallback={null}>
         <Environment
-          files="/assets/texas_golden_hour.hdr"
+          key={hdrFile}
+          files={hdrFile}
           resolution={128}
           background={false}
           environmentIntensity={envIntensity}
@@ -804,6 +1059,7 @@ export const StarbaseScene: React.FC<StarbaseSceneProps> = ({
         onSelectPart={onSelectPart}
       />
       <GroundSmokePlume snapshot={snapshot} visible={visuals.showExhaustFX} />
+      <PostCatchCoolingVentFX visible={visuals.showExhaustFX} />
       <OffshoreExplosionFX visible={visuals.showExhaustFX} />
       <ProgressiveAerodynamicFX visible={visuals.showExhaustFX} />
       <TelemetryOverlay3D snapshot={snapshot} visuals={visuals} />

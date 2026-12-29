@@ -391,6 +391,15 @@ export const SuperHeavyBooster: React.FC<SuperHeavyBoosterProps> = ({
   const loxLiquidH = 26 * fuelFrac;
   const ch4LiquidH = 22 * fuelFrac;
   const rcsIntensity = THREE.MathUtils.clamp(snapshot.rcsVentIntensity, 0, 1);
+  // Surface LOX frost band visible in standby & early liftoff, smoothly sublimating during ascent
+  const isCryoAscentPhase =
+    !snapshot.hasLaunched ||
+    snapshot.phase === 'PAD_IGNITION' ||
+    snapshot.phase === 'LIFTOFF_ASCENT';
+  const loxFrostAlpha =
+    !showXRay && isCryoAscentPhase && fuelFrac > 0.08
+      ? THREE.MathUtils.smoothstep(snapshot.atmosphereFactor, 0.56, 0.94) * fuelFrac
+      : 0;
 
   return (
     <group ref={rootPosRef}>
@@ -415,14 +424,17 @@ export const SuperHeavyBooster: React.FC<SuperHeavyBoosterProps> = ({
             {/* Lower Thermal Section (y = 0..20m) */}
             <mesh position={[0, 10, 0]} castShadow={!showXRay} receiveShadow={!showXRay}>
               <cylinderGeometry args={[R, R, 20, 36]} />
-              <meshStandardMaterial
+              <meshPhysicalMaterial
                 color="#cfd8e2"
                 map={steelTex?.map}
                 roughnessMap={steelTex?.roughnessMap}
                 bumpMap={steelTex?.bumpMap}
                 bumpScale={0.035}
-                metalness={0.92}
-                roughness={0.28}
+                metalness={0.94}
+                roughness={0.24}
+                clearcoat={0.22}
+                clearcoatRoughness={0.28}
+                anisotropy={0.45}
                 envMapIntensity={1.35}
                 transparent={showXRay}
                 opacity={showXRay ? 0.2 : 1}
@@ -433,14 +445,17 @@ export const SuperHeavyBooster: React.FC<SuperHeavyBoosterProps> = ({
             {/* Mid-Upper Gleaming Brushed 304L Stainless Steel Hull (y = 20..68m) */}
             <mesh position={[0, 44, 0]} castShadow={!showXRay} receiveShadow={!showXRay}>
               <cylinderGeometry args={[R, R, 48, 36]} />
-              <meshStandardMaterial
+              <meshPhysicalMaterial
                 color="#e4ebf2"
                 map={steelTex?.map}
                 roughnessMap={steelTex?.roughnessMap}
                 bumpMap={steelTex?.bumpMap}
                 bumpScale={0.035}
-                metalness={0.92}
-                roughness={0.28}
+                metalness={0.94}
+                roughness={0.24}
+                clearcoat={0.22}
+                clearcoatRoughness={0.28}
+                anisotropy={0.45}
                 envMapIntensity={1.35}
                 transparent={showXRay}
                 opacity={showXRay ? 0.2 : 1}
@@ -448,39 +463,39 @@ export const SuperHeavyBooster: React.FC<SuperHeavyBoosterProps> = ({
               />
             </mesh>
 
-            {/* Subtle Cryo Frost Band near LOX Tank Section (y = 7..30m, feathered edges) */}
-            {!showXRay && fuelFrac > 0.08 && (
+            {/* Realistic Surface LOX Frost Band hugging LOX Tank Section (y = 7..30m, fades smoothly on ascent) */}
+            {loxFrostAlpha > 0.01 && (
               <group>
                 <mesh position={[0, 18.5, 0]}>
-                  <cylinderGeometry args={[R + 0.016, R + 0.016, 17, 36, 1, true]} />
+                  <cylinderGeometry args={[R + 0.016, R + 0.016, 17.5, 36, 1, true]} />
                   <meshStandardMaterial
-                    color="#eef6ff"
-                    metalness={0.05}
-                    roughness={0.86}
+                    color="#f2f7fd"
+                    metalness={0.04}
+                    roughness={0.92}
                     transparent
-                    opacity={0.15 * fuelFrac}
+                    opacity={0.34 * loxFrostAlpha}
                     depthWrite={false}
                   />
                 </mesh>
-                <mesh position={[0, 28.5, 0]}>
-                  <cylinderGeometry args={[R + 0.015, R + 0.015, 3, 36, 1, true]} />
+                <mesh position={[0, 28.8, 0]}>
+                  <cylinderGeometry args={[R + 0.015, R + 0.015, 3.2, 36, 1, true]} />
                   <meshStandardMaterial
-                    color="#eef6ff"
-                    metalness={0.05}
-                    roughness={0.86}
+                    color="#f2f7fd"
+                    metalness={0.04}
+                    roughness={0.92}
                     transparent
-                    opacity={0.065 * fuelFrac}
+                    opacity={0.14 * loxFrostAlpha}
                     depthWrite={false}
                   />
                 </mesh>
-                <mesh position={[0, 8.5, 0]}>
-                  <cylinderGeometry args={[R + 0.015, R + 0.015, 3, 36, 1, true]} />
+                <mesh position={[0, 8.2, 0]}>
+                  <cylinderGeometry args={[R + 0.015, R + 0.015, 3.2, 36, 1, true]} />
                   <meshStandardMaterial
-                    color="#eef6ff"
-                    metalness={0.05}
-                    roughness={0.86}
+                    color="#f2f7fd"
+                    metalness={0.04}
+                    roughness={0.92}
                     transparent
-                    opacity={0.065 * fuelFrac}
+                    opacity={0.14 * loxFrostAlpha}
                     depthWrite={false}
                   />
                 </mesh>
@@ -628,15 +643,18 @@ export const SuperHeavyBooster: React.FC<SuperHeavyBoosterProps> = ({
               {/* Main brushed 304L stainless aerodynamic raceway spine */}
               <mesh position={[side * 0.12, 34, 0]} castShadow={!showXRay}>
                 <boxGeometry args={[0.42, 60, 0.74]} />
-                <meshStandardMaterial
+                <meshPhysicalMaterial
                   color="#d8e0e8"
                   map={steelTex?.map}
                   roughnessMap={steelTex?.roughnessMap}
                   bumpMap={steelTex?.bumpMap}
                   bumpScale={0.025}
-                  metalness={0.9}
-                  roughness={0.28}
-                  envMapIntensity={1.3}
+                  metalness={0.94}
+                  roughness={0.24}
+                  clearcoat={0.22}
+                  clearcoatRoughness={0.28}
+                  anisotropy={0.45}
+                  envMapIntensity={1.35}
                   transparent={showXRay}
                   opacity={showXRay ? 0.25 : 1}
                   depthWrite={!showXRay}
@@ -697,44 +715,7 @@ export const SuperHeavyBooster: React.FC<SuperHeavyBoosterProps> = ({
             </group>
           ))}
 
-          {/* Cold-Gas RCS Sideways Vent Plumes at y = 58m */}
-          {rcsIntensity > 0.02 && (
-            <group ref={rcsPlumeRef} position={[0, 58, 0]}>
-              {([-1, 1] as const).map((side) => (
-                <group
-                  key={`booster-rcs-${side}`}
-                  position={[side * (R + 0.1), 0, 0]}
-                  rotation={[0, 0, -side * (Math.PI / 2)]}
-                >
-                  {/* Dense bright inner core jet */}
-                  <mesh position={[0, 2.8 * (0.5 + rcsIntensity * 0.7), 0]}>
-                    <cylinderGeometry args={[0.95, 0.16, 5.6 * (0.5 + rcsIntensity * 0.7), 12, 1, true]} />
-                    <meshBasicMaterial
-                      color="#ffffff"
-                      toneMapped={false}
-                      transparent
-                      opacity={rcsIntensity * 0.72}
-                      blending={THREE.AdditiveBlending}
-                      depthWrite={false}
-                      side={THREE.DoubleSide}
-                    />
-                  </mesh>
-                  {/* Wider expanding outer cold-gas mist cone */}
-                  <mesh position={[0, 5.0 * (0.5 + rcsIntensity * 0.8), 0]}>
-                    <cylinderGeometry args={[2.25, 0.35, 10.0 * (0.5 + rcsIntensity * 0.8), 14, 1, true]} />
-                    <meshBasicMaterial
-                      color="#e0f2fe"
-                      transparent
-                      opacity={rcsIntensity * 0.38}
-                      blending={THREE.AdditiveBlending}
-                      depthWrite={false}
-                      side={THREE.DoubleSide}
-                    />
-                  </mesh>
-                </group>
-              ))}
-            </group>
-          )}
+          {/* Sideways RCS vent cones removed for clean photoreal hull */}
 
           {/* ===================== VENTED SILVER-TITANIUM HOT-STAGING RING (y = 68..71m) ===================== */}
           <group
@@ -951,12 +932,12 @@ export const SuperHeavyBooster: React.FC<SuperHeavyBoosterProps> = ({
                   <mesh castShadow>
                     <cylinderGeometry args={[0.28, 0.52, 1.15, 12, 1, true]} />
                     <meshStandardMaterial
-                      color={highlightInner ? '#e0f2fe' : '#4a484e'}
+                      color={highlightInner ? '#e0f2fe' : '#584b5c'}
                       emissive={highlightInner ? '#38bdf8' : '#000000'}
                       emissiveIntensity={highlightInner ? 0.9 : 0}
-                      metalness={0.88}
-                      roughness={0.32}
-                      envMapIntensity={1.25}
+                      metalness={0.91}
+                      roughness={0.26}
+                      envMapIntensity={1.35}
                       side={THREE.DoubleSide}
                     />
                   </mesh>
@@ -964,52 +945,53 @@ export const SuperHeavyBooster: React.FC<SuperHeavyBoosterProps> = ({
                   <mesh position={[0, 0.52, 0]}>
                     <cylinderGeometry args={[0.33, 0.31, 0.22, 10]} />
                     <meshStandardMaterial
-                      color={highlightInner ? '#7dd3fc' : '#323944'}
+                      color={highlightInner ? '#7dd3fc' : '#3a3846'}
                       emissive={highlightInner ? '#38bdf8' : '#000000'}
                       emissiveIntensity={highlightInner ? 0.5 : 0}
-                      metalness={0.84}
-                      roughness={0.34}
-                      envMapIntensity={1.2}
+                      metalness={0.86}
+                      roughness={0.32}
+                      envMapIntensity={1.25}
                     />
                   </mesh>
-                  {/* Copper-Inconel regenerative cooling manifold collar */}
+                  {/* Heat-tempered Copper-Bronze regenerative cooling manifold collar */}
                   <mesh position={[0, 0.32, 0]}>
                     <cylinderGeometry args={[0.32, 0.37, 0.22, 12]} />
                     <meshStandardMaterial
-                      color={highlightInner ? '#bae6fd' : '#c27846'}
+                      color={highlightInner ? '#bae6fd' : '#cc7d46'}
                       emissive={highlightInner ? '#38bdf8' : '#000000'}
                       emissiveIntensity={highlightInner ? 0.7 : 0}
-                      metalness={0.9}
-                      roughness={0.24}
-                      envMapIntensity={1.35}
+                      metalness={0.92}
+                      roughness={0.22}
+                      envMapIntensity={1.4}
                     />
                   </mesh>
-                  {/* Regenerative cooling & Inconel stiffening ribs around nozzle waist */}
+                  {/* Heat-tempered bronze-violet Inconel stiffening ribs around nozzle waist */}
                   <mesh position={[0, 0.04, 0]} rotation={[Math.PI / 2, 0, 0]}>
                     <torusGeometry args={[0.39, 0.026, 6, 12]} />
                     <meshStandardMaterial
-                      color={highlightInner ? '#bae6fd' : '#9c6844'}
-                      metalness={0.88}
-                      roughness={0.26}
-                      envMapIntensity={1.25}
+                      color={highlightInner ? '#bae6fd' : '#a86c4d'}
+                      metalness={0.9}
+                      roughness={0.24}
+                      envMapIntensity={1.3}
                     />
                   </mesh>
                   <mesh position={[0, -0.26, 0]} rotation={[Math.PI / 2, 0, 0]}>
                     <torusGeometry args={[0.455, 0.024, 6, 12]} />
                     <meshStandardMaterial
-                      color={highlightInner ? '#bae6fd' : '#7d5c49'}
-                      metalness={0.88}
-                      roughness={0.28}
-                      envMapIntensity={1.2}
+                      color={highlightInner ? '#bae6fd' : '#7b5868'}
+                      metalness={0.9}
+                      roughness={0.26}
+                      envMapIntensity={1.3}
                     />
                   </mesh>
-                  {/* Exit lip reinforcement ring */}
+                  {/* Violet-tempered exit lip reinforcement ring */}
                   <mesh position={[0, -0.56, 0]} rotation={[Math.PI / 2, 0, 0]}>
                     <torusGeometry args={[0.52, 0.022, 6, 12]} />
                     <meshStandardMaterial
-                      color={highlightInner ? '#e0f2fe' : '#635c66'}
-                      metalness={0.9}
-                      roughness={0.26}
+                      color={highlightInner ? '#e0f2fe' : '#65516c'}
+                      metalness={0.92}
+                      roughness={0.24}
+                      envMapIntensity={1.35}
                     />
                   </mesh>
                   {isLit && booster.throttle > 0.02 && (

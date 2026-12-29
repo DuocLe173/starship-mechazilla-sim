@@ -9,6 +9,7 @@ import {
   type TimeOfDay,
 } from '../sim/types';
 import { getSeamlessNoiseTexture } from './noiseTexture';
+import { StarbaseProps } from './StarbaseProps';
 import { usePartHighlight } from './usePartHighlight';
 
 export interface StarbaseTerrainProps {
@@ -166,12 +167,13 @@ const TERRAIN_VERTEX_SHADER = `
       float roadClear = 1.0 - (1.0 - smoothstep(12.0, 30.0, abs(p.y - roadCenterZ))) * roadActive;
       float tankFarmClear     = smoothstep(42.0, 74.0, length(p - vec2(-80.0, -62.0)));
       float megaBayClear      = smoothstep(52.0, 92.0, length(p - vec2(-165.0, -110.0)));
-      float highBayClear      = smoothstep(38.0, 68.0, length(p - vec2(-195.0, -68.0)));
+      float highBayClear      = smoothstep(38.0, 68.0, length(p - vec2(-218.0, -112.0)));
       float rocketGardenClear = smoothstep(28.0, 52.0, length(p - vec2(-135.0, -82.0)));
+      float starfactoryClear  = smoothstep(58.0, 88.0, length((p - vec2(-320.0, -135.0)) * vec2(0.82, 1.35)));
       float lagoonFlat        = 1.0 - smoothstep(0.46, 0.62, nMacro.g);
       float farFade = 1.0 - smoothstep(4200.0, 8800.0, dist);
 
-      float duneMask = apronClear * inlandClear * roadClear * tankFarmClear * megaBayClear * highBayClear * rocketGardenClear * lagoonFlat * farFade;
+      float duneMask = apronClear * inlandClear * roadClear * tankFarmClear * megaBayClear * highBayClear * rocketGardenClear * starfactoryClear * lagoonFlat * farFade;
       float duneShape = max(0.0, nMacro.r * 0.62 + nDune.r * 0.38 - 0.36);
       worldPosition.y += duneShape * 8.5 * duneMask;
     }
@@ -228,11 +230,23 @@ const TERRAIN_FRAGMENT_SHADER = `
       float midNoise   = nMid.r;
       float fineNoise  = nMid.g;
 
-      // Instant directional dune normal from precomputed texture derivatives (B, A)
+      // High-frequency distance-faded micro-detail normal & albedo grain (eliminates plastic/flat ground look)
+      float microFade = 1.0 - smoothstep(45.0, 440.0, dist);
+      float ultraMicroFade = 1.0 - smoothstep(18.0, 190.0, dist);
+      float microGrain = 0.0;
+      vec2 microGrad = vec2(0.0);
+      if (dist < 460.0) {
+        vec4 nMicro1 = texture2D(uNoiseTex, p * 0.085);
+        vec4 nMicro2 = texture2D(uNoiseTex, p * 0.24 + vec2(0.43, -0.29));
+        microGrain = ((nMicro1.g - 0.5) * 0.62 + (nMicro2.g - 0.5) * 0.38) * microFade;
+        microGrad = ((nMicro1.ba * 2.0 - 1.0) * 0.58 + (nMicro2.ba * 2.0 - 1.0) * 0.42) * microFade;
+      }
+
+      // Instant directional dune + micro-grain normal from precomputed texture derivatives (B, A)
       vec2 gradM = (nMacro.ba * 2.0 - 1.0);
       vec2 gradF = (nMid.ba * 2.0 - 1.0);
       float reliefStrength = 0.72 * (1.0 - smoothstep(900.0, 5200.0, dist) * 0.65);
-      vec2 landSlope = (gradM * 0.65 + gradF * 0.35) * reliefStrength;
+      vec2 landSlope = (gradM * 0.65 + gradF * 0.35) * reliefStrength + microGrad * 0.34;
       vec3 landNormal = normalize(vec3(-landSlope.x, 1.0, -landSlope.y));
 
       // ===================== SOUTH TEXAS COASTAL STARBASE WETLANDS & MARSH =====================
@@ -248,29 +262,30 @@ const TERRAIN_FRAGMENT_SHADER = `
       // Subtle sandy-clay tidal flats in narrow inland margins (never dry yellow desert)
       float clayFlatMask = smoothstep(0.46, 0.64, nMacro.g) * (1.0 - smoothstep(0.62, 0.74, nMacro.g))
         * smoothstep(-58.0, -135.0, signedShore);
-      landCol = mix(landCol, coastalClay + (fineNoise - 0.5) * 0.04, clayFlatMask * 0.58);
+      landCol = mix(landCol, coastalClay + (fineNoise - 0.5) * 0.04 + microGrain * 0.08, clayFlatMask * 0.58);
 
-      // Fine organic marsh grass texture near Starbase
-      landCol += (fineNoise - 0.5) * 0.048 * detailFade;
+      // Fine organic marsh grass texture + micro-blade grain near Starbase
+      landCol += (fineNoise - 0.5) * 0.048 * detailFade + microGrain * 0.14;
 
       // Highway 4 access road running West along z ~ -55
       float roadCenterZ = -55.0 + sin(p.x * 0.0045) * 8.0 * smoothstep(-80.0, -350.0, p.x);
       float roadDistZ = abs(p.y - roadCenterZ);
       float roadActiveX = smoothstep(-35.0, -75.0, p.x) * (1.0 - smoothstep(2200.0, 3400.0, -p.x));
       float roadMask = (1.0 - smoothstep(4.8, 6.2, roadDistZ)) * roadActiveX;
-      vec3 asphaltCol = vec3(0.27, 0.27, 0.26) + (fineNoise - 0.5) * 0.032;
+      vec3 asphaltCol = vec3(0.26, 0.26, 0.255) + (fineNoise - 0.5) * 0.032 + microGrain * 0.09;
       float dash = step(0.45, fract(p.x * 0.06));
       float centerStripe = (1.0 - smoothstep(0.18, 0.36, roadDistZ)) * dash * roadActiveX;
       asphaltCol = mix(asphaltCol, vec3(0.92, 0.74, 0.20), centerStripe * 0.85);
       float shoulderMask = (1.0 - smoothstep(6.0, 9.8, roadDistZ)) * roadActiveX * (1.0 - roadMask);
-      landCol = mix(landCol, vec3(0.62, 0.59, 0.52), shoulderMask * 0.78);
+      landCol = mix(landCol, vec3(0.62, 0.59, 0.52) + microGrain * 0.075, shoulderMask * 0.78);
 
-      // Starbase Production Site industrial gravel/concrete pad around Mega Bay, High Bay & Rocket Garden
-      float megaPad   = 1.0 - smoothstep(38.0, 56.0, length(p - vec2(-165.0, -110.0)));
-      float highPad   = 1.0 - smoothstep(26.0, 44.0, length(p - vec2(-195.0, -68.0)));
-      float gardenPad = 1.0 - smoothstep(18.0, 32.0, length(p - vec2(-135.0, -82.0)));
-      float tankPad   = 1.0 - smoothstep(32.0, 46.0, length(p - vec2(-80.0, -62.0)));
-      float prodSiteMask = clamp(max(max(megaPad, highPad), max(gardenPad, tankPad)), 0.0, 1.0);
+      // Starbase Production Site industrial gravel/concrete pad around Mega Bay, High Bay, Rocket Garden & Starfactory
+      float megaPad        = 1.0 - smoothstep(38.0, 56.0, length(p - vec2(-165.0, -110.0)));
+      float highPad        = 1.0 - smoothstep(26.0, 44.0, length(p - vec2(-218.0, -112.0)));
+      float gardenPad      = 1.0 - smoothstep(18.0, 32.0, length(p - vec2(-135.0, -82.0)));
+      float tankPad        = 1.0 - smoothstep(32.0, 46.0, length(p - vec2(-80.0, -62.0)));
+      float starfactoryPad = 1.0 - smoothstep(54.0, 72.0, length((p - vec2(-320.0, -135.0)) * vec2(0.82, 1.35)));
+      float prodSiteMask = clamp(max(max(max(megaPad, highPad), max(gardenPad, tankPad)), starfactoryPad), 0.0, 1.0);
 
       // Concrete Launch Pad Apron (dist < 95m around Stage 0)
       float padApronMask = 1.0 - smoothstep(78.0, 96.0, dist);
@@ -285,12 +300,12 @@ const TERRAIN_FRAGMENT_SHADER = `
       landCol = mix(landCol, vec3(0.17, 0.21, 0.14), lagoonBank * 0.65);
 
       // Apply Production Site gravel/concrete pad & Highway 4 asphalt
-      vec3 prodConcreteCol = vec3(0.66, 0.64, 0.60) + (midNoise - 0.5) * 0.05;
+      vec3 prodConcreteCol = vec3(0.66, 0.64, 0.60) + (midNoise - 0.5) * 0.05 + microGrain * 0.075;
       landCol = mix(landCol, prodConcreteCol, prodSiteMask * 0.92);
       landCol = mix(landCol, asphaltCol, roadMask);
 
-      // Weathered Stage 0 Concrete Apron with expansion joints
-      vec3 concreteCol = vec3(0.74, 0.71, 0.66) + (midNoise - 0.5) * 0.045;
+      // Weathered Stage 0 Concrete Apron with expansion joints & fine aggregate grain
+      vec3 concreteCol = vec3(0.74, 0.71, 0.66) + (midNoise - 0.5) * 0.045 + microGrain * 0.08;
       vec2 gridUv = abs(fract(p * 0.08) - 0.5);
       float jointLine = 1.0 - smoothstep(0.47, 0.495, max(gridUv.x, gridUv.y));
       concreteCol *= 1.0 - (1.0 - jointLine) * 0.06 * detailFade;
@@ -301,21 +316,22 @@ const TERRAIN_FRAGMENT_SHADER = `
       landCol = mix(landCol, vec3(0.08, 0.07, 0.065), clamp(scorchChar * 0.88, 0.0, 0.88));
 
       float flatEngineered = clamp(engineeredZone + lagoonMask, 0.0, 1.0);
-      vec3 effectiveLandNormal = normalize(mix(landNormal, vec3(0.0, 1.0, 0.0), flatEngineered * 0.94));
+      vec3 engineeredNormal = normalize(vec3(-microGrad.x * 0.12 * ultraMicroFade, 1.0, -microGrad.y * 0.12 * ultraMicroFade));
+      vec3 effectiveLandNormal = normalize(mix(landNormal, engineeredNormal, flatEngineered * 0.94));
 
       // Narrow Clean Boca Chica White-Sand Beach Strip (-48m..0m) + Green Coastal Dune Grass Buffer
       float beachBand = smoothstep(-48.0, -14.0, signedShore) * (1.0 - smoothstep(0.0, 7.0, signedShore));
-      vec3 brightBeach = vec3(0.89, 0.85, 0.76) + (fineNoise - 0.5) * 0.035;
+      vec3 brightBeach = vec3(0.89, 0.85, 0.76) + (fineNoise - 0.5) * 0.035 + microGrain * 0.10;
       landCol = mix(landCol, brightBeach, beachBand * 0.92);
 
       // Green coastal dune grass tufts separating the white beach from inland wetlands
       float duneGrassBand = smoothstep(-58.0, -44.0, signedShore) * (1.0 - smoothstep(-36.0, -24.0, signedShore));
       float grassTuft = smoothstep(0.36, 0.70, midNoise * 0.6 + fineNoise * 0.4);
-      landCol = mix(landCol, vec3(0.26, 0.39, 0.21), duneGrassBand * grassTuft * 0.82);
+      landCol = mix(landCol, vec3(0.26, 0.39, 0.21) + microGrain * 0.08, duneGrassBand * grassTuft * 0.82);
 
       // Glossy wet sand swash edge right along the Gulf surf
-      float wetSand = smoothstep(-11.5 + (nMid.g - 0.5) * 3.5, 1.8, signedShore) * (1.0 - smoothstep(1.8, 6.5, signedShore));
-      landCol = mix(landCol, vec3(0.46, 0.42, 0.35), wetSand * 0.70);
+      float wetSand = smoothstep(-13.0 + (nMid.g - 0.5) * 3.8, 2.2, signedShore) * (1.0 - smoothstep(2.2, 6.8, signedShore));
+      landCol = mix(landCol, vec3(0.42, 0.38, 0.31) + microGrain * 0.04, wetSand * 0.74);
 
       // Directional Sun / Moonlight shading + sky fill
       float landNdl = max(dot(effectiveLandNormal, sunDir), 0.0);
@@ -343,14 +359,15 @@ const TERRAIN_FRAGMENT_SHADER = `
 
       // Glossy wet-sand Fresnel sky reflection + sun/moon specular highlight along shore
       if (wetSand > 0.01) {
-        float wetNdotV = max(dot(effectiveLandNormal, viewDir), 0.0);
-        float wetFresnel = 0.04 + 0.96 * pow(1.0 - wetNdotV, 4.0);
-        vec3 wetReflDir = reflect(-viewDir, effectiveLandNormal);
+        vec3 wetNormal = normalize(vec3(-microGrad.x * 0.16, 1.0, -microGrad.y * 0.16));
+        float wetNdotV = max(dot(wetNormal, viewDir), 0.0);
+        float wetFresnel = 0.05 + 0.95 * pow(1.0 - wetNdotV, 3.8);
+        vec3 wetReflDir = reflect(-viewDir, wetNormal);
         vec3 wetSkyRefl = mix(uHorizonColor, uSkyMidColor, smoothstep(0.0, 0.32, clamp(wetReflDir.y, 0.0, 1.0)));
-        landCol = mix(landCol, wetSkyRefl, wetSand * wetFresnel * 0.58);
+        landCol = mix(landCol, wetSkyRefl, wetSand * wetFresnel * 0.68);
 
         vec3 halfVecLand = normalize(sunDir + viewDir);
-        float wetSpec = pow(max(dot(effectiveLandNormal, halfVecLand), 0.0), 48.0) * wetSand * 0.42;
+        float wetSpec = pow(max(dot(wetNormal, halfVecLand), 0.0), 62.0) * wetSand * 0.58;
         landCol += uGlintColor * wetSpec;
       }
 
@@ -374,8 +391,19 @@ const TERRAIN_FRAGMENT_SHADER = `
       vec2 wSlope = (g1 * 0.65 + g2 * 0.45) * waveSlope;
       vec3 waveNormal = normalize(vec3(-wSlope.x, 1.0, -wSlope.y));
 
-      float depthFactor = smoothstep(0.0, 380.0, signedShore + (hC - 0.5) * 18.0);
+      // Shallow turquoise-amber water absorption right near shoreline (depth 0..35m)
+      float shallowDepth = clamp(signedShore + (hC - 0.5) * 7.5, 0.0, 35.0) / 35.0;
+      float shallowMask = 1.0 - smoothstep(0.0, 1.0, shallowDepth);
+      vec3 sandyAmberTint = mix(
+        vec3(0.56, 0.52, 0.34),
+        uWaterShallow * 1.32 + vec3(0.02, 0.08, 0.06),
+        smoothstep(0.0, 0.44, shallowDepth)
+      );
+      sandyAmberTint *= mix(1.0, 0.28, uNightFactor);
+
+      float depthFactor = smoothstep(14.0, 380.0, signedShore + (hC - 0.5) * 18.0);
       vec3 waterBody = mix(uWaterShallow, uWaterDeep, depthFactor);
+      waterBody = mix(waterBody, sandyAmberTint, shallowMask * 0.72);
 
       // Schlick Fresnel sky reflection adapted to timeOfDay
       float NdotV = max(dot(waveNormal, viewDir), 0.0);
@@ -390,35 +418,44 @@ const TERRAIN_FRAGMENT_SHADER = `
 
       oceanCol = mix(waterBody, skyReflect, clamp(fresnel * 0.86 + 0.06, 0.0, 0.95));
 
-      // Sparkling Sun / Moonlight shimmer
+      // Sharpened Broken Sun Glitter Path (day/sunset) & Silvery Moon Glitter Path (night) toward horizon
       vec3 halfVec = normalize(sunDir + viewDir);
       float ndh = max(dot(waveNormal, halfVec), 0.0);
-      float specBroad = pow(ndh, mix(28.0, 42.0, uNightFactor));
-      float specSparkle = pow(ndh, mix(155.0, 210.0, uNightFactor)) * smoothstep(0.32, 0.78, hC);
+      float specBroad = pow(ndh, mix(30.0, 46.0, uNightFactor));
+      float specSparkle = pow(ndh, mix(170.0, 235.0, uNightFactor)) * smoothstep(0.30, 0.78, hC);
+      vec2 toSunXZ = normalize(sunDir.xz + vec2(0.0001));
+      vec2 viewXZ = normalize(-viewDir.xz + vec2(0.0001));
+      float azimuthAlign = pow(max(dot(toSunXZ, viewXZ), 0.0), mix(5.0, 7.5, uNightFactor));
+      float facetBreak = smoothstep(0.36, 0.82, w1.g * 0.45 + w2.r * 0.55);
+      float glitterSpark = pow(ndh, mix(240.0, 320.0, uNightFactor)) * (0.42 + 1.42 * facetBreak);
       float glintFade = 1.0 - smoothstep(320.0, 5800.0, dist);
+      float pathHorizonFade = 1.0 - smoothstep(1800.0, 6500.0, dist);
       float broadGain = mix(0.45, 0.28, uNightFactor);
       float sparkleGain = mix(1.45, 1.15, uNightFactor);
-      oceanCol += (uGlintColor * 0.65 * specBroad * broadGain + uGlintColor * specSparkle * sparkleGain) * glintFade;
+      vec3 glitterTint = mix(uGlintColor, vec3(0.86, 0.94, 1.0), uNightFactor);
+      oceanCol += glitterTint * 0.55 * specBroad * broadGain * glintFade;
+      oceanCol += glitterTint * (specSparkle * sparkleGain + glitterSpark * mix(2.3, 1.85, uNightFactor) * (0.35 + 0.65 * azimuthAlign)) * pathHorizonFade;
     }
 
     vec3 surfaceCol = mix(landCol, oceanCol, waterMask);
 
-    // Crisp 2-band animated swash foam only near shoreline (zero extra work far away!)
-    if (abs(signedShore) < 34.0 && dist < 3800.0) {
+    // Crisp 2-wave animated swash foam bands pulsing gently onto the beach (zero extra work far away!)
+    if (abs(signedShore) < 36.0 && dist < 3800.0) {
       float surfBreak = nMid.r * 0.55 + nMid.g * 0.45;
-      float swashWave1 = sin(uTime * 1.35 + p.y * 0.025 + surfBreak * 4.5) * 2.8;
-      float swashWave2 = sin(uTime * 1.05 - p.y * 0.018 + surfBreak * 3.8 + 1.8) * 3.4;
-      float swashNoise = (surfBreak - 0.5) * 7.5;
+      float microFoamTex = texture2D(uNoiseTex, p * 0.045 + vec2(-uTime * 0.012, uTime * 0.008)).g;
+      float swashWave1 = sin(uTime * 1.25 + p.y * 0.024 + surfBreak * 4.2) * 3.1;
+      float swashWave2 = sin(uTime * 0.95 - p.y * 0.017 + surfBreak * 3.6 + 2.1) * 3.6;
+      float swashNoise = (surfBreak - 0.5) * 7.2;
 
       // Band 1: Primary shore swash lip
-      float primaryZone = 1.0 - smoothstep(0.35, 4.2, abs(signedShore - (2.2 + swashWave1 + swashNoise * 0.7)));
+      float primaryZone = 1.0 - smoothstep(0.35, 4.4, abs(signedShore - (2.0 + swashWave1 + swashNoise * 0.68)));
       // Band 2: Secondary outer shoaling wave crest
-      float outerZone   = 1.0 - smoothstep(0.45, 5.0, abs(signedShore - (15.5 + swashWave2 + swashNoise)));
+      float outerZone   = 1.0 - smoothstep(0.45, 5.2, abs(signedShore - (15.8 + swashWave2 + swashNoise)));
 
-      float lacyFoam = smoothstep(0.30, 0.70, surfBreak);
-      float foamAlpha = clamp((primaryZone * 0.88 + outerZone * 0.54) * lacyFoam, 0.0, 0.88);
+      float lacyFoam = smoothstep(0.28, 0.72, surfBreak * 0.55 + microFoamTex * 0.45);
+      float foamAlpha = clamp((primaryZone * 0.92 + outerZone * 0.58) * lacyFoam, 0.0, 0.92);
       foamAlpha *= 1.0 - smoothstep(900.0, 3800.0, dist);
-      vec3 foamColor = mix(vec3(0.96, 0.91, 0.84), vec3(0.42, 0.52, 0.68), uNightFactor);
+      vec3 foamColor = mix(vec3(0.97, 0.94, 0.89), vec3(0.46, 0.56, 0.72), uNightFactor);
       surfaceCol = mix(surfaceCol, foamColor, foamAlpha);
     }
 
@@ -806,7 +843,8 @@ export const StarbaseTerrain: React.FC<StarbaseTerrainProps> = ({
     [],
   );
 
-  // Single-draw-call InstancedMesh scatter (~140 instances: coastal scrub, safety bollards, Highway 4 barriers)
+  // Single-draw-call InstancedMesh scatter (52 instances: safety bollards & Highway 4 barriers;
+  // coastal palms, mesquite shrubs, Starfactory, Starbase Village, crane & vehicles live in StarbaseProps)
   const scatterInstances = useMemo(() => {
     const items: Array<{
       pos: [number, number, number];
@@ -814,12 +852,6 @@ export const StarbaseTerrain: React.FC<StarbaseTerrainProps> = ({
       rotY: number;
       color: string;
     }> = [];
-
-    let seed = 1337;
-    const rand = () => {
-      seed = (seed * 16807) % 2147483647;
-      return (seed - 1) / 2147483646;
-    };
 
     // 1) 26 concrete jersey road barriers lining Highway 4 (z ~ -55)
     for (let i = 0; i < 13; i++) {
@@ -860,38 +892,6 @@ export const StarbaseTerrain: React.FC<StarbaseTerrainProps> = ({
         rotY: 0,
         color: '#eab308',
       });
-    }
-
-    // 3) 88 coastal marsh & sea-oxeye scrub bushes (outside apron, avoiding road/buildings/ocean)
-    const scrubPalette = ['#2e4a2b', '#3e5c33', '#4d663a', '#35522d'];
-    let placed = 0;
-    let guard = 0;
-    while (placed < 88 && guard < 600) {
-      guard++;
-      const angle = rand() * Math.PI * 2;
-      const r = 118 + rand() * 340;
-      const x = Math.cos(angle) * r;
-      const z = Math.sin(angle) * r;
-      // Keep strictly on land side of shoreline
-      const approxShoreX = 220 + Math.sin(z * 0.004) * 55;
-      if (x > approxShoreX - 35) continue;
-      // Avoid Highway 4 corridor
-      const roadZ = -55 + Math.sin(x * 0.0045) * 8 * THREE.MathUtils.smoothstep(-x, 80, 350);
-      if (x < -30 && Math.abs(z - roadZ) < 16) continue;
-      // Avoid Mega Bay (-165, -110), High Bay (-195, -68), Rocket Garden (-135, -82) & Tank Farm (-80, -62)
-      if (Math.hypot(x + 165, z + 110) < 48) continue;
-      if (Math.hypot(x + 195, z + 68) < 34) continue;
-      if (Math.hypot(x + 135, z + 82) < 26) continue;
-      if (Math.hypot(x + 80, z + 62) < 40) continue;
-
-      const s = 1.15 + rand() * 1.9;
-      items.push({
-        pos: [x, 0.45 * s, z],
-        scale: [s * 1.35, s * 0.82, s * 1.2],
-        rotY: rand() * Math.PI * 2,
-        color: scrubPalette[placed % scrubPalette.length],
-      });
-      placed++;
     }
 
     return items;
@@ -1489,7 +1489,7 @@ export const StarbaseTerrain: React.FC<StarbaseTerrainProps> = ({
           </group>
 
           {/* ===================== STARBASE HIGH BAY (81m TALL WITH TOP OBSERVATION BAR) ===================== */}
-          <group position={[-195, 0, -68]}>
+          <group position={[-218, 0, -112]}>
             {/* Concrete Foundation Pad */}
             <mesh position={[0, 0.28, 0]} receiveShadow>
               <boxGeometry args={[38, 0.56, 38]} />
@@ -1637,6 +1637,9 @@ export const StarbaseTerrain: React.FC<StarbaseTerrainProps> = ({
               )}
             </group>
           </group>
+
+          {/* ===================== INSTANCED COASTAL VEGETATION, STARFACTORY, VILLAGE & CRANE ===================== */}
+          <StarbaseProps timeOfDay={timeOfDay} />
 
           {/* ===================== PERIMETER LIGHT TOWERS ===================== */}
           {lightTowers.map((lt, idx) => (

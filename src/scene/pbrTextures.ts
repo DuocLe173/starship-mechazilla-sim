@@ -9,6 +9,7 @@ export interface PBRTextureSet {
 let cachedSteel304L: PBRTextureSet | null = null;
 let cachedTPSTiles: PBRTextureSet | null = null;
 let cachedGalvanizedSteel: PBRTextureSet | null = null;
+let cachedConcreteFormwork: PBRTextureSet | null = null;
 
 /** Deterministic pseudo-random helper in [0, 1) */
 function hash2(x: number, y: number): number {
@@ -400,4 +401,141 @@ export function getGalvanizedSteelTextures(): PBRTextureSet | null {
     bumpMap: configureTexture(bumpCanvas, 2, 4, false),
   };
   return cachedGalvanizedSteel;
+}
+
+/**
+ * Lazily-initialized, cached 512x512 PBR texture set for cast-in-place industrial
+ * concrete formwork (Stage 0 OLM legs & Mechazilla tower pedestal):
+ * - Horizontal pour-lift formwork panel seams and vertical board joints
+ * - Recessed tie-rod cone dimples on a regular industrial grid
+ * - Fine aggregate speckle, coastal salt/rain weathering streaks, and tactile bump/roughness
+ */
+export function getConcreteFormworkTextures(): PBRTextureSet | null {
+  if (cachedConcreteFormwork) return cachedConcreteFormwork;
+  if (typeof document === 'undefined') return null;
+
+  const size = 512;
+
+  const colCanvas = document.createElement('canvas');
+  colCanvas.width = size;
+  colCanvas.height = size;
+  const colCtx = colCanvas.getContext('2d');
+
+  const roughCanvas = document.createElement('canvas');
+  roughCanvas.width = size;
+  roughCanvas.height = size;
+  const roughCtx = roughCanvas.getContext('2d');
+
+  const bumpCanvas = document.createElement('canvas');
+  bumpCanvas.width = size;
+  bumpCanvas.height = size;
+  const bumpCtx = bumpCanvas.getContext('2d');
+
+  if (!colCtx || !roughCtx || !bumpCtx) return null;
+
+  // Base warm-grey Boca Chica structural concrete
+  colCtx.fillStyle = '#aba79f';
+  colCtx.fillRect(0, 0, size, size);
+
+  roughCtx.fillStyle = 'rgb(228, 228, 228)';
+  roughCtx.fillRect(0, 0, size, size);
+
+  bumpCtx.fillStyle = 'rgb(132, 132, 132)';
+  bumpCtx.fillRect(0, 0, size, size);
+
+  // 1. Formwork panel tone variation (4 horizontal lifts x 4 vertical panels)
+  const rows = 4;
+  const cols = 4;
+  const panelH = size / rows;
+  const panelW = size / cols;
+
+  for (let r = 0; r < rows; r++) {
+    const y0 = r * panelH;
+    const liftShift = (hash2(r, 11.3) - 0.5) * 12;
+    for (let c = 0; c < cols; c++) {
+      const x0 = c * panelW;
+      const delta = (hash2(c + 5, r + 17) - 0.5) * 14 + liftShift;
+      const base = Math.round(168 + delta);
+      colCtx.fillStyle = `rgb(${base + 2}, ${base}, ${base - 5})`;
+      colCtx.fillRect(x0, y0, panelW, panelH);
+
+      const rVal = Math.round(224 + (hash2(c + 23, r + 31) - 0.5) * 26);
+      roughCtx.fillStyle = `rgb(${rVal}, ${rVal}, ${rVal})`;
+      roughCtx.fillRect(x0, y0, panelW, panelH);
+
+      // Subtle panel formwork seam grooves
+      colCtx.strokeStyle = 'rgba(72, 68, 62, 0.38)';
+      colCtx.lineWidth = 2;
+      colCtx.strokeRect(x0 + 0.5, y0 + 0.5, panelW - 1, panelH - 1);
+
+      bumpCtx.strokeStyle = 'rgb(76, 76, 76)';
+      bumpCtx.lineWidth = 2.5;
+      bumpCtx.strokeRect(x0 + 0.5, y0 + 0.5, panelW - 1, panelH - 1);
+
+      roughCtx.strokeStyle = 'rgb(248, 248, 248)';
+      roughCtx.lineWidth = 2;
+      roughCtx.strokeRect(x0 + 0.5, y0 + 0.5, panelW - 1, panelH - 1);
+
+      // Recessed tie-rod cone holes (2x2 per formwork panel)
+      const tieOffsets = [
+        [0.25, 0.3],
+        [0.75, 0.3],
+        [0.25, 0.72],
+        [0.75, 0.72],
+      ];
+      for (const [tx, ty] of tieOffsets) {
+        const cx = x0 + panelW * tx;
+        const cy = y0 + panelH * ty;
+
+        colCtx.beginPath();
+        colCtx.arc(cx, cy, 4.2, 0, Math.PI * 2);
+        colCtx.fillStyle = 'rgba(62, 58, 54, 0.52)';
+        colCtx.fill();
+
+        bumpCtx.beginPath();
+        bumpCtx.arc(cx, cy, 4.6, 0, Math.PI * 2);
+        bumpCtx.fillStyle = 'rgb(52, 52, 52)';
+        bumpCtx.fill();
+      }
+    }
+  }
+
+  // 2. Fine mineral aggregate pores & sand-blasted surface grain
+  for (let i = 0; i < 3200; i++) {
+    const x = hash2(i, 3.7) * size;
+    const y = hash2(i, 9.3) * size;
+    const sz = 1 + hash2(i, 17.1) * 2.4;
+    const dark = hash2(i, 29.9) > 0.45;
+
+    colCtx.fillStyle = dark ? 'rgba(68, 64, 58, 0.16)' : 'rgba(232, 228, 220, 0.14)';
+    colCtx.fillRect(x, y, sz, sz);
+
+    const bVal = dark ? 106 : 152;
+    bumpCtx.fillStyle = `rgba(${bVal}, ${bVal}, ${bVal}, 0.55)`;
+    bumpCtx.fillRect(x, y, sz, sz);
+  }
+
+  // 3. Vertical coastal rain-wash & exhaust soot weathering streaks
+  for (let i = 0; i < 110; i++) {
+    const x = hash2(i, 47.3) * size;
+    const y = hash2(i, 59.1) * size;
+    const w = 2 + hash2(i, 67.7) * 6.5;
+    const h = 36 + hash2(i, 79.3) * 120;
+    const soot = hash2(i, 89.7) > 0.65;
+
+    colCtx.fillStyle = soot ? 'rgba(54, 52, 50, 0.12)' : 'rgba(98, 92, 82, 0.10)';
+    colCtx.fillRect(x, y, w, h);
+    if (y + h > size) colCtx.fillRect(x, y - size, w, h);
+
+    roughCtx.fillStyle = 'rgba(246, 246, 246, 0.25)';
+    roughCtx.fillRect(x, y, w, h);
+    if (y + h > size) roughCtx.fillRect(x, y - size, w, h);
+  }
+
+  cachedConcreteFormwork = {
+    map: configureTexture(colCanvas, 2, 2, true),
+    roughnessMap: configureTexture(roughCanvas, 2, 2, false),
+    bumpMap: configureTexture(bumpCanvas, 2, 2, false),
+  };
+  return cachedConcreteFormwork;
 }

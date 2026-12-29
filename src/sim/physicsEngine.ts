@@ -372,6 +372,8 @@ export class MechazillaEngine {
 
     if (phase !== 'MISSION_COMPLETE') {
       this.resetCatchControlState();
+      this.rcsVentTimer = 0;
+      this.rcsVentIntensity = 0;
     }
     this.waterDelugeIntensity = 0;
     this.holdDownClampOpen = phase === 'PAD_IGNITION' ? 0 : 1;
@@ -761,7 +763,7 @@ export class MechazillaEngine {
           this.pushEvent('success', 'HOÀN TẤT TÁI CHỒNG TẦNG STAGE 0! Tổ hợp Starship mới sẵn sàng cho chuyến bay kế tiếp.');
         } else {
           if (this.rcsVentTimer <= 0) {
-            this.rcsVentTimer = 3.5;
+            this.rcsVentTimer = 5.2;
           }
           this.lockCaughtVehicleInMissionComplete(params);
           this.pushEvent('success', 'NHIỆM VỤ HOÀN TẤT! Phương tiện đã được Mechazilla kẹp giữ an toàn.');
@@ -867,8 +869,11 @@ export class MechazillaEngine {
     if (this.phase !== 'STAGE0_RESTACK') {
       if (this.rcsVentTimer > 0) {
         this.rcsVentTimer = Math.max(0, this.rcsVentTimer - dt);
+        const ventElapsed = 5.2 - this.rcsVentTimer;
         this.rcsVentIntensity =
-          this.rcsVentTimer > 0 ? Math.sin((this.rcsVentTimer / 3.5) * Math.PI) : 0;
+          this.rcsVentTimer > 0
+            ? smoothstep(0, 0.8, ventElapsed) * (1 - smoothstep(4.0, 5.2, ventElapsed))
+            : 0;
       } else {
         this.rcsVentIntensity = 0;
       }
@@ -1334,7 +1339,7 @@ export class MechazillaEngine {
         if (isSettled) {
           this.securedTimer += dt;
           if (this.securedTimer >= 0.4) {
-            this.rcsVentTimer = 3.5;
+            this.rcsVentTimer = 5.2;
             if (isBooster) {
               this.boosterCaught = true;
               this.pushEvent(
@@ -1354,7 +1359,7 @@ export class MechazillaEngine {
         }
       } else {
         this.postCatchHoldTimer += dt;
-        const holdTarget = isBooster ? 2.2 : 1.8;
+        const holdTarget = isBooster ? 5.8 : 5.4;
         if (this.postCatchHoldTimer >= holdTarget) {
           if (isBooster && this.isFullMission) {
             this.enterPhase('ORBIT_STARLINK', params, false);
