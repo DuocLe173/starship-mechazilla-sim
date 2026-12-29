@@ -63,7 +63,7 @@ const CAMERA_ITEMS: Array<{
 ];
 
 function getPhaseOrder(phase: MissionPhase): number {
-  if (phase === 'MISSION_COMPLETE') return 11;
+  if (phase === 'MISSION_COMPLETE') return 12;
   const found = MISSION_PHASES.find((p) => p.id === phase);
   return found ? found.order : 0;
 }
@@ -479,7 +479,7 @@ export const MissionTimelineBar: React.FC<MissionTimelineBarProps> = ({
   const currentPhaseLabel = isStandby
     ? '01 · Sẵn sàng phóng'
     : snapshot.phase === 'MISSION_COMPLETE'
-      ? '10 · Hoàn tất nhiệm vụ'
+      ? '11 · Hoàn tất nhiệm vụ'
       : snapshot.phase === 'ABORT_DIVERT'
         ? 'Hủy bắt né tháp'
         : currentPhaseMeta
@@ -570,7 +570,7 @@ export const MissionTimelineBar: React.FC<MissionTimelineBarProps> = ({
                   isDarkSky ? 'text-slate-100' : 'text-slate-950'
                 }`}
               >
-                10 giai đoạn nhiệm vụ
+                {MISSION_PHASES.length} giai đoạn nhiệm vụ
               </span>
               <span
                 className={`font-mono-tech text-[10px] font-medium ${

@@ -671,12 +671,7 @@ export const MechazillaTower: React.FC<MechazillaTowerProps> = ({
       lowerCableRRef.current.position.y = lowerMidY;
       lowerCableRRef.current.scale.y = lowerLen;
     }
-    let qdOpen = 1.0;
-    if (!live.hasLaunched) {
-      qdOpen = 0.0;
-    } else if (live.phase === 'PAD_IGNITION') {
-      qdOpen = THREE.MathUtils.smoothstep(live.time, 0.0, 4.0);
-    }
+    const qdOpen = live.qdArmOpen ?? (live.hasLaunched ? 1.0 : 0.0);
     if (qdArmRef.current) {
       qdArmRef.current.rotation.y = THREE.MathUtils.lerp(QD_CLOSED_RAD, QD_OPEN_RAD, qdOpen);
     }
@@ -734,12 +729,7 @@ export const MechazillaTower: React.FC<MechazillaTowerProps> = ({
     // 2. Articulated Ship Quick Disconnect (SQD) Swing Arm (y = 90m)
     // Standby (!hasLaunched): hugs Starship side with cryo frost vent
     // PAD_IGNITION (t = 0..4s): smoothly swings open 75° away from rocket & stays retracted during flight/catch
-    let qdOpen = 1.0;
-    if (!live.hasLaunched) {
-      qdOpen = 0.0;
-    } else if (live.phase === 'PAD_IGNITION') {
-      qdOpen = THREE.MathUtils.smoothstep(live.time, 0.0, 4.0);
-    }
+    const qdOpen = live.qdArmOpen ?? (live.hasLaunched ? 1.0 : 0.0);
     if (qdArmRef.current) {
       qdArmRef.current.rotation.y = THREE.MathUtils.lerp(QD_CLOSED_RAD, QD_OPEN_RAD, qdOpen);
     }

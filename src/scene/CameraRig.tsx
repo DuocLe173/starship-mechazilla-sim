@@ -179,11 +179,11 @@ function pickAutoDirectorMode(snap: SimSnapshot): CameraMode {
     case 'LIFTOFF_ASCENT':
       return snap.phaseProgress < 0.52 ? 'overview' : 'engine_bay';
     case 'MAX_Q_SPACE':
-      return 'flap_cam';
+      return 'overview';
     case 'HOT_STAGING':
       return 'overview';
     case 'BOOSTER_BOOSTBACK':
-      return 'booster_onboard';
+      return 'overview';
     case 'BOOSTER_CATCH':
       return 'chopsticks';
     case 'ORBIT_STARLINK':
@@ -193,6 +193,7 @@ function pickAutoDirectorMode(snap: SimSnapshot): CameraMode {
     case 'SHIP_BELLYFLOP_FLIP':
       return 'return_cam';
     case 'SHIP_CATCH':
+    case 'STAGE0_RESTACK':
     case 'MISSION_COMPLETE':
       return 'chopsticks';
     case 'ABORT_DIVERT':
@@ -244,6 +245,8 @@ export const CameraRig: React.FC<CameraRigProps> = ({
   const worldUp = useMemo(() => new THREE.Vector3(0, 1, 0), []);
   const prevShakeOffset = useRef(new THREE.Vector3());
   const smoothedShakeAmp = useRef(0);
+  const sonicBoomTraumaRef = useRef(0);
+  const prevMachRef = useRef(0);
   const tmpShake = useMemo(() => new THREE.Vector3(), []);
 
   const computeFocusCenter = (snap: SimSnapshot, out: THREE.Vector3): THREE.Vector3 => {
@@ -312,7 +315,6 @@ export const CameraRig: React.FC<CameraRigProps> = ({
   useFrame(({ clock }, rawDelta) => {
     // Always read the exact live 60-144 FPS snapshot updated by SimTicker (matches imperative 3D meshes!)
     const snap = getLiveSnapshot();
-    rocketAudio.update(snap);
 
     const activePart = focusedLivePart ?? null;
     const focusedPartChanged = prevFocusedPartRef.current !== activePart;
@@ -323,6 +325,25 @@ export const CameraRig: React.FC<CameraRigProps> = ({
       ? ((partMeta = computeLivePartWorldPosition(activePart, snap, tmpFocus)), tmpFocus)
       : computeFocusCenter(snap, tmpFocus);
     const phase = snap.phase;
+
+    const camDist = camera.position.distanceTo(focus);
+    rocketAudio.update(snap, camDist);
+
+    const curMach = snap.machNumber ?? 0;
+    const prevMach = prevMachRef.current;
+    prevMachRef.current = curMach;
+    if (
+      snap.isRunning &&
+      snap.hasLaunched &&
+      snap.atmosphereFactor > 0.15 &&
+      Math.abs(curMach - prevMach) < 1.5 &&
+      ((prevMach < 1.0 && curMach >= 1.0) || (prevMach > 1.0 && curMach <= 1.0))
+    ) {
+      rocketAudio.triggerDoubleSonicBoom(
+        THREE.MathUtils.clamp(snap.atmosphereFactor * 1.15, 0.35, 1.1),
+      );
+      sonicBoomTraumaRef.current = 0.55;
+    }
 
     // Detect phase transitions / timeline jumps
     const phaseChanged = prevPhaseRef.current !== '' && prevPhaseRef.current !== phase;
@@ -483,10 +504,20 @@ export const CameraRig: React.FC<CameraRigProps> = ({
           desiredLook.copy(focus);
           break;
         }
+        case 'ABORT_DIVERT': {
+          if (snap.abortStage === 'IMPACT_EXPLOSION' || snap.offshoreExplosion) {
+            desiredPos.set(focus.x + 162, Math.max(54, focus.y + 48), focus.z + 192);
+            desiredLook.set(focus.x - 22, 44, focus.z);
+          } else {
+            desiredPos.set(focus.x + 68, Math.max(28, focus.y + 16), focus.z + 82);
+            desiredLook.set(focus.x, Math.max(12, focus.y), focus.z);
+          }
+          break;
+        }
         case 'BOOSTER_CATCH':
         case 'SHIP_CATCH':
+        case 'STAGE0_RESTACK':
         case 'MISSION_COMPLETE':
-        case 'ABORT_DIVERT':
         default: {
           desiredPos.set(focus.x + 56, Math.max(58, focus.y + 4), focus.z + 68);
           desiredLook.set(focus.x - 4, Math.max(52, focus.y), focus.z);
@@ -509,11 +540,12 @@ export const CameraRig: React.FC<CameraRigProps> = ({
       const isShip = snap.focusVehicle === 'SHIP' && !snap.ship.attachedToBooster;
       const veh = isShip ? snap.ship : snap.booster;
       const comY = isShip ? 20 : 26;
-      const topOffset = isShip ? 44 : 67;
+      const topOffset = isShip ? 45.5 : 69.5;
       tmpCom.set(veh.pos.x, veh.pos.y + comY, veh.pos.z);
       tmpEuler.set(veh.roll, 0, veh.pitch);
       tmpQuat.setFromEuler(tmpEuler);
-      tmpOffset.set(6.4, topOffset - comY, 4.8).applyQuaternion(tmpQuat);
+      // Cleanly outside Grid Fin sweep radius (> 12m radial clearance) to prevent lattice/hull clipping
+      tmpOffset.set(isShip ? 9.8 : 10.6, topOffset - comY, isShip ? 8.6 : 9.2).applyQuaternion(tmpQuat);
       tmpLookOffset.set(0, -8 - comY, 0).applyQuaternion(tmpQuat);
       desiredPos.copy(tmpCom).add(tmpOffset);
       desiredLook.copy(tmpCom).add(tmpLookOffset);
@@ -526,7 +558,7 @@ export const CameraRig: React.FC<CameraRigProps> = ({
         tmpCom.set(ship.pos.x, ship.pos.y + shipComY, ship.pos.z);
         tmpEuler.set(ship.roll, 0, ship.pitch);
         tmpQuat.setFromEuler(tmpEuler);
-        tmpOffset.set(3.4, 41.5 - shipComY, 7.6).applyQuaternion(tmpQuat);
+        tmpOffset.set(6.8, 42.5 - shipComY, 11.2).applyQuaternion(tmpQuat);
         tmpLookOffset.set(11.5, 4.0 - shipComY, -1.8).applyQuaternion(tmpQuat);
         desiredPos.copy(tmpCom).add(tmpOffset);
         desiredLook.copy(tmpCom).add(tmpLookOffset);
@@ -536,7 +568,8 @@ export const CameraRig: React.FC<CameraRigProps> = ({
         tmpCom.set(booster.pos.x, booster.pos.y + boosterComY, booster.pos.z);
         tmpEuler.set(booster.roll, 0, booster.pitch);
         tmpQuat.setFromEuler(tmpEuler);
-        tmpOffset.set(5.8, 68.5 - boosterComY, 6.2).applyQuaternion(tmpQuat);
+        // > 12m radial clearance outside Grid Fin lattice sweep radius
+        tmpOffset.set(9.6, 70.5 - boosterComY, 10.2).applyQuaternion(tmpQuat);
         tmpLookOffset.set(0.6, 6.0 - boosterComY, -1.5).applyQuaternion(tmpQuat);
         desiredPos.copy(tmpCom).add(tmpOffset);
         desiredLook.copy(tmpCom).add(tmpLookOffset);
@@ -658,6 +691,11 @@ export const CameraRig: React.FC<CameraRigProps> = ({
         const maxAmp = activePart ? 0.14 : isVehicleMounted ? 0.16 : 0.42;
         targetShakeAmp = activePower * distAtten * maxAmp;
       }
+    }
+
+    sonicBoomTraumaRef.current = Math.max(0, sonicBoomTraumaRef.current - dt * 1.35);
+    if (sonicBoomTraumaRef.current > 0.001) {
+      targetShakeAmp += sonicBoomTraumaRef.current * 0.48;
     }
 
     const shakeSmooth = 1 - Math.exp(-dt * 9.0);

@@ -709,9 +709,7 @@ export const StarshipUpperStage: React.FC<StarshipUpperStageProps> = ({
     if (sMesh.instanceColor) sMesh.instanceColor.needsUpdate = true;
   }, [sparkDummy, sparkColorTmp, sparkSeeds]);
 
-  const showAscentVaporGroup =
-    visuals.showExhaustFX &&
-    (snapshot.phase === 'LIFTOFF_ASCENT' || snapshot.phase === 'MAX_Q_SPACE');
+  const showAscentVaporGroup = false;
   const plasma = THREE.MathUtils.clamp(ship.plasmaIntensity, 0, 1);
   const showReentrySparks = visuals.showExhaustFX && plasma > 0.08;
 
@@ -739,16 +737,7 @@ export const StarshipUpperStage: React.FC<StarshipUpperStageProps> = ({
     }
 
     if (vaporConeGroupRef.current) {
-      vaporConeGroupRef.current.visible = vaporIntensity > 0.006;
-      const shimmerScale = 0.96 + Math.sin(t * 14.0) * 0.03 + vaporIntensity * 0.08;
-      vaporConeGroupRef.current.scale.set(shimmerScale, 1.0, shimmerScale);
-    }
-
-    if (vaporIntensity > 0.005) {
-      vaporConeMat.uniforms.uTime.value = t;
-      vaporConeMat.uniforms.uIntensity.value = vaporIntensity;
-      maxQVaporMat.uniforms.uTime.value = t;
-      maxQVaporMat.uniforms.uIntensity.value = vaporIntensity * 0.92;
+      vaporConeGroupRef.current.visible = false;
     }
 
     if (livePlasma > 0.02) {

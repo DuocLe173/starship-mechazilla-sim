@@ -15,8 +15,12 @@ class RocketAudioEngine {
   private initialized = false;
 
   private masterGain: GainNode | null = null;
+  private noiseBuffer: AudioBuffer | null = null;
+  private lastBoomAtMs = 0;
 
-  // Voice 1: Raptor engine roar + sub-bass + supersonic crackle
+  // Voice 1: Raptor engine roar + sub-bass + supersonic crackle (routed through physical speed-of-sound delay)
+  private engineDelay: DelayNode | null = null;
+  private engineDistanceGain: GainNode | null = null;
   private roarFilter: BiquadFilterNode | null = null;
   private roarGain: GainNode | null = null;
   private subOsc: OscillatorNode | null = null;
@@ -124,6 +128,20 @@ class RocketAudioEngine {
 
     const noiseBuffer = this.createNoiseBuffer(ctx, 4.0);
     const crackleBuffer = this.createCrackleBuffer(ctx, 3.0);
+    this.noiseBuffer = noiseBuffer;
+
+    // Physical speed-of-sound propagation delay + distance attenuation bus for Raptor engines
+    const engineDelay = ctx.createDelay(5.0);
+    engineDelay.delayTime.value = 0.35;
+
+    const engineDistanceGain = ctx.createGain();
+    engineDistanceGain.gain.value = 1.0;
+
+    engineDelay.connect(engineDistanceGain);
+    engineDistanceGain.connect(masterGain);
+
+    this.engineDelay = engineDelay;
+    this.engineDistanceGain = engineDistanceGain;
 
     // ---- 1A. Deep Raptor Roar (low-pass noise 70..260 Hz) ----
     const roarSrc = ctx.createBufferSource();
@@ -140,7 +158,7 @@ class RocketAudioEngine {
 
     roarSrc.connect(roarFilter);
     roarFilter.connect(roarGain);
-    roarGain.connect(masterGain);
+    roarGain.connect(engineDelay);
     roarSrc.start();
 
     this.roarFilter = roarFilter;
@@ -169,7 +187,7 @@ class RocketAudioEngine {
 
     subOsc.connect(subFilter);
     subFilter.connect(subGain);
-    subGain.connect(masterGain);
+    subGain.connect(engineDelay);
     subOsc.start();
     subLfo.start();
 
@@ -204,7 +222,7 @@ class RocketAudioEngine {
     crackleSrc.connect(crackleFilter);
     crackleFilter.connect(crackleModGain);
     crackleModGain.connect(crackleGain);
-    crackleGain.connect(masterGain);
+    crackleGain.connect(engineDelay);
     crackleSrc.start();
     crackleLfo.start();
 
@@ -257,12 +275,144 @@ class RocketAudioEngine {
     this.rcsGain = rcsGain;
   }
 
-  public update(snap: SimSnapshot): void {
+  public triggerDoubleSonicBoom(intensity = 1.0): void {
+    if (
+      !this.ctx ||
+      !this.initialized ||
+      !this.enabled ||
+      !this.masterGain ||
+      this.ctx.state !== 'running'
+    ) {
+      return;
+    }
+
+    const nowMs = performance.now();
+    if (nowMs - this.lastBoomAtMs < 2800) {
+      return;
+    }
+    this.lastBoomAtMs = nowMs;
+
+    const ctx = this.ctx;
+    const master = this.masterGain;
+    const amp = Math.max(0.25, Math.min(1.4, intensity));
+    const baseTime = ctx.currentTime + 0.01;
+
+    // 2 crisp N-wave impulses separated by 115ms (bow shock + tail shock)
+    const offsets = [0, 0.115];
+    for (let i = 0; i < offsets.length; i++) {
+      const t0 = baseTime + offsets[i];
+      const pulseScale = i === 0 ? amp : amp * 0.84;
+
+      // Sub-bass N-wave pressure thump
+      const osc = ctx.createOscillator();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(92, t0);
+      osc.frequency.exponentialRampToValueAtTime(24, t0 + 0.19);
+
+      const oscGain = ctx.createGain();
+      oscGain.gain.setValueAtTime(0.0001, t0);
+      oscGain.gain.linearRampToValueAtTime(0.72 * pulseScale, t0 + 0.006);
+      oscGain.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.24);
+
+      osc.connect(oscGain);
+      oscGain.connect(master);
+      osc.start(t0);
+      osc.stop(t0 + 0.26);
+
+      // Crisp shock-wave crack transient
+      if (this.noiseBuffer) {
+        const crackSrc = ctx.createBufferSource();
+        crackSrc.buffer = this.noiseBuffer;
+
+        const crackFilter = ctx.createBiquadFilter();
+        crackFilter.type = 'bandpass';
+        crackFilter.frequency.setValueAtTime(920, t0);
+        crackFilter.frequency.exponentialRampToValueAtTime(190, t0 + 0.16);
+        crackFilter.Q.value = 0.85;
+
+        const crackGain = ctx.createGain();
+        crackGain.gain.setValueAtTime(0.0001, t0);
+        crackGain.gain.linearRampToValueAtTime(0.55 * pulseScale, t0 + 0.004);
+        crackGain.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.18);
+
+        crackSrc.connect(crackFilter);
+        crackFilter.connect(crackGain);
+        crackGain.connect(master);
+        crackSrc.start(t0, Math.random() * 1.5, 0.22);
+      }
+    }
+  }
+
+  public triggerExplosionSound(): void {
+    if (
+      !this.ctx ||
+      !this.initialized ||
+      !this.enabled ||
+      !this.masterGain ||
+      this.ctx.state !== 'running'
+    ) {
+      return;
+    }
+
+    const ctx = this.ctx;
+    const master = this.masterGain;
+    const t0 = ctx.currentTime + 0.01;
+
+    // Deep sub-bass detonation boom: 65 Hz -> 18 Hz
+    const boomOsc = ctx.createOscillator();
+    boomOsc.type = 'sine';
+    boomOsc.frequency.setValueAtTime(65, t0);
+    boomOsc.frequency.exponentialRampToValueAtTime(18, t0 + 1.85);
+
+    const boomGain = ctx.createGain();
+    boomGain.gain.setValueAtTime(0.0001, t0);
+    boomGain.gain.linearRampToValueAtTime(0.92, t0 + 0.018);
+    boomGain.gain.exponentialRampToValueAtTime(0.0001, t0 + 2.4);
+
+    boomOsc.connect(boomGain);
+    boomGain.connect(master);
+    boomOsc.start(t0);
+    boomOsc.stop(t0 + 2.45);
+
+    // Filtered low-pass fireball roar burst lasting 2.4s
+    if (this.noiseBuffer) {
+      const roarSrc = ctx.createBufferSource();
+      roarSrc.buffer = this.noiseBuffer;
+      roarSrc.loop = true;
+
+      const lpFilter = ctx.createBiquadFilter();
+      lpFilter.type = 'lowpass';
+      lpFilter.frequency.setValueAtTime(760, t0);
+      lpFilter.frequency.exponentialRampToValueAtTime(88, t0 + 2.35);
+      lpFilter.Q.value = 1.15;
+
+      const roarGain = ctx.createGain();
+      roarGain.gain.setValueAtTime(0.0001, t0);
+      roarGain.gain.linearRampToValueAtTime(0.85, t0 + 0.025);
+      roarGain.gain.exponentialRampToValueAtTime(0.0001, t0 + 2.4);
+
+      roarSrc.connect(lpFilter);
+      lpFilter.connect(roarGain);
+      roarGain.connect(master);
+      roarSrc.start(t0);
+      roarSrc.stop(t0 + 2.45);
+    }
+  }
+
+  public update(snap: SimSnapshot, cameraDistM = 120): void {
     if (!this.ctx || !this.initialized || this.ctx.state !== 'running') {
       return;
     }
 
     const now = this.ctx.currentTime;
+    const atmoClamped = Math.max(0, Math.min(1, snap.atmosphereFactor));
+    const speedOfSound = 295 + 48 * atmoClamped; // ~343 m/s sea level -> ~295 m/s stratosphere
+    const safeDist = Math.max(12, Math.min(2500, Number.isFinite(cameraDistM) ? cameraDistM : 120));
+    const delaySec = Math.max(0.04, Math.min(4.5, safeDist / speedOfSound));
+    const distAtten = Math.max(0.18, Math.min(1.15, 120 / (safeDist + 55)));
+
+    this.engineDelay?.delayTime.setTargetAtTime(delaySec, now, 0.14);
+    this.engineDistanceGain?.gain.setTargetAtTime(distAtten, now, 0.12);
     const boosterThrottle =
       snap.booster.visible && snap.booster.activeEngines > 0
         ? snap.booster.throttle

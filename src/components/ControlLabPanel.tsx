@@ -18,9 +18,13 @@ import {
   Sunset,
   MoonStar,
   Clapperboard,
+  AlertTriangle,
+  RotateCcw,
 } from 'lucide-react';
 import {
+  DEFAULT_PARAMS,
   SCENARIO_PRESETS,
+  type FailureInjection,
   type ScenarioId,
   type SimParams,
   type SimSnapshot,
@@ -130,14 +134,46 @@ export const ControlLabPanel: React.FC<ControlLabPanelProps> = ({
 }) => {
   const [activeTab, setActiveTab] = useState<ControlTab>('scenarios');
 
+  const hasAnyFailure =
+    params.failures.softwareGlitch ||
+    params.failures.crosswind80 ||
+    params.failures.stuckGridFin;
+
+  const toggleFailure = (key: keyof FailureInjection) => {
+    onUpdateParams({
+      failures: {
+        ...params.failures,
+        [key]: !params.failures[key],
+      },
+    });
+  };
+
+  const clearFailures = () => {
+    onUpdateParams({
+      failures: {
+        softwareGlitch: false,
+        crosswind80: false,
+        stuckGridFin: false,
+      },
+    });
+  };
+
+  const resetPidDefaults = () => {
+    onUpdateParams({
+      pidPos: { ...DEFAULT_PARAMS.pidPos },
+      pidAtt: { ...DEFAULT_PARAMS.pidAtt },
+      pidVert: { ...DEFAULT_PARAMS.pidVert },
+    });
+  };
+
   return (
     <aside
       aria-label="Bảng điều khiển mô phỏng"
       aria-hidden={!isOpen}
-      className={`liquid-glass-bar fixed top-16 bottom-[98px] left-3 z-30 flex w-[340px] max-w-[calc(100vw-24px)] flex-col overflow-hidden rounded-3xl transition-[transform,opacity] duration-200 ease-out ${
+      className={`liquid-glass-bar-dark fixed top-4 bottom-[102px] left-[80px] z-40 flex w-[348px] max-w-[calc(100vw-96px)] flex-col overflow-hidden rounded-3xl transition-[transform,opacity] duration-200 ease-out ${
         isOpen
           ? 'pointer-events-auto translate-x-0 opacity-100'
-          : 'pointer-events-none -translate-x-[calc(100%+24px)] opacity-0'
+          : 'pointer-events-none -translate-x-[calc(100%+100px)] opacity-0'
       }`}
     >
       {/* Header */}
@@ -160,11 +196,11 @@ export const ControlLabPanel: React.FC<ControlLabPanelProps> = ({
 
       {/* Tactile 3-Tab Pill Switcher */}
       <div className="border-b border-white/16 px-3 py-2" role="tablist">
-        <div className="grid grid-cols-3 gap-1 rounded-full border border-white/20 bg-white/[0.08] p-1 shadow-[inset_0_1px_0_rgba(255,255,255,0.24)]">
+        <div className="grid grid-cols-[0.88fr_1.34fr_0.88fr] gap-1 rounded-full border border-white/20 bg-white/[0.08] p-1 shadow-[inset_0_1px_0_rgba(255,255,255,0.24)]">
           {(
             [
               { id: 'scenarios', label: 'Kịch bản', icon: Compass },
-              { id: 'pid', label: 'PID và giảm chấn', icon: SlidersHorizontal },
+              { id: 'pid', label: 'PID & Giảm chấn', icon: SlidersHorizontal },
               { id: 'manual', label: 'Thủ công', icon: Gamepad2 },
             ] as const
           ).map(({ id, label, icon: Icon }) => {
@@ -332,6 +368,70 @@ export const ControlLabPanel: React.FC<ControlLabPanelProps> = ({
               </div>
             </div>
 
+            {/* Go/No-Go Offshore Failure Injection Section */}
+            <div className="space-y-2 border-t border-white/16 pt-3.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="flex items-center gap-1.5 text-[11px] font-medium text-rose-200/95">
+                  <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-rose-400" />
+                  <span>Kiểm tra Go/No-Go (nổ ngoài khơi)</span>
+                </span>
+                {hasAnyFailure && (
+                  <button
+                    type="button"
+                    onClick={clearFailures}
+                    className="liquid-glass-pill-dark h-6 px-2 text-[10px] font-medium text-slate-200 hover:text-white"
+                  >
+                    Xóa lỗi
+                  </button>
+                )}
+              </div>
+
+              <div className="space-y-1.5">
+                {(
+                  [
+                    {
+                      key: 'softwareGlitch',
+                      label: 'Lỗi phần mềm máy tính bay (No-Go)',
+                    },
+                    {
+                      key: 'crosswind80',
+                      label: 'Gió cắt ngang 80 km/h',
+                    },
+                    {
+                      key: 'stuckGridFin',
+                      label: 'Kẹt cánh lưới 15°',
+                    },
+                  ] as const
+                ).map(({ key, label }) => {
+                  const active = params.failures[key];
+                  return (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => toggleFailure(key)}
+                      aria-pressed={active}
+                      className={`flex w-full items-center justify-between gap-2 rounded-xl border px-3 py-2 text-left text-[11px] font-medium transition-all duration-200 ease-out active:scale-[0.98] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-rose-300 ${
+                        active
+                          ? 'border-rose-400/60 bg-rose-500/24 text-rose-50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)]'
+                          : 'border-white/14 bg-white/[0.05] text-slate-100/90 hover:border-white/28 hover:bg-white/[0.11]'
+                      }`}
+                    >
+                      <span className="truncate">{label}</span>
+                      <span
+                        className={`shrink-0 rounded-full px-2 py-0.5 font-mono-tech text-[10px] font-semibold ${
+                          active
+                            ? 'bg-rose-400/90 text-slate-950'
+                            : 'bg-white/10 text-slate-300'
+                        }`}
+                      >
+                        {active ? 'Bật' : 'Tắt'}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
             {/* Environment Parameters */}
             <div className="space-y-3 border-t border-white/16 pt-3.5">
               <div className="text-[11px] font-medium text-slate-200/85">
@@ -431,15 +531,25 @@ export const ControlLabPanel: React.FC<ControlLabPanelProps> = ({
 
             {/* Position PID */}
             <div className="space-y-2.5">
-              <div className="text-[11px] font-medium text-slate-200/85">
-                Vòng ngoài: PID vị trí ngang
+              <div className="flex items-center justify-between gap-2">
+                <div className="text-[11px] font-medium text-slate-200/85">
+                  Vòng ngoài: PID vị trí ngang
+                </div>
+                <button
+                  type="button"
+                  onClick={resetPidDefaults}
+                  className="liquid-glass-pill-dark h-6 px-2 text-[10px] font-medium text-slate-200 hover:text-white"
+                >
+                  <RotateCcw className="h-3 w-3 shrink-0" />
+                  <span>Đặt lại chuẩn</span>
+                </button>
               </div>
               <SliderRow
                 label="Kp vị trí"
                 valueDisplay={params.pidPos.kp.toFixed(2)}
-                min={0.05}
-                max={0.6}
-                step={0.01}
+                min={0.02}
+                max={1.4}
+                step={0.02}
                 value={params.pidPos.kp}
                 onChange={(v) =>
                   onUpdateParams({ pidPos: { ...params.pidPos, kp: v } })
@@ -449,8 +559,8 @@ export const ControlLabPanel: React.FC<ControlLabPanelProps> = ({
                 label="Ki vị trí"
                 valueDisplay={params.pidPos.ki.toFixed(3)}
                 min={0}
-                max={0.05}
-                step={0.002}
+                max={0.18}
+                step={0.004}
                 value={params.pidPos.ki}
                 onChange={(v) =>
                   onUpdateParams({ pidPos: { ...params.pidPos, ki: v } })
@@ -459,8 +569,8 @@ export const ControlLabPanel: React.FC<ControlLabPanelProps> = ({
               <SliderRow
                 label="Kd vị trí"
                 valueDisplay={params.pidPos.kd.toFixed(2)}
-                min={0.2}
-                max={2.0}
+                min={0.05}
+                max={2.2}
                 step={0.05}
                 value={params.pidPos.kd}
                 onChange={(v) =>

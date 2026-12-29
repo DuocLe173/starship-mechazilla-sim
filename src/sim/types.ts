@@ -9,8 +9,19 @@ export type MissionPhase =
   | 'SHIP_REENTRY'
   | 'SHIP_BELLYFLOP_FLIP'
   | 'SHIP_CATCH'
+  | 'STAGE0_RESTACK'
   | 'MISSION_COMPLETE'
   | 'ABORT_DIVERT';
+
+export type RestackStage = 'NONE' | 'LOWER_BOOSTER' | 'LIFT_SHIP' | 'REFUEL';
+
+export type AbortStage = 'NONE' | 'TUMBLE' | 'MIDAIR_FIRE' | 'IMPACT_EXPLOSION';
+
+export interface FailureInjection {
+  softwareGlitch: boolean;
+  crosswind80: boolean;
+  stuckGridFin: boolean;
+}
 
 export type ActiveFocusVehicle = 'STACK' | 'BOOSTER' | 'SHIP';
 
@@ -81,6 +92,7 @@ export interface SimParams {
   manualGimbalX: number;
   manualGimbalZ: number;
   manualArmClamp: number;
+  failures: FailureInjection;
 }
 
 export interface VisualOptions {
@@ -90,6 +102,7 @@ export interface VisualOptions {
   showExhaustFX: boolean;
   showXRay: boolean;
   showAnnotations: boolean;
+  thermalMode: boolean;
   timeScale: number;
   timeOfDay: TimeOfDay;
   autoDirector: boolean;
@@ -153,6 +166,8 @@ export interface SimSnapshot {
   // Real-scale mission display readouts
   displayAltitudeKm: number;
   displaySpeedKmh: number;
+  machNumber: number;
+  countdownSec: number; // -15..0 during PAD_IGNITION
   gForce: number; // felt acceleration in Gs
   atmosphereFactor: number; // 1 = sea level Boca Chica, 0 = deep space
 
@@ -175,6 +190,8 @@ export interface SimSnapshot {
 
   // Stage 0 OLM & Mechazilla Chopsticks
   holdDownClampOpen: number; // 0 (clamped on pad) -> 1 (released at liftoff)
+  qdArmOpen: number; // 0 = hugging Starship, 1 = retracted 75 deg
+  restackStage: RestackStage;
   rcsVentIntensity: number; // 0..1 white cold-gas vent puffs after catch
   carriageY: number;
   armGapZ: number;
@@ -197,6 +214,12 @@ export interface SimSnapshot {
   windForceMN: number;
   safetyScore: number;
   abortReason: string | null;
+  abortStage: AbortStage;
+  abortVehicle: 'BOOSTER' | 'SHIP';
+  midAirFireIntensity: number;
+  failures: FailureInjection;
+  offshoreExplosion: boolean;
+  offshoreImpactTime: number;
   boosterCaught: boolean;
   shipCaught: boolean;
 
@@ -219,8 +242,8 @@ export const MISSION_PHASES: PhaseMeta[] = [
   {
     id: 'PAD_IGNITION',
     order: 1,
-    shortLabel: 'Kích hoạt động cơ',
-    title: 'Kích hoạt 33 động cơ Raptor và mở 20 ngàm kẹp',
+    shortLabel: 'Đếm ngược T-15s',
+    title: 'Phun nước Deluge, rút cần QD và đánh lửa 33 động cơ',
     subtitle: 'Bệ phóng Starbase Texas',
     startTime: 0,
   },
@@ -230,7 +253,7 @@ export const MISSION_PHASES: PhaseMeta[] = [
     shortLabel: 'Rời bệ phóng',
     title: 'Rời bệ phóng Starbase và nghiêng quỹ đạo',
     subtitle: 'Tổ hợp tên lửa cao 121 m',
-    startTime: 5,
+    startTime: 15,
   },
   {
     id: 'MAX_Q_SPACE',
@@ -238,7 +261,7 @@ export const MISSION_PHASES: PhaseMeta[] = [
     shortLabel: 'Vượt khí quyển',
     title: 'Chịu ma sát siêu thanh và tiến vào không gian',
     subtitle: 'Độ cao 24 đến 72 km',
-    startTime: 23,
+    startTime: 41,
   },
   {
     id: 'HOT_STAGING',
@@ -246,7 +269,7 @@ export const MISSION_PHASES: PhaseMeta[] = [
     shortLabel: 'Tách tầng nóng',
     title: 'Tách tầng nóng trên quỹ đạo',
     subtitle: '6 động cơ tàu Starship đốt trên vành thoát lửa',
-    startTime: 41,
+    startTime: 66,
   },
   {
     id: 'BOOSTER_BOOSTBACK',
@@ -254,7 +277,7 @@ export const MISSION_PHASES: PhaseMeta[] = [
     shortLabel: 'Tầng đẩy quay về',
     title: 'Super Heavy lật thân và bay về bãi phóng',
     subtitle: 'Đốt quay đầu và lái bằng cánh lưới',
-    startTime: 49,
+    startTime: 74,
   },
   {
     id: 'BOOSTER_CATCH',
@@ -262,7 +285,7 @@ export const MISSION_PHASES: PhaseMeta[] = [
     shortLabel: 'Bắt tầng đẩy',
     title: 'Cánh tay Mechazilla bắt tầng đẩy Super Heavy',
     subtitle: 'Giảm 13 -> 5 -> 3 động cơ và giảm chấn thủy lực',
-    startTime: 67,
+    startTime: 98,
   },
   {
     id: 'ORBIT_STARLINK',
@@ -270,7 +293,7 @@ export const MISSION_PHASES: PhaseMeta[] = [
     shortLabel: 'Thả Starlink',
     title: 'Mở khoang chứa và thả chuỗi vệ tinh Starlink',
     subtitle: 'Quỹ đạo Trái Đất tầm thấp và liên kết laser',
-    startTime: 87,
+    startTime: 118,
   },
   {
     id: 'SHIP_REENTRY',
@@ -278,7 +301,7 @@ export const MISSION_PHASES: PhaseMeta[] = [
     shortLabel: 'Tái nhập bốc cháy',
     title: 'Tái nhập khí quyển với lớp plasma chắn nhiệt',
     subtitle: '27.400 km/h giảm về cận âm',
-    startTime: 105,
+    startTime: 136,
   },
   {
     id: 'SHIP_BELLYFLOP_FLIP',
@@ -286,7 +309,7 @@ export const MISSION_PHASES: PhaseMeta[] = [
     shortLabel: 'Lượn bụng và lật',
     title: 'Lượn bụng bằng 4 cánh tà và lật đứng hạ cánh',
     subtitle: '4 cánh tà khí động và 3 động cơ Raptor',
-    startTime: 127,
+    startTime: 164,
   },
   {
     id: 'SHIP_CATCH',
@@ -294,7 +317,15 @@ export const MISSION_PHASES: PhaseMeta[] = [
     shortLabel: 'Bắt tàu Starship',
     title: 'Cánh tay Mechazilla bắt tầng trên Starship',
     subtitle: 'Thu hồi trọn vẹn cả 2 tầng tên lửa',
-    startTime: 143,
+    startTime: 186,
+  },
+  {
+    id: 'STAGE0_RESTACK',
+    order: 11,
+    shortLabel: 'Tái chồng tầng',
+    title: 'Hạ tầng đẩy về OLM và chồng tầng Starship mới',
+    subtitle: 'Tái sử dụng siêu tốc tại bệ phóng Stage 0',
+    startTime: 205,
   },
 ];
 
@@ -337,6 +368,11 @@ export const DEFAULT_PARAMS: SimParams = {
   manualGimbalX: 0,
   manualGimbalZ: 0,
   manualArmClamp: 0,
+  failures: {
+    softwareGlitch: false,
+    crosswind80: false,
+    stuckGridFin: false,
+  },
 };
 
 export const SCENARIO_PRESETS: Record<

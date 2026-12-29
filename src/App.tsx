@@ -123,10 +123,58 @@ export function App() {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [launchMission, reset, setCameraMode, setFocusedLivePart, setParams, setVisuals, toggleRun]);
 
+  const machNumber = snapshot.machNumber ?? 0;
+  const showSupersonicPill = machNumber >= 0.95 && snapshot.atmosphereFactor > 0.08;
+  const showTopRightIndicators = visuals.thermalMode || showSupersonicPill;
+
+  const thermalPeakC = snapshot.offshoreExplosion
+    ? 2450
+    : snapshot.ship.plasmaIntensity > 0.08
+      ? Math.round(780 + snapshot.ship.plasmaIntensity * 860)
+      : snapshot.booster.activeEngines > 0 || snapshot.ship.activeEngines > 0
+        ? Math.round(
+            620 +
+              Math.min(1, (snapshot.booster.thrustMN + snapshot.ship.thrustMN) / 72) * 860,
+          )
+        : -183;
+
   return (
     <div className="relative h-[100dvh] w-screen overflow-hidden bg-[#05070b] text-slate-100 select-none">
+      {/* Hidden SVG Ironbow Scientific Thermal Filter (applied only to 3D viewport) */}
+      <svg
+        aria-hidden="true"
+        className="pointer-events-none absolute h-0 w-0 overflow-hidden"
+      >
+        <defs>
+          <filter id="flir-ironbow-filter" colorInterpolationFilters="sRGB">
+            <feColorMatrix type="saturate" values="0" result="gray" />
+            <feComponentTransfer in="gray">
+              <feFuncR
+                type="table"
+                tableValues="0.02 0.14 0.42 0.72 0.92 0.99 1.00 1.00"
+              />
+              <feFuncG
+                type="table"
+                tableValues="0.02 0.03 0.06 0.14 0.36 0.68 0.90 0.99"
+              />
+              <feFuncB
+                type="table"
+                tableValues="0.08 0.28 0.46 0.38 0.12 0.05 0.32 0.92"
+              />
+            </feComponentTransfer>
+          </filter>
+        </defs>
+      </svg>
+
       {/* Unobstructed 3D Starbase & Starship Full-Mission Viewport */}
-      <div className="absolute inset-0 z-0">
+      <div
+        className="absolute inset-0 z-0"
+        style={
+          visuals.thermalMode
+            ? { filter: 'url(#flir-ironbow-filter) contrast(1.22) saturate(1.15)' }
+            : undefined
+        }
+      >
         <StarbaseScene
           snapshot={snapshot}
           visuals={visuals}
@@ -153,36 +201,77 @@ export function App() {
         onOpenPrinciples={() => setPrinciplesOpen(true)}
       />
 
+      {/* Top-Right Minimalist Scientific Indicators (FLIR LWIR & Supersonic Mach) */}
+      {showTopRightIndicators && (
+        <div className="pointer-events-none fixed top-4 right-4 z-20 flex flex-col items-end gap-2">
+          {visuals.thermalMode && (
+            <div className="liquid-glass-bar-dark w-[212px] rounded-2xl px-3 py-2 text-[10px]">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-mono-tech font-bold tracking-wider text-amber-200">
+                  FLIR LWIR
+                </span>
+                <span className="font-mono-tech font-semibold text-white tabular-nums">
+                  Đỉnh {thermalPeakC.toLocaleString('vi-VN')}°C
+                </span>
+              </div>
+              <div
+                className="mt-1.5 h-2 w-full rounded-full border border-white/20"
+                style={{
+                  background:
+                    'linear-gradient(90deg, #050518 0%, #3b0a66 24%, #9c1a54 48%, #e45016 70%, #fcb012 86%, #fffce6 100%)',
+                }}
+              />
+              <div className="font-mono-tech mt-1 flex items-center justify-between text-[9px] text-slate-200/85 tabular-nums">
+                <span>-183°C</span>
+                <span>400°C</span>
+                <span>1.400°C</span>
+              </div>
+            </div>
+          )}
+
+          {showSupersonicPill && (
+            <div className="liquid-glass-bar-dark inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[11px] font-semibold text-sky-100">
+              <span className="h-1.5 w-1.5 rounded-full bg-sky-300" />
+              <span className="font-mono-tech tabular-nums">
+                Mach {machNumber.toFixed(2)}
+              </span>
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Outcome Banner (Mission Complete / Abort) */}
       {(snapshot.phase === 'MISSION_COMPLETE' || snapshot.phase === 'ABORT_DIVERT') && (
         <div className="pointer-events-none fixed inset-x-0 top-4 z-20 flex justify-center px-4">
           <div
-            className={`pointer-events-auto flex items-center gap-3 rounded-lg border px-4 py-2 text-xs backdrop-blur-md ${
+            className={`pointer-events-auto flex max-w-[min(92vw,740px)] flex-wrap items-center justify-center gap-x-3 gap-y-2 rounded-2xl border px-4 py-2 text-xs backdrop-blur-md ${
               snapshot.phase === 'MISSION_COMPLETE'
                 ? 'border-emerald-500/40 bg-[#071510]/85 text-emerald-100'
                 : 'border-rose-500/50 bg-[#1a080c]/85 text-rose-100'
             }`}
           >
             <span
-              className={`h-2 w-2 rounded-full ${
+              className={`h-2 w-2 shrink-0 rounded-full ${
                 snapshot.phase === 'MISSION_COMPLETE'
                   ? 'bg-emerald-400'
                   : 'animate-ping bg-rose-400'
               }`}
             />
-            <span className="font-medium tracking-wide">
+            <span className="min-w-0 flex-1 text-center font-medium leading-snug tracking-wide sm:text-left">
               {snapshot.phase === 'MISSION_COMPLETE'
                 ? snapshot.shipCaught && snapshot.boosterCaught
-                  ? 'Hoàn tất toàn trình 10 pha: đã bắt thành công cả Super Heavy và Starship'
+                  ? 'Hoàn tất toàn trình 11 pha: thu hồi 2 tầng và tái chồng tầng sẵn sàng trên Stage 0'
                   : snapshot.shipCaught
                     ? 'Thu hồi thành công tầng trên Starship trên cánh tay Mechazilla'
                     : 'Thu hồi thành công tầng đẩy Super Heavy trên cánh tay Mechazilla'
-                : `Hủy bắt khẩn cấp: ${snapshot.abortReason ?? 'Vượt giới hạn an toàn, đang đánh lái bảo vệ bệ phóng'}`}
+                : snapshot.offshoreExplosion
+                  ? `Đã xử lý an toàn ngoài khơi Vịnh Mexico: ${snapshot.abortReason ?? 'Bảo vệ nguyên vẹn tháp phóng Starbase'}`
+                  : `Hủy bắt an toàn (No-Go): ${snapshot.abortReason ?? 'Rơi xuống Khu vực an toàn ngoài biển bảo vệ tháp phóng'}`}
             </span>
             <button
               type="button"
               onClick={reset}
-              className="ml-2 rounded border border-white/15 bg-white/10 px-2.5 py-1 text-[11px] font-medium text-white transition hover:bg-white/20"
+              className="shrink-0 rounded-lg border border-white/15 bg-white/10 px-2.5 py-1 text-[11px] font-medium text-white transition hover:bg-white/20"
             >
               Chạy lại
             </button>
@@ -191,7 +280,7 @@ export function App() {
       )}
 
       {/* Subtle Floating Mission Callouts */}
-      <EventFeed events={snapshot.events} />
+      {!isControlOpen && <EventFeed events={snapshot.events} />}
 
       {/* Slide-over Control, Display 3D & PID Drawer */}
       <ControlLabPanel

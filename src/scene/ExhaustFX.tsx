@@ -3,6 +3,7 @@ import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import type { SimSnapshot } from '../sim/types';
 import { getLiveSnapshot } from '../store/useSimStore';
+import { rocketAudio } from '../audio/rocketAudio';
 
 /* ============================================================================
  * SHARED GLSL NOISE UTILITIES (Seamless 3D Value Noise + 3-Octave FBM)
@@ -85,9 +86,13 @@ void main() {
   vec3 pos = position;
 
   // Sea-level: tight paraboloid compression with Mach collar; Vacuum: wide under-expanded bell bloom
+  float atmoClamped = clamp(uAtmosphere, 0.0, 1.0);
+  float jellyZone = smoothstep(0.02, 0.26, atmoClamped) * (1.0 - smoothstep(0.26, 0.62, atmoClamped));
   float atmoShape = mix(1.0 + 0.24 * sin(min(t * 2.6, 1.0) * 3.14159), 0.30, pow(t, 1.28));
   float vacShape = 1.0 + pow(t, 0.78) * (uIsCore > 0.5 ? 0.92 : 1.85);
   float radialProfile = mix(atmoShape, vacShape, smoothstep(0.0, 1.0, vac));
+  // Dramatic upper-atmosphere Space Jellyfish lateral expansion (40-60 km)
+  radialProfile += jellyZone * pow(t, 0.65) * (uIsCore > 0.5 ? 0.75 : 1.95);
   pos.xz *= radialProfile;
 
   // Animated roaring flame sway & flutter along plume tail (anchored at nozzle t = 0)
@@ -213,11 +218,23 @@ void main() {
   float vacEdgeShimmer = pow(1.0 - clamp(ndotv, 0.0, 1.0), 1.6) * vac * smoothstep(0.15, 0.85, vUv.y);
   vacColor += vec3(0.55, 0.85, 1.65) * vacEdgeShimmer * 0.45;
 
-  float colorBlend = smoothstep(0.08, 0.92, vac);
-  vec3 color = mix(atmoColor, vacColor, colorBlend) * flicker;
+  // Space Jellyfish luminous cyan-violet-magenta bloom in upper atmosphere (40-60 km)
+  float jellyZone = smoothstep(0.02, 0.26, atmo) * (1.0 - smoothstep(0.26, 0.62, atmo));
+  float jellyRim = pow(1.0 - clamp(ndotv, 0.0, 1.0), 1.35);
+  vec3 jellyCyan    = vec3(0.62, 1.88, 2.92);
+  vec3 jellyViolet  = vec3(1.52, 0.68, 2.85);
+  vec3 jellyMagenta = vec3(2.18, 0.48, 2.38);
+  vec3 jellyTint = mix(jellyMagenta, jellyViolet, smoothstep(0.12, 0.55, vUv.y));
+  jellyTint = mix(jellyTint, jellyCyan, smoothstep(0.52, 0.92, vUv.y));
 
-  // Add crisp incandescent blue-white Methalox Mach shock diamond standing nodes at sea level
-  vec3 machColor = vec3(1.85, 2.38, 3.15);
+  float colorBlend = smoothstep(0.08, 0.92, vac);
+  vec3 color = mix(atmoColor, vacColor, colorBlend);
+  color = mix(color, jellyTint * (0.88 + 0.32 * fbm), jellyZone * (uIsCore > 0.5 ? 0.48 : 0.72));
+  color += jellyTint * jellyZone * jellyRim * 0.65 * smoothstep(0.06, 0.88, vUv.y);
+  color *= flicker;
+
+  // Add crisp incandescent blue-violet Methalox Mach shock diamond standing nodes at sea level
+  vec3 machColor = vec3(1.45, 1.88, 3.25);
   color += machColor * machBoost * fresnel;
 
   // Break up outer sheath with roaring torn-edge fire tongues (softer gaseous veil in vacuum)
@@ -1537,6 +1554,2248 @@ export const GroundSmokePlume: React.FC<GroundSmokePlumeProps> = ({
           toneMapped={false}
         />
       </instancedMesh>
+    </group>
+  );
+};
+
+/* ============================================================================
+ * 4. OFFSHORE ABORT 4-ACT CINEMATIC PYROCLASTIC CAULIFLOWER EXPLOSION & MID-AIR FIRE FX
+ *    - Act 2 (MIDAIR_FIRE): 30-sprite Pyroclastic Fire & Black Smoke Trail streaming
+ *      upward/behind the plunging Super Heavy or Starship + 2 early mid-air breakup hull fragments
+ *    - Act 3 & 4 (IMPACT_EXPLOSION, 0..6.2s):
+ *      * 65 Crisp Worley-2D + 3-Octave FBM Pyroclastic Cauliflower Billboards (dark oil-soot
+ *        outer lobes + glowing incandescent blackbody crevices rising to y = 130m)
+ *      * 18 Radial Parabolic Debris Smoke Trails (blazing orange tips -> wispy gray-black tails)
+ *      * Impact Sky/Ocean Flash PointLight (peaks at 9500 during 0..0.35s)
+ *      * Dual-Vehicle Real Flying Components:
+ *        - BOOSTER: 4 waffle-lattice Grid Fins, 12 gleaming 304L stainless hull panels, 8 Raptor nozzles
+ *        - SHIP: 4 dark ceramic-tiled Starship Flaps, 12 dark TPS-tiled hull panels, 6 Raptor/RVac nozzles
+ *      * 140 Velocity-Stretched Ballistic Sparks & Drifting Red Embers
+ *      * 18 White Ocean Splash & Mist Billboards at sea level
+ *    - Zero GPU cost (visible = false) when abortStage is 'NONE' or 'TUMBLE'
+ * ========================================================================== */
+const MIDAIR_TRAIL_COUNT = 30;
+const MIDAIR_BREAKUP_COUNT = 2;
+const EXPLOSION_FIRE_SMOKE_COUNT = 65;
+const EXPLOSION_SPRAY_COUNT = 18;
+const DEBRIS_TRAIL_COUNT = 18;
+const EXPLOSION_SPARK_COUNT = 140;
+const EXPLOSION_FAST_SPARK_COUNT = 104;
+const DEBRIS_GRIDFIN_COUNT = 4;
+const DEBRIS_FLAP_COUNT = 4;
+const DEBRIS_HULL_PANEL_COUNT = 12;
+const DEBRIS_RAPTOR_NOZZLE_COUNT = 8;
+const EXPLOSION_GRAVITY = 14.5;
+
+const PYROCLASTIC_CAULIFLOWER_VERTEX_SHADER = /* glsl */ `
+#include <common>
+#include <logdepthbuf_pars_vertex>
+
+attribute float aAlpha;
+attribute float aSeed;
+attribute float aProgress;
+attribute float aCore;
+
+varying vec2 vUv;
+varying float vAlpha;
+varying float vSeed;
+varying float vProgress;
+varying float vCore;
+
+void main() {
+  vUv = uv;
+  vAlpha = aAlpha;
+  vSeed = aSeed;
+  vProgress = aProgress;
+  vCore = aCore;
+
+  vec4 mvPosition;
+  #ifdef USE_INSTANCING
+    mvPosition = modelViewMatrix * instanceMatrix * vec4(position, 1.0);
+  #else
+    mvPosition = modelViewMatrix * vec4(position, 1.0);
+  #endif
+
+  gl_Position = projectionMatrix * mvPosition;
+  #include <logdepthbuf_vertex>
+}
+`;
+
+const PYROCLASTIC_CAULIFLOWER_FRAGMENT_SHADER = /* glsl */ `
+#include <common>
+#include <logdepthbuf_pars_fragment>
+
+uniform float uTime;
+
+varying vec2 vUv;
+varying float vAlpha;
+varying float vSeed;
+varying float vProgress;
+varying float vCore;
+
+${GLSL_NOISE_3D}
+
+float hash21(vec2 p) {
+  p = fract(p * vec2(123.34, 456.21));
+  p += dot(p, p + 45.32);
+  return fract(p.x * p.y);
+}
+
+float noise2D(vec2 x) {
+  vec2 i = floor(x);
+  vec2 f = fract(x);
+  f = f * f * (3.0 - 2.0 * f);
+  float a = hash21(i);
+  float b = hash21(i + vec2(1.0, 0.0));
+  float c = hash21(i + vec2(0.0, 1.0));
+  float d = hash21(i + vec2(1.0, 1.0));
+  return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+
+float fbm2(vec2 p) {
+  float v = 0.0;
+  float amp = 0.52;
+  for (int i = 0; i < 3; i++) {
+    v += amp * noise2D(p);
+    p = p * 2.03 + vec2(11.7, 7.3);
+    amp *= 0.48;
+  }
+  return v;
+}
+
+vec2 hash22(vec2 p) {
+  p = vec2(dot(p, vec2(127.1, 311.7)), dot(p, vec2(269.5, 183.3)));
+  return fract(sin(p) * 43758.5453);
+}
+
+// Fast 9-tap 2D Worley cellular distance for organic cauliflower smoke lobes & internal fissures
+float worley2D(vec2 x) {
+  vec2 n = floor(x);
+  vec2 f = fract(x);
+  float md = 8.0;
+  for (int j = -1; j <= 1; j++) {
+    for (int i = -1; i <= 1; i++) {
+      vec2 g = vec2(float(i), float(j));
+      vec2 o = hash22(n + g);
+      o = 0.5 + 0.42 * sin(6.2831853 * o);
+      vec2 r = g + o - f;
+      float d = dot(r, r);
+      if (d < md) md = d;
+    }
+  }
+  return sqrt(md);
+}
+
+void main() {
+  if (vAlpha <= 0.004) discard;
+
+  vec2 centered = vUv * 2.0 - 1.0;
+  float r = length(centered);
+  if (r > 1.0) discard;
+
+  // Domain-warped FBM + Worley pyroclastic turbulence (eliminates uniform spotted/leopard artifacts)
+  vec2 p = vUv;
+  vec2 drift = vec2(vSeed * 1.91 + uTime * 0.14, -uTime * 0.36 + vSeed * 0.73);
+  vec2 warp = vec2(
+    fbm2(p * 1.8 + vec2(vSeed * 0.67, -uTime * 0.45)),
+    fbm2(p * 1.8 + vec2(5.2 + vSeed * 0.41, 1.3 - uTime * 0.35))
+  ) - 0.5;
+  float w = worley2D((p + warp * 0.65) * 3.1 + drift);
+  float fbm = fbm3(vec3((p + warp * 0.28) * 3.0 + drift * 0.65, vSeed * 0.83 + uTime * 0.32));
+
+  // Softened organic cellular contrast for natural cinema pyroclastic billows
+  float f = fbm * 0.72 + (1.0 - w) * 0.28;
+  float radialShape = 1.0 - smoothstep(0.28, 0.98, r + (0.48 - f) * 0.46);
+  float rawDensity = (f * 0.92 + (1.0 - r) * 0.44) * radialShape;
+
+  // Crisp organically turbulent cauliflower cloud edge
+  float density = smoothstep(0.20, 0.46, rawDensity);
+  float alpha = density * vAlpha;
+  if (alpha <= 0.008) discard;
+
+  // Organic billow volume shading vs turbulent internal glowing fissures (no repeating polka dots)
+  float lobeShade = mix(smoothstep(0.84, 0.14, w), fbm, 0.48) * mix(0.66, 1.18, smoothstep(0.10, 0.90, vUv.y));
+  float fissureNoise = fbm * 0.58 + w * 0.42;
+  float creviceMask = smoothstep(0.46, 0.82, fissureNoise) * smoothstep(0.92, 0.16, r);
+
+  float prog = clamp(vProgress, 0.0, 1.0);
+  // Inner core stays incandescent longer than outer smoke billows
+  float heat = clamp(1.0 - prog * mix(1.38, 0.88, vCore), 0.0, 1.0);
+
+  // Dark charcoal / oil-soot outer cauliflower billows
+  vec3 deepSoot = vec3(0.05, 0.04, 0.04);
+  vec3 warmSoot = vec3(0.13, 0.10, 0.09);
+  vec3 sootCol = mix(deepSoot, warmSoot, clamp(lobeShade * (0.55 + 0.45 * fbm), 0.0, 1.0));
+
+  // Blazing blackbody crevice palette: white-yellow -> fiery orange -> deep crimson lava
+  vec3 fireWhite  = vec3(3.15, 2.78, 1.72);
+  vec3 fireOrange = vec3(2.55, 0.96, 0.12);
+  vec3 fireRed    = vec3(1.55, 0.22, 0.03);
+
+  vec3 creviceFire = mix(fireRed, fireOrange, smoothstep(0.08, 0.52, heat));
+  creviceFire = mix(creviceFire, fireWhite, smoothstep(0.55, 0.94, heat));
+
+  // Early detonation (0..0.9s): incandescent core bursts through lobes;
+  // Mid (0.9..3.2s): dark charcoal outer lobes framed by glowing lava-orange internal crevices;
+  // Late (3.2..6.2s): billowing dark oil-soot mushroom cloud with warm orange base under-lighting
+  float coreFlood = smoothstep(0.58, 0.96, heat) * (0.45 + 0.55 * (1.0 - r));
+  float creviceGlow = creviceMask * smoothstep(0.06, 0.72, heat) * mix(1.12, 1.42, vCore);
+  float fireMix = clamp(max(coreFlood, creviceGlow), 0.0, 1.0);
+
+  vec3 color = mix(sootCol, creviceFire, fireMix);
+
+  // Warm orange under-lighting on lower belly of rising dark mushroom smoke from sea-level fire
+  float underLight = smoothstep(0.72, 0.08, vUv.y) * smoothstep(0.95, 0.18, prog);
+  color += vec3(0.52, 0.17, 0.025) * underLight * (1.0 - fireMix * 0.7) * (0.5 + 0.5 * creviceMask);
+
+  #include <logdepthbuf_fragment>
+  gl_FragColor = vec4(color, alpha);
+}
+`;
+
+const OCEAN_SPLASH_VERTEX_SHADER = /* glsl */ `
+#include <common>
+#include <logdepthbuf_pars_vertex>
+
+attribute float aAlpha;
+attribute float aSeed;
+
+varying vec2 vUv;
+varying vec3 vInstColor;
+varying float vAlpha;
+varying float vSeed;
+
+void main() {
+  vUv = uv;
+  vAlpha = aAlpha;
+  vSeed = aSeed;
+
+  #ifdef USE_INSTANCING_COLOR
+    vInstColor = instanceColor;
+  #else
+    vInstColor = vec3(1.0);
+  #endif
+
+  vec4 mvPosition;
+  #ifdef USE_INSTANCING
+    mvPosition = modelViewMatrix * instanceMatrix * vec4(position, 1.0);
+  #else
+    mvPosition = modelViewMatrix * vec4(position, 1.0);
+  #endif
+
+  gl_Position = projectionMatrix * mvPosition;
+  #include <logdepthbuf_vertex>
+}
+`;
+
+const OCEAN_SPLASH_FRAGMENT_SHADER = /* glsl */ `
+#include <common>
+#include <logdepthbuf_pars_fragment>
+
+uniform sampler2D uMap;
+uniform float uTime;
+
+varying vec2 vUv;
+varying vec3 vInstColor;
+varying float vAlpha;
+varying float vSeed;
+
+${GLSL_NOISE_3D}
+
+void main() {
+  if (vAlpha <= 0.004) discard;
+  vec4 tex = texture2D(uMap, vUv);
+  if (tex.a <= 0.01) discard;
+
+  vec2 centered = vUv * 2.0 - 1.0;
+  float r = length(centered);
+  float radialSoft = smoothstep(1.0, 0.20, r);
+  float n = fbm3(vec3(vUv * 3.6 + vec2(vSeed * 1.37, -uTime * 0.48), vSeed * 0.73 + uTime * 0.35));
+  float spray = smoothstep(0.16, 0.82, tex.a * (0.62 + 0.72 * n));
+
+  float alpha = spray * radialSoft * vAlpha;
+  if (alpha <= 0.006) discard;
+
+  vec3 color = vInstColor * mix(0.86, 1.12, smoothstep(0.15, 0.85, vUv.y)) * (0.88 + 0.24 * n);
+
+  #include <logdepthbuf_fragment>
+  gl_FragColor = vec4(color, alpha);
+}
+`;
+
+const DEBRIS_TRAIL_VERTEX_SHADER = /* glsl */ `
+#include <common>
+#include <logdepthbuf_pars_vertex>
+
+attribute vec3 aStart;
+attribute vec3 aVel;
+attribute vec4 aParams; // x: age, y: maxLife, z: width, w: seed
+
+varying vec2 vUv;
+varying float vAge;
+varying float vMaxLife;
+varying float vSeed;
+
+void main() {
+  vUv = uv;
+  vAge = aParams.x;
+  vMaxLife = max(aParams.y, 0.001);
+  vSeed = aParams.w;
+
+  if (vAge <= 0.14 || vAge >= vMaxLife) {
+    gl_Position = vec4(0.0, 0.0, 2.0, 1.0);
+    return;
+  }
+
+  float t = uv.y; // 0 = wispy trailing tail, 1 = blazing leading tip
+  float lifeT = clamp(vAge / vMaxLife, 0.0, 1.0);
+  // Grow each trail's length physically from the blast origin with elapsed time
+  float speed = max(length(aVel), 1.0);
+  float maxLen = speed * (0.58 + 0.55 * lifeT);
+  float trailLen = min(maxLen, speed * vAge * 0.42);
+  float trailSpan = min(vAge, trailLen / speed);
+  float sampleAge = max(0.0, vAge - (1.0 - t) * trailSpan);
+
+  // Exact ballistic parabolic arc in local explosion space
+  vec3 arcPos = aStart + aVel * sampleAge - vec3(0.0, 0.5 * 14.5 * sampleAge * sampleAge, 0.0);
+  arcPos.y = max(arcPos.y, 0.35);
+
+  vec3 tang = aVel - vec3(0.0, 14.5 * sampleAge, 0.0);
+  float tangLen = length(tang);
+  tang = tangLen > 0.001 ? tang / tangLen : vec3(0.0, 1.0, 0.0);
+
+  vec3 refUp = abs(tang.y) > 0.92 ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 1.0, 0.0);
+  vec3 sideA = normalize(cross(tang, refUp));
+  vec3 sideB = normalize(cross(tang, sideA));
+
+  // Tapered ribbon: tight hot tip (t=1), softly billowing wider wispy smoke tail (t=0)
+  float widthTaper = mix(2.35, 0.28, pow(t, 0.72));
+  float w = aParams.z * widthTaper * (0.75 + 0.45 * lifeT);
+  // Subtle aerodynamic curl along smoke tail
+  float curl = (1.0 - t) * (1.0 - t) * 1.45;
+  vec3 curlOffset = sideA * sin(sampleAge * 5.2 + vSeed * 4.0) * curl
+                  + sideB * cos(sampleAge * 4.6 + vSeed * 3.1) * curl;
+
+  // Crossed-plane ribbon (position.x uses sideA, position.z uses sideB)
+  vec3 worldLocal = arcPos + curlOffset + sideA * (position.x * w) + sideB * (position.z * w);
+
+  vec4 mvPosition = modelViewMatrix * vec4(worldLocal, 1.0);
+  gl_Position = projectionMatrix * mvPosition;
+  #include <logdepthbuf_vertex>
+}
+`;
+
+const DEBRIS_TRAIL_FRAGMENT_SHADER = /* glsl */ `
+#include <common>
+#include <logdepthbuf_pars_fragment>
+
+uniform float uTime;
+
+varying vec2 vUv;
+varying float vAge;
+varying float vMaxLife;
+varying float vSeed;
+
+${GLSL_NOISE_3D}
+
+void main() {
+  if (vAge <= 0.14 || vAge >= vMaxLife) discard;
+
+  float lifeT = clamp(vAge / vMaxLife, 0.0, 1.0);
+  float t = vUv.y; // 0 = trailing tail, 1 = blazing tip
+  float across = clamp(1.0 - abs(vUv.x * 2.0 - 1.0), 0.0, 1.0);
+  float edgeFeather = smoothstep(0.0, 0.62, across);
+  float coreProfile = pow(across, 2.05);
+
+  float wisp = fbm3(vec3(vUv.x * 2.4 + vSeed, t * 5.2 - uTime * 1.8, vSeed * 0.7));
+  float tailFade = smoothstep(0.0, 0.45, t) * smoothstep(1.0, 0.88, t);
+  float tipEndFade = smoothstep(1.0, 0.94, t);
+  // Smooth fade-in over 0.15..0.55s so trails never cut harshly across the initial impact flash
+  float lifeFade = smoothstep(0.15, 0.55, vAge) * (1.0 - smoothstep(0.58, 1.0, lifeT));
+
+  // Blazing orange-white glowing tip transitioning smoothly into soft translucent gray-smoke
+  float tipMask = smoothstep(0.74, 0.96, t) * tipEndFade * (1.0 - smoothstep(0.50, 0.94, lifeT));
+  float hotWake = smoothstep(0.42, 0.86, t) * (1.0 - smoothstep(0.40, 0.90, lifeT));
+
+  vec3 smokeSoftDark = vec3(0.30, 0.30, 0.32);
+  vec3 smokeSoftLight = vec3(0.54, 0.54, 0.56);
+  vec3 smokeCol = mix(smokeSoftDark, smokeSoftLight, clamp(wisp * 0.78 + coreProfile * 0.30, 0.0, 1.0));
+  vec3 hotOrange = vec3(2.35, 0.88, 0.16);
+  vec3 hotTip = vec3(3.05, 2.38, 1.28);
+
+  vec3 color = mix(smokeCol, hotOrange, hotWake * 0.82);
+  color = mix(color, hotTip, tipMask);
+
+  float smokeAlpha = edgeFeather * (0.42 + 0.58 * wisp) * tailFade * 0.46;
+  float tipAlpha = tipMask * coreProfile * edgeFeather * 0.90;
+  float alpha = max(smokeAlpha, tipAlpha) * lifeFade;
+  if (alpha <= 0.006) discard;
+
+  #include <logdepthbuf_fragment>
+  gl_FragColor = vec4(color, alpha);
+}
+`;
+
+let cachedGridFinTex: THREE.CanvasTexture | null = null;
+function getGridFinWaffleTexture(): THREE.CanvasTexture {
+  if (cachedGridFinTex) return cachedGridFinTex;
+  const size = 128;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    ctx.fillStyle = '#181c22';
+    ctx.fillRect(0, 0, size, size);
+    ctx.strokeStyle = '#5a6472';
+    ctx.lineWidth = 4;
+    const step = 20;
+    for (let x = 0; x <= size; x += step) {
+      ctx.beginPath();
+      ctx.moveTo(x, 0);
+      ctx.lineTo(x, size);
+      ctx.stroke();
+    }
+    for (let y = 0; y <= size; y += step) {
+      ctx.beginPath();
+      ctx.moveTo(0, y);
+      ctx.lineTo(size, y);
+      ctx.stroke();
+    }
+    ctx.strokeStyle = '#7b8796';
+    ctx.lineWidth = 8;
+    ctx.strokeRect(4, 4, size - 8, size - 8);
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  cachedGridFinTex = tex;
+  return tex;
+}
+
+let cachedCharredSteelTex: THREE.CanvasTexture | null = null;
+function getCharredSteelHullTexture(): THREE.CanvasTexture {
+  if (cachedCharredSteelTex) return cachedCharredSteelTex;
+  const size = 128;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    const grad = ctx.createRadialGradient(64, 64, 16, 64, 64, 72);
+    grad.addColorStop(0.0, '#dce5ef');
+    grad.addColorStop(0.55, '#a8b4c2');
+    grad.addColorStop(0.82, '#3a3330');
+    grad.addColorStop(1.0, '#141110');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, size, size);
+    ctx.strokeStyle = 'rgba(40,46,54,0.45)';
+    ctx.lineWidth = 2;
+    for (let y = 24; y < size; y += 32) {
+      ctx.beginPath();
+      ctx.moveTo(0, y);
+      ctx.lineTo(size, y);
+      ctx.stroke();
+    }
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  cachedCharredSteelTex = tex;
+  return tex;
+}
+
+let cachedShipTpsTileTex: THREE.CanvasTexture | null = null;
+function getShipTpsTileTexture(): THREE.CanvasTexture {
+  if (cachedShipTpsTileTex) return cachedShipTpsTileTex;
+  const size = 128;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    ctx.fillStyle = '#14161a';
+    ctx.fillRect(0, 0, size, size);
+    // Dark ceramic hexagonal/staggered Starship TPS heatshield tiles
+    const tileW = 22;
+    const tileH = 16;
+    ctx.strokeStyle = '#2d323b';
+    ctx.lineWidth = 1.6;
+    for (let row = 0; row * tileH < size + tileH; row++) {
+      const offsetX = (row % 2) * (tileW * 0.5);
+      for (let col = -1; col * tileW < size + tileW; col++) {
+        const x = col * tileW + offsetX;
+        const y = row * tileH;
+        const shade = 18 + ((row * 7 + col * 13) & 15);
+        ctx.fillStyle = `rgb(${shade},${shade + 1},${shade + 3})`;
+        ctx.fillRect(x + 1, y + 1, tileW - 2, tileH - 2);
+        ctx.strokeRect(x + 0.5, y + 0.5, tileW - 1, tileH - 1);
+      }
+    }
+    // Charred scorch vignette around torn panel edges
+    const grad = ctx.createRadialGradient(64, 64, 24, 64, 64, 74);
+    grad.addColorStop(0.0, 'rgba(0,0,0,0)');
+    grad.addColorStop(1.0, 'rgba(5,4,4,0.72)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, size, size);
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  cachedShipTpsTileTex = tex;
+  return tex;
+}
+
+interface MidAirTrailSeed {
+  phase: number;
+  speed: number;
+  lateralAngle: number;
+  lateralSpread: number;
+  baseScale: number;
+  maxScale: number;
+  rollSeed: number;
+  rollSpeed: number;
+  isHotCore: boolean;
+}
+
+interface ExplosionPuffSeed {
+  clusterIdx: number;
+  originX: number;
+  originY: number;
+  originZ: number;
+  isInnerCore: boolean;
+  angle: number;
+  radialSpeed: number;
+  riseTargetY: number;
+  riseRate: number;
+  delay: number;
+  baseScale: number;
+  maxScale: number;
+  rollSeed: number;
+  rollSpeed: number;
+  windDrift: number;
+}
+
+interface OceanSplashSeed {
+  isColumn: boolean;
+  angle: number;
+  radialStart: number;
+  radialSpeed: number;
+  upSpeed: number;
+  delay: number;
+  baseScale: number;
+  maxScale: number;
+  rollSeed: number;
+}
+
+interface DebrisTrailSeed {
+  startX: number;
+  startY: number;
+  startZ: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  width: number;
+  maxLife: number;
+  delay: number;
+  seed: number;
+}
+
+interface ExplosionSparkSeed {
+  isEmber: boolean;
+  angle: number;
+  originX: number;
+  originZ: number;
+  horizSpeed: number;
+  upSpeed: number;
+  width: number;
+  maxLife: number;
+  delay: number;
+  driftSeed: number;
+}
+
+interface DebrisComponentSeed {
+  originX: number;
+  originY: number;
+  originZ: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  rotX0: number;
+  rotY0: number;
+  rotZ0: number;
+  spinX: number;
+  spinY: number;
+  spinZ: number;
+  scale: number;
+  delay: number;
+}
+
+const SUB_DETONATION_CLUSTERS: ReadonlyArray<{
+  x: number;
+  y: number;
+  z: number;
+  baseDelay: number;
+}> = [
+  { x: 0.0, y: 4.0, z: 0.0, baseDelay: 0.0 },
+  { x: -12.5, y: 6.5, z: 8.5, baseDelay: 0.14 },
+  { x: 15.0, y: 8.5, z: -6.5, baseDelay: 0.27 },
+  { x: 5.5, y: 12.5, z: 13.0, baseDelay: 0.39 },
+];
+
+export const OffshoreExplosionFX: React.FC<{ visible: boolean }> = ({ visible }) => {
+  const rootRef = useRef<THREE.Group>(null);
+  const midAirGroupRef = useRef<THREE.Group>(null);
+  const impactGroupRef = useRef<THREE.Group>(null);
+
+  const midAirTrailMeshRef = useRef<THREE.InstancedMesh>(null);
+  const midAirBoosterFragRef = useRef<THREE.InstancedMesh>(null);
+  const midAirShipFragRef = useRef<THREE.InstancedMesh>(null);
+  const midAirLightRef = useRef<THREE.PointLight>(null);
+
+  const pyroMeshRef = useRef<THREE.InstancedMesh>(null);
+  const splashMeshRef = useRef<THREE.InstancedMesh>(null);
+  const debrisTrailMeshRef = useRef<THREE.InstancedMesh>(null);
+  const sparkMeshRef = useRef<THREE.InstancedMesh>(null);
+
+  // Dual-vehicle real flying debris meshes
+  const gridFinMeshRef = useRef<THREE.InstancedMesh>(null);
+  const shipFlapMeshRef = useRef<THREE.InstancedMesh>(null);
+  const boosterHullMeshRef = useRef<THREE.InstancedMesh>(null);
+  const shipHullMeshRef = useRef<THREE.InstancedMesh>(null);
+  const raptorNozzleMeshRef = useRef<THREE.InstancedMesh>(null);
+  const flashLightRef = useRef<THREE.PointLight>(null);
+
+  const triggeredRef = useRef(false);
+  const midAirStartTimeRef = useRef<number | null>(null);
+  const originRef = useRef(new THREE.Vector3(120, 0, 0));
+
+  const dummy = useMemo(() => new THREE.Object3D(), []);
+  const colorTmp = useMemo(() => new THREE.Color(), []);
+  const sparkVelTmp = useMemo(() => new THREE.Vector3(), []);
+  const sparkUpAxis = useMemo(() => new THREE.Vector3(0, 1, 0), []);
+  const sparkQuatTmp = useMemo(() => new THREE.Quaternion(), []);
+  const trailDirTmp = useMemo(() => new THREE.Vector3(), []);
+  const trailSideATmp = useMemo(() => new THREE.Vector3(), []);
+  const trailSideBTmp = useMemo(() => new THREE.Vector3(), []);
+  const worldRefUp = useMemo(() => new THREE.Vector3(0, 1, 0), []);
+  const worldRefRight = useMemo(() => new THREE.Vector3(1, 0, 0), []);
+
+  // ---- Mid-Air 30-Sprite Pyroclastic Fire & Black Smoke Trail buffers ----
+  const midAirAlphaArr = useMemo(() => new Float32Array(MIDAIR_TRAIL_COUNT), []);
+  const midAirSeedArr = useMemo(() => {
+    const arr = new Float32Array(MIDAIR_TRAIL_COUNT);
+    for (let i = 0; i < MIDAIR_TRAIL_COUNT; i++) arr[i] = (i * 1.6180339 + 2.3) % 10.0;
+    return arr;
+  }, []);
+  const midAirProgressArr = useMemo(() => new Float32Array(MIDAIR_TRAIL_COUNT), []);
+  const midAirCoreArr = useMemo(() => new Float32Array(MIDAIR_TRAIL_COUNT), []);
+
+  const midAirTrailGeometry = useMemo(() => {
+    const geom = new THREE.PlaneGeometry(1, 1);
+    geom.setAttribute('aAlpha', new THREE.InstancedBufferAttribute(midAirAlphaArr, 1));
+    geom.setAttribute('aSeed', new THREE.InstancedBufferAttribute(midAirSeedArr, 1));
+    geom.setAttribute('aProgress', new THREE.InstancedBufferAttribute(midAirProgressArr, 1));
+    geom.setAttribute('aCore', new THREE.InstancedBufferAttribute(midAirCoreArr, 1));
+    return geom;
+  }, [midAirAlphaArr, midAirSeedArr, midAirProgressArr, midAirCoreArr]);
+
+  // ---- Impact 65-Sprite Pyroclastic Cauliflower buffers ----
+  const pyroAlphaArr = useMemo(() => new Float32Array(EXPLOSION_FIRE_SMOKE_COUNT), []);
+  const pyroSeedArr = useMemo(() => {
+    const arr = new Float32Array(EXPLOSION_FIRE_SMOKE_COUNT);
+    for (let i = 0; i < EXPLOSION_FIRE_SMOKE_COUNT; i++) arr[i] = (i * 1.6180339) % 10.0;
+    return arr;
+  }, []);
+  const pyroProgressArr = useMemo(() => new Float32Array(EXPLOSION_FIRE_SMOKE_COUNT), []);
+  const pyroCoreArr = useMemo(() => new Float32Array(EXPLOSION_FIRE_SMOKE_COUNT), []);
+
+  const pyroGeometry = useMemo(() => {
+    const geom = new THREE.PlaneGeometry(1, 1);
+    geom.setAttribute('aAlpha', new THREE.InstancedBufferAttribute(pyroAlphaArr, 1));
+    geom.setAttribute('aSeed', new THREE.InstancedBufferAttribute(pyroSeedArr, 1));
+    geom.setAttribute('aProgress', new THREE.InstancedBufferAttribute(pyroProgressArr, 1));
+    geom.setAttribute('aCore', new THREE.InstancedBufferAttribute(pyroCoreArr, 1));
+    return geom;
+  }, [pyroAlphaArr, pyroSeedArr, pyroProgressArr, pyroCoreArr]);
+
+  const pyroMaterial = useMemo(
+    () =>
+      new THREE.ShaderMaterial({
+        vertexShader: PYROCLASTIC_CAULIFLOWER_VERTEX_SHADER,
+        fragmentShader: PYROCLASTIC_CAULIFLOWER_FRAGMENT_SHADER,
+        uniforms: {
+          uTime: { value: 0 },
+        },
+        transparent: true,
+        blending: THREE.NormalBlending,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+        toneMapped: false,
+      }),
+    [],
+  );
+
+  // ---- 18 White Ocean Splash / Mist Billboards ----
+  const splashAlphaArr = useMemo(() => new Float32Array(EXPLOSION_SPRAY_COUNT), []);
+  const splashSeedArr = useMemo(() => {
+    const arr = new Float32Array(EXPLOSION_SPRAY_COUNT);
+    for (let i = 0; i < EXPLOSION_SPRAY_COUNT; i++) arr[i] = (i * 2.137) % 10.0;
+    return arr;
+  }, []);
+
+  const splashGeometry = useMemo(() => {
+    const geom = new THREE.PlaneGeometry(1, 1);
+    geom.setAttribute('aAlpha', new THREE.InstancedBufferAttribute(splashAlphaArr, 1));
+    geom.setAttribute('aSeed', new THREE.InstancedBufferAttribute(splashSeedArr, 1));
+    return geom;
+  }, [splashAlphaArr, splashSeedArr]);
+
+  const splashMaterial = useMemo(() => {
+    const spriteTex = getSoftCloudSpriteTexture();
+    return new THREE.ShaderMaterial({
+      vertexShader: OCEAN_SPLASH_VERTEX_SHADER,
+      fragmentShader: OCEAN_SPLASH_FRAGMENT_SHADER,
+      uniforms: {
+        uMap: { value: spriteTex },
+        uTime: { value: 0 },
+      },
+      transparent: true,
+      blending: THREE.NormalBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      toneMapped: false,
+    });
+  }, []);
+
+  // ---- 18 Radial Parabolic Debris Smoke Trails (Crossed 2-Plane Ballistic Ribbon Geometry) ----
+  const trailStartArr = useMemo(() => new Float32Array(DEBRIS_TRAIL_COUNT * 3), []);
+  const trailVelArr = useMemo(() => new Float32Array(DEBRIS_TRAIL_COUNT * 3), []);
+  const trailParamsArr = useMemo(() => new Float32Array(DEBRIS_TRAIL_COUNT * 4), []);
+
+  const debrisTrailGeometry = useMemo(() => {
+    const p1 = new THREE.PlaneGeometry(1, 1, 1, 14);
+    const p2 = new THREE.PlaneGeometry(1, 1, 1, 14);
+    p2.rotateY(Math.PI / 2);
+
+    const pos1 = p1.attributes.position.array as Float32Array;
+    const pos2 = p2.attributes.position.array as Float32Array;
+    const uv1 = p1.attributes.uv.array as Float32Array;
+    const uv2 = p2.attributes.uv.array as Float32Array;
+    const idx1 = p1.index!.array;
+    const idx2 = p2.index!.array;
+    const vCount = pos1.length / 3;
+
+    const mergedPos = new Float32Array(pos1.length + pos2.length);
+    mergedPos.set(pos1, 0);
+    mergedPos.set(pos2, pos1.length);
+
+    const mergedUv = new Float32Array(uv1.length + uv2.length);
+    mergedUv.set(uv1, 0);
+    mergedUv.set(uv2, uv1.length);
+
+    const mergedIdx = new Uint16Array(idx1.length + idx2.length);
+    mergedIdx.set(idx1, 0);
+    for (let i = 0; i < idx2.length; i++) {
+      mergedIdx[idx1.length + i] = idx2[i] + vCount;
+    }
+
+    const geom = new THREE.BufferGeometry();
+    geom.setAttribute('position', new THREE.BufferAttribute(mergedPos, 3));
+    geom.setAttribute('uv', new THREE.BufferAttribute(mergedUv, 2));
+    geom.setIndex(new THREE.BufferAttribute(mergedIdx, 1));
+    geom.setAttribute('aStart', new THREE.InstancedBufferAttribute(trailStartArr, 3));
+    geom.setAttribute('aVel', new THREE.InstancedBufferAttribute(trailVelArr, 3));
+    geom.setAttribute('aParams', new THREE.InstancedBufferAttribute(trailParamsArr, 4));
+
+    p1.dispose();
+    p2.dispose();
+    return geom;
+  }, [trailStartArr, trailVelArr, trailParamsArr]);
+
+  const debrisTrailMaterial = useMemo(
+    () =>
+      new THREE.ShaderMaterial({
+        vertexShader: DEBRIS_TRAIL_VERTEX_SHADER,
+        fragmentShader: DEBRIS_TRAIL_FRAGMENT_SHADER,
+        uniforms: {
+          uTime: { value: 0 },
+        },
+        transparent: true,
+        blending: THREE.NormalBlending,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+        toneMapped: false,
+      }),
+    [],
+  );
+
+  // ---- Dual-Vehicle Real Component Materials ----
+  const gridFinMaterial = useMemo(() => {
+    const waffle = getGridFinWaffleTexture();
+    return new THREE.MeshStandardMaterial({
+      map: waffle,
+      bumpMap: waffle,
+      bumpScale: 0.08,
+      color: '#5c6673',
+      metalness: 0.88,
+      roughness: 0.36,
+    });
+  }, []);
+
+  const shipFlapMaterial = useMemo(() => {
+    const tps = getShipTpsTileTexture();
+    return new THREE.MeshStandardMaterial({
+      map: tps,
+      bumpMap: tps,
+      bumpScale: 0.06,
+      color: '#22262e',
+      metalness: 0.35,
+      roughness: 0.72,
+    });
+  }, []);
+
+  const boosterHullMaterial = useMemo(() => {
+    const charred = getCharredSteelHullTexture();
+    return new THREE.MeshStandardMaterial({
+      map: charred,
+      color: '#e2eaf2',
+      metalness: 0.92,
+      roughness: 0.24,
+      envMapIntensity: 1.5,
+      side: THREE.DoubleSide,
+    });
+  }, []);
+
+  const shipHullMaterial = useMemo(() => {
+    const tps = getShipTpsTileTexture();
+    return new THREE.MeshStandardMaterial({
+      map: tps,
+      bumpMap: tps,
+      bumpScale: 0.05,
+      color: '#24272d',
+      metalness: 0.28,
+      roughness: 0.76,
+      envMapIntensity: 0.8,
+      side: THREE.DoubleSide,
+    });
+  }, []);
+
+  const raptorNozzleMaterial = useMemo(
+    () =>
+      new THREE.MeshStandardMaterial({
+        color: '#63493b',
+        metalness: 0.9,
+        roughness: 0.32,
+        envMapIntensity: 1.35,
+        side: THREE.DoubleSide,
+      }),
+    [],
+  );
+
+  // ---- Deterministic Seeds ----
+  const midAirTrailSeeds = useMemo<MidAirTrailSeed[]>(() => {
+    return Array.from({ length: MIDAIR_TRAIL_COUNT }, (_, i) => ({
+      phase: i / MIDAIR_TRAIL_COUNT,
+      speed: 0.78 + ((i * 23) % 100) * 0.0048,
+      lateralAngle: (i * 2.399963) % (Math.PI * 2),
+      lateralSpread: 1.6 + ((i * 31) % 100) * 0.055,
+      baseScale: 8.5 + (i % 5) * 1.9,
+      maxScale: 24.0 + (i % 6) * 3.8,
+      rollSeed: i * 1.43,
+      rollSpeed: (i % 2 === 0 ? 1 : -1) * (0.45 + (i % 4) * 0.16),
+      isHotCore: i % 3 === 0,
+    }));
+  }, []);
+
+  const midAirBreakupSeeds = useMemo<DebrisComponentSeed[]>(() => {
+    return Array.from({ length: MIDAIR_BREAKUP_COUNT }, (_, i) => ({
+      originX: i === 0 ? 3.8 : -3.5,
+      originY: i === 0 ? 14.0 : 24.0,
+      originZ: i === 0 ? 3.2 : -3.4,
+      vx: i === 0 ? 11.5 : -9.8,
+      vy: i === 0 ? 16.5 : 13.0,
+      vz: i === 0 ? 8.2 : -9.4,
+      rotX0: i * 1.1,
+      rotY0: i * 2.1,
+      rotZ0: i * 0.7,
+      spinX: i === 0 ? 3.8 : -3.1,
+      spinY: i === 0 ? -2.9 : 3.4,
+      spinZ: 2.6,
+      scale: 0.95,
+      delay: i * 0.22,
+    }));
+  }, []);
+
+  // 65 asymmetric multi-cluster pyroclastic cauliflower puffs rising up to y = 130m over 6.2s
+  const fireSmokeSeeds = useMemo<ExplosionPuffSeed[]>(() => {
+    return Array.from({ length: EXPLOSION_FIRE_SMOKE_COUNT }, (_, i) => {
+      const clusterIdx = i % SUB_DETONATION_CLUSTERS.length;
+      const cl = SUB_DETONATION_CLUSTERS[clusterIdx];
+      const isInnerCore = i < 18;
+      const isCrown = i >= 38;
+      const jitterAngle = (i * 2.399963) % (Math.PI * 2);
+      const jitterR = ((i * 19) % 100) * 0.055;
+      return {
+        clusterIdx,
+        originX: cl.x + Math.cos(jitterAngle) * jitterR,
+        originY: cl.y + ((i * 13) % 10) * 0.45,
+        originZ: cl.z + Math.sin(jitterAngle) * jitterR,
+        isInnerCore,
+        angle: jitterAngle + (clusterIdx - 1.5) * 0.28,
+        radialSpeed: isInnerCore
+          ? 7.8 + (i % 6) * 2.4
+          : isCrown
+            ? 15.5 + (i % 8) * 4.0
+            : 10.5 + (i % 7) * 3.2,
+        riseTargetY: isInnerCore
+          ? 28 + (i % 6) * 3.8
+          : isCrown
+            ? 102 + (i % 8) * 4.0 // 102..130m cauliflower mushroom crown
+            : 62 + (i % 8) * 5.6,
+        riseRate: isInnerCore
+          ? 0.56 + (i % 4) * 0.08
+          : isCrown
+            ? 0.48 + (i % 5) * 0.07
+            : 0.44 + (i % 5) * 0.06,
+        delay: cl.baseDelay + ((i * 7) % 10) * 0.006,
+        baseScale: isInnerCore ? 16 + (i % 5) * 2.8 : isCrown ? 20 + (i % 6) * 3.6 : 15 + (i % 5) * 3.0,
+        maxScale: isInnerCore ? 44 + (i % 5) * 5.8 : isCrown ? 66 + (i % 6) * 8.4 : 52 + (i % 5) * 7.2,
+        rollSeed: i * 1.71,
+        rollSpeed: (i % 2 === 0 ? 1 : -1) * (0.24 + (i % 5) * 0.11),
+        windDrift: 2.8 + (i % 6) * 0.85,
+      };
+    });
+  }, []);
+
+  // 18 radial ballistic debris smoke-streak ribbons
+  const debrisTrailSeeds = useMemo<DebrisTrailSeed[]>(() => {
+    return Array.from({ length: DEBRIS_TRAIL_COUNT }, (_, i) => {
+      const azim = (i / DEBRIS_TRAIL_COUNT) * Math.PI * 2 + (i % 3) * 0.14;
+      const elev = 0.42 + ((i * 37) % 100) / 100 * 0.72; // 24°..65° dramatic radial fan
+      const speed = 46 + ((i * 29) % 100) * 0.48; // 46..94 m/s parabolic arcs
+      const horiz = Math.cos(elev) * speed;
+      return {
+        startX: Math.cos(azim) * 3.5,
+        startY: 5.5 + (i % 4) * 2.0,
+        startZ: Math.sin(azim) * 3.5,
+        vx: Math.cos(azim) * horiz + 2.5,
+        vy: Math.sin(elev) * speed,
+        vz: Math.sin(azim) * horiz,
+        width: 1.55 + (i % 4) * 0.42,
+        maxLife: 2.6 + ((i * 17) % 100) * 0.022, // 2.6..4.8s
+        delay: (i % 6) * 0.035,
+        seed: i * 1.37 + 0.5,
+      };
+    });
+  }, []);
+
+  // 18 tall white ocean splash & surface-fanning mist billboards at sea level
+  const splashSeeds = useMemo<OceanSplashSeed[]>(() => {
+    return Array.from({ length: EXPLOSION_SPRAY_COUNT }, (_, i) => {
+      const isColumn = i < 10;
+      return {
+        isColumn,
+        angle: (i / EXPLOSION_SPRAY_COUNT) * Math.PI * 2 + (i % 5) * 0.22,
+        radialStart: isColumn ? 2.5 + (i % 4) * 2.4 : 10.0 + (i % 5) * 3.2,
+        radialSpeed: isColumn ? 10.0 + (i % 5) * 3.2 : 34.0 + (i % 6) * 6.5,
+        upSpeed: isColumn ? 32.0 + (i % 5) * 3.8 : 9.5 + (i % 4) * 2.2,
+        delay: (i % 4) * 0.025,
+        baseScale: isColumn ? 13.5 + (i % 4) * 2.8 : 16.0 + (i % 4) * 3.5,
+        maxScale: isColumn ? 34.0 + (i % 4) * 4.5 : 44.0 + (i % 4) * 6.0,
+        rollSeed: i * 2.13,
+      };
+    });
+  }, []);
+
+  // 140 sparks & drifting red embers (104 velocity-stretched ballistic sparks + 36 drifting embers)
+  const sparkSeeds = useMemo<ExplosionSparkSeed[]>(() => {
+    return Array.from({ length: EXPLOSION_SPARK_COUNT }, (_, i) => {
+      const isEmber = i >= EXPLOSION_FAST_SPARK_COUNT;
+      const cl = SUB_DETONATION_CLUSTERS[i % SUB_DETONATION_CLUSTERS.length];
+      return {
+        isEmber,
+        angle: (i * 2.399963) % (Math.PI * 2),
+        originX: cl.x * 0.5,
+        originZ: cl.z * 0.5,
+        horizSpeed: isEmber
+          ? 5.5 + ((i * 29) % 100) * 0.16
+          : 26 + ((i * 37) % 100) * 0.82,
+        upSpeed: isEmber
+          ? 14 + ((i * 41) % 100) * 0.20
+          : 22 + ((i * 53) % 100) * 0.62,
+        width: isEmber
+          ? 0.34 + ((i * 17) % 100) * 0.003
+          : 0.19 + ((i * 19) % 100) * 0.0024,
+        maxLife: isEmber
+          ? 4.0 + ((i * 23) % 100) * 0.020
+          : 1.60 + ((i * 29) % 100) * 0.020,
+        delay: isEmber
+          ? 0.2 + ((i * 11) % 100) * 0.006
+          : ((i * 13) % 100) * 0.0035,
+        driftSeed: i * 1.91,
+      };
+    });
+  }, []);
+
+  // Real Dual-Vehicle Component Debris seeds (ballistic y = y0 + vy*t - 0.5*14.5*t^2)
+  const gridFinSeeds = useMemo<DebrisComponentSeed[]>(() => {
+    return Array.from({ length: DEBRIS_GRIDFIN_COUNT }, (_, i) => {
+      const a = (i / DEBRIS_GRIDFIN_COUNT) * Math.PI * 2 + 0.42;
+      const spd = 24 + i * 5.2;
+      return {
+        originX: Math.cos(a) * 4.5,
+        originY: 16 + i * 2.5,
+        originZ: Math.sin(a) * 4.5,
+        vx: Math.cos(a) * spd + 4.0,
+        vy: 28 + (i % 3) * 6.5,
+        vz: Math.sin(a) * spd,
+        rotX0: i * 0.9,
+        rotY0: a,
+        rotZ0: i * 0.6,
+        spinX: (i % 2 === 0 ? 1 : -1) * (3.2 + i * 0.6),
+        spinY: (i % 2 === 0 ? -1 : 1) * (2.4 + i * 0.5),
+        spinZ: 2.9 + i * 0.4,
+        scale: 1.0,
+        delay: 0.06 + i * 0.04,
+      };
+    });
+  }, []);
+
+  const hullPanelSeeds = useMemo<DebrisComponentSeed[]>(() => {
+    return Array.from({ length: DEBRIS_HULL_PANEL_COUNT }, (_, i) => {
+      const a = (i / DEBRIS_HULL_PANEL_COUNT) * Math.PI * 2 + (i % 3) * 0.19;
+      const spd = 20 + ((i * 29) % 26);
+      return {
+        originX: Math.cos(a) * 4.2,
+        originY: 8 + (i % 5) * 4.2,
+        originZ: Math.sin(a) * 4.2,
+        vx: Math.cos(a) * spd + 3.2,
+        vy: 24 + ((i * 17) % 22),
+        vz: Math.sin(a) * spd,
+        rotX0: i * 0.7,
+        rotY0: a,
+        rotZ0: i * 1.1,
+        spinX: (i % 2 === 0 ? 1 : -1) * (2.6 + (i % 4) * 0.85),
+        spinY: (i % 3 === 0 ? 1 : -1) * (3.1 + (i % 3) * 0.7),
+        spinZ: (i % 2 === 0 ? -1 : 1) * (2.2 + (i % 5) * 0.6),
+        scale: 0.82 + (i % 4) * 0.14,
+        delay: 0.04 + (i % 6) * 0.045,
+      };
+    });
+  }, []);
+
+  const raptorNozzleSeeds = useMemo<DebrisComponentSeed[]>(() => {
+    return Array.from({ length: DEBRIS_RAPTOR_NOZZLE_COUNT }, (_, i) => {
+      const a = (i / DEBRIS_RAPTOR_NOZZLE_COUNT) * Math.PI * 2 + 0.25;
+      const spd = 26 + ((i * 23) % 24);
+      return {
+        originX: Math.cos(a) * 3.0,
+        originY: 5 + (i % 4) * 2.2,
+        originZ: Math.sin(a) * 3.0,
+        vx: Math.cos(a) * spd + 2.5,
+        vy: 26 + ((i * 19) % 18),
+        vz: Math.sin(a) * spd,
+        rotX0: i * 1.2,
+        rotY0: a,
+        rotZ0: i * 0.8,
+        spinX: (i % 2 === 0 ? 1 : -1) * (4.4 + (i % 3) * 1.1),
+        spinY: 3.6 + (i % 4) * 0.8,
+        spinZ: (i % 2 === 0 ? -1 : 1) * (4.0 + (i % 3) * 0.9),
+        scale: 0.95 + (i % 3) * 0.12,
+        delay: 0.02 + (i % 5) * 0.035,
+      };
+    });
+  }, []);
+
+  useEffect(() => {
+    const hideInstanced = (
+      mesh: THREE.InstancedMesh | null,
+      count: number,
+      initColor?: [number, number, number],
+    ) => {
+      if (!mesh) return;
+      dummy.position.set(0, -600, 0);
+      dummy.scale.setScalar(0.001);
+      dummy.updateMatrix();
+      if (initColor) colorTmp.setRGB(initColor[0], initColor[1], initColor[2]);
+      for (let i = 0; i < count; i++) {
+        mesh.setMatrixAt(i, dummy.matrix);
+        if (initColor) mesh.setColorAt(i, colorTmp);
+      }
+      mesh.instanceMatrix.needsUpdate = true;
+      if (initColor && mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+    };
+
+    hideInstanced(midAirTrailMeshRef.current, MIDAIR_TRAIL_COUNT);
+    hideInstanced(midAirBoosterFragRef.current, MIDAIR_BREAKUP_COUNT);
+    hideInstanced(midAirShipFragRef.current, MIDAIR_BREAKUP_COUNT);
+    hideInstanced(pyroMeshRef.current, EXPLOSION_FIRE_SMOKE_COUNT);
+    hideInstanced(splashMeshRef.current, EXPLOSION_SPRAY_COUNT, [1, 1, 1]);
+    hideInstanced(sparkMeshRef.current, EXPLOSION_SPARK_COUNT, [1.8, 1.2, 0.4]);
+    hideInstanced(gridFinMeshRef.current, DEBRIS_GRIDFIN_COUNT);
+    hideInstanced(shipFlapMeshRef.current, DEBRIS_FLAP_COUNT);
+    hideInstanced(boosterHullMeshRef.current, DEBRIS_HULL_PANEL_COUNT);
+    hideInstanced(shipHullMeshRef.current, DEBRIS_HULL_PANEL_COUNT);
+    hideInstanced(raptorNozzleMeshRef.current, DEBRIS_RAPTOR_NOZZLE_COUNT);
+
+    // Initialize static start/vel attributes for 18 radial debris smoke trails
+    for (let i = 0; i < DEBRIS_TRAIL_COUNT; i++) {
+      const tr = debrisTrailSeeds[i];
+      trailStartArr[i * 3] = tr.startX;
+      trailStartArr[i * 3 + 1] = tr.startY;
+      trailStartArr[i * 3 + 2] = tr.startZ;
+      trailVelArr[i * 3] = tr.vx;
+      trailVelArr[i * 3 + 1] = tr.vy;
+      trailVelArr[i * 3 + 2] = tr.vz;
+      trailParamsArr[i * 4] = 0;
+      trailParamsArr[i * 4 + 1] = tr.maxLife;
+      trailParamsArr[i * 4 + 2] = tr.width;
+      trailParamsArr[i * 4 + 3] = tr.seed;
+    }
+    const startAttr = debrisTrailGeometry.getAttribute('aStart') as THREE.InstancedBufferAttribute;
+    const velAttr = debrisTrailGeometry.getAttribute('aVel') as THREE.InstancedBufferAttribute;
+    const paramsAttr = debrisTrailGeometry.getAttribute('aParams') as THREE.InstancedBufferAttribute;
+    if (startAttr) startAttr.needsUpdate = true;
+    if (velAttr) velAttr.needsUpdate = true;
+    if (paramsAttr) paramsAttr.needsUpdate = true;
+
+    midAirAlphaArr.fill(0);
+    pyroAlphaArr.fill(0);
+    splashAlphaArr.fill(0);
+
+    return () => {
+      midAirTrailGeometry.dispose();
+      pyroGeometry.dispose();
+      pyroMaterial.dispose();
+      splashGeometry.dispose();
+      splashMaterial.dispose();
+      debrisTrailGeometry.dispose();
+      debrisTrailMaterial.dispose();
+      gridFinMaterial.dispose();
+      shipFlapMaterial.dispose();
+      boosterHullMaterial.dispose();
+      shipHullMaterial.dispose();
+      raptorNozzleMaterial.dispose();
+    };
+  }, [
+    midAirTrailGeometry,
+    pyroGeometry,
+    pyroMaterial,
+    splashGeometry,
+    splashMaterial,
+    debrisTrailGeometry,
+    debrisTrailMaterial,
+    gridFinMaterial,
+    shipFlapMaterial,
+    boosterHullMaterial,
+    shipHullMaterial,
+    raptorNozzleMaterial,
+    debrisTrailSeeds,
+    trailStartArr,
+    trailVelArr,
+    trailParamsArr,
+    midAirAlphaArr,
+    pyroAlphaArr,
+    splashAlphaArr,
+    dummy,
+    colorTmp,
+  ]);
+
+  useFrame(({ camera, clock }) => {
+    const live = getLiveSnapshot();
+    const isMidAirFire =
+      visible &&
+      live.abortStage === 'MIDAIR_FIRE' &&
+      (live.midAirFireIntensity ?? 0) > 0.02;
+    const isImpact =
+      visible &&
+      (live.abortStage === 'IMPACT_EXPLOSION' || Boolean(live.offshoreExplosion));
+
+    // Zero GPU cost whenever abortStage is 'NONE' or 'TUMBLE'
+    if (!isMidAirFire && !isImpact) {
+      triggeredRef.current = false;
+      midAirStartTimeRef.current = null;
+      if (rootRef.current) rootRef.current.visible = false;
+      return;
+    }
+
+    const tClock = clock.getElapsedTime();
+    const isShipAbort = live.abortVehicle === 'SHIP';
+    const abortVeh = isShipAbort ? live.ship : live.booster;
+
+    if (rootRef.current) rootRef.current.visible = true;
+
+    // =========================================================================
+    // ACT 2: MID-AIR TANK RUPTURE FIRE & BLACK SMOKE TRAIL + 2 BREAKUP FRAGMENTS
+    // =========================================================================
+    if (midAirGroupRef.current) midAirGroupRef.current.visible = isMidAirFire;
+    if (isMidAirFire) {
+      if (midAirStartTimeRef.current === null) {
+        midAirStartTimeRef.current = tClock;
+      }
+      const midAge = Math.max(0, tClock - midAirStartTimeRef.current);
+      const fireInt = THREE.MathUtils.clamp(live.midAirFireIntensity ?? 0, 0, 1);
+
+      const ruptureX = abortVeh.pos.x;
+      const ruptureY = Math.max(4, abortVeh.pos.y + (isShipAbort ? 22 : 32));
+      const ruptureZ = abortVeh.pos.z;
+
+      if (midAirGroupRef.current) {
+        midAirGroupRef.current.position.set(ruptureX, ruptureY, ruptureZ);
+      }
+
+      pyroMaterial.uniforms.uTime.value = tClock;
+
+      // Trailing wake vector strictly upward & behind the plunging vehicle
+      trailDirTmp.set(
+        -abortVeh.vel.x * 0.45,
+        Math.max(18, -abortVeh.vel.y * 0.9 + 14),
+        -abortVeh.vel.z * 0.45,
+      );
+      if (trailDirTmp.lengthSq() < 0.01) {
+        trailDirTmp.set(0, 1, 0);
+      } else {
+        trailDirTmp.normalize();
+      }
+      const refAxis = Math.abs(trailDirTmp.y) > 0.9 ? worldRefRight : worldRefUp;
+      trailSideATmp.crossVectors(trailDirTmp, refAxis).normalize();
+      trailSideBTmp.crossVectors(trailDirTmp, trailSideATmp).normalize();
+
+      const mMesh = midAirTrailMeshRef.current;
+      if (mMesh) {
+        const wakeLen = THREE.MathUtils.lerp(28, 64, fireInt);
+        for (let i = 0; i < MIDAIR_TRAIL_COUNT; i++) {
+          const s = midAirTrailSeeds[i];
+          const u = (tClock * s.speed + s.phase) % 1.0;
+          const dist = Math.pow(u, 0.88) * wakeLen;
+          const swirlAngle = s.lateralAngle + u * 3.2;
+          const spread = s.lateralSpread * (0.25 + u * 2.35);
+
+          const px =
+            trailDirTmp.x * dist +
+            (trailSideATmp.x * Math.cos(swirlAngle) + trailSideBTmp.x * Math.sin(swirlAngle)) *
+              spread;
+          const py =
+            trailDirTmp.y * dist +
+            (trailSideATmp.y * Math.cos(swirlAngle) + trailSideBTmp.y * Math.sin(swirlAngle)) *
+              spread;
+          const pz =
+            trailDirTmp.z * dist +
+            (trailSideATmp.z * Math.cos(swirlAngle) + trailSideBTmp.z * Math.sin(swirlAngle)) *
+              spread;
+
+          const sc = THREE.MathUtils.lerp(s.baseScale, s.maxScale, Math.pow(u, 0.65)) * (0.65 + 0.45 * fireInt);
+          dummy.position.set(px, py, pz);
+          dummy.quaternion.copy(camera.quaternion);
+          dummy.rotateZ(s.rollSeed + tClock * s.rollSpeed);
+          dummy.scale.set(sc * 1.12, sc * 0.96, 1);
+          dummy.updateMatrix();
+          mMesh.setMatrixAt(i, dummy.matrix);
+
+          // Near hull (u=0..0.30): blazing orange-yellow pyroclastic fire;
+          // Trailing behind (u=0.30..1.0): thick dark oil-soot ribbons
+          midAirProgressArr[i] = THREE.MathUtils.clamp(u * 1.12, 0.02, 0.96);
+          midAirCoreArr[i] = s.isHotCore && u < 0.42 ? 1.0 : 0.0;
+          const env =
+            THREE.MathUtils.smoothstep(u, 0.0, 0.08) *
+            (1 - THREE.MathUtils.smoothstep(u, 0.62, 1.0));
+          midAirAlphaArr[i] = THREE.MathUtils.clamp(env * fireInt * 0.94, 0, 0.95);
+        }
+
+        mMesh.instanceMatrix.needsUpdate = true;
+        const mAlphaAttr = midAirTrailGeometry.getAttribute('aAlpha') as THREE.InstancedBufferAttribute;
+        const mProgAttr = midAirTrailGeometry.getAttribute('aProgress') as THREE.InstancedBufferAttribute;
+        const mCoreAttr = midAirTrailGeometry.getAttribute('aCore') as THREE.InstancedBufferAttribute;
+        if (mAlphaAttr) mAlphaAttr.needsUpdate = true;
+        if (mProgAttr) mProgAttr.needsUpdate = true;
+        if (mCoreAttr) mCoreAttr.needsUpdate = true;
+      }
+
+      // 2 early structural breakup hull fragments detaching mid-air
+      if (midAirBoosterFragRef.current) midAirBoosterFragRef.current.visible = !isShipAbort;
+      if (midAirShipFragRef.current) midAirShipFragRef.current.visible = isShipAbort;
+      const activeBreakupMesh = isShipAbort ? midAirShipFragRef.current : midAirBoosterFragRef.current;
+      if (activeBreakupMesh) {
+        for (let i = 0; i < MIDAIR_BREAKUP_COUNT; i++) {
+          const d = midAirBreakupSeeds[i];
+          const age = midAge - d.delay;
+          if (age <= 0.001) {
+            dummy.position.set(0, -600, 0);
+            dummy.scale.setScalar(0.001);
+          } else {
+            dummy.position.set(
+              d.originX + d.vx * age,
+              d.originY + d.vy * age - 0.5 * 6.5 * age * age,
+              d.originZ + d.vz * age,
+            );
+            dummy.rotation.set(
+              d.rotX0 + d.spinX * age,
+              d.rotY0 + d.spinY * age,
+              d.rotZ0 + d.spinZ * age,
+            );
+            dummy.scale.setScalar(d.scale);
+          }
+          dummy.updateMatrix();
+          activeBreakupMesh.setMatrixAt(i, dummy.matrix);
+        }
+        activeBreakupMesh.instanceMatrix.needsUpdate = true;
+      }
+
+      if (midAirLightRef.current) {
+        const flicker = 0.88 + Math.sin(tClock * 48) * 0.08 + Math.cos(tClock * 77) * 0.04;
+        midAirLightRef.current.intensity = 2400 * fireInt * flicker;
+      }
+    }
+
+    // =========================================================================
+    // ACT 3 & 4: PYROCLASTIC CAULIFLOWER EXPLOSION + 18 DEBRIS TRAILS + REAL PARTS
+    // =========================================================================
+    if (impactGroupRef.current) impactGroupRef.current.visible = isImpact;
+    if (!isImpact) return;
+
+    if (!triggeredRef.current) {
+      triggeredRef.current = true;
+      originRef.current.set(abortVeh.pos.x, 0, abortVeh.pos.z);
+      rocketAudio.triggerExplosionSound();
+    }
+
+    if (impactGroupRef.current) {
+      impactGroupRef.current.position.copy(originRef.current);
+    }
+
+    const elapsed = Math.max(0, live.offshoreImpactTime ?? 0);
+    pyroMaterial.uniforms.uTime.value = elapsed;
+    splashMaterial.uniforms.uTime.value = elapsed;
+    debrisTrailMaterial.uniforms.uTime.value = elapsed;
+
+    // ---- IMPACT SKY/OCEAN FLASH POINTLIGHT (Peaks at 9500 during 0..0.35s, decays smoothly) ----
+    if (flashLightRef.current) {
+      let intensity = 0;
+      if (elapsed < 0.07) {
+        intensity = 9500 * (elapsed / 0.07);
+      } else if (elapsed < 0.35) {
+        const plateauT = (elapsed - 0.07) / 0.28;
+        const flicker = 0.94 + Math.sin(elapsed * 62.0) * 0.06;
+        intensity = THREE.MathUtils.lerp(9500, 7400, plateauT) * flicker;
+      } else if (elapsed < 4.2) {
+        const decayT = (elapsed - 0.35) / 3.85;
+        const flicker = 0.92 + Math.sin(elapsed * 44.0) * 0.05 + Math.cos(elapsed * 73.0) * 0.03;
+        intensity = 7400 * Math.pow(1 - decayT, 2.3) * flicker;
+      }
+      flashLightRef.current.intensity = intensity;
+    }
+
+    // ---- 65 PYROCLASTIC WORLEY+FBM CAULIFLOWER BILLBOARDS (0..6.2s, rising to y = 130m) ----
+    const pMesh = pyroMeshRef.current;
+    if (pMesh) {
+      for (let i = 0; i < EXPLOSION_FIRE_SMOKE_COUNT; i++) {
+        const s = fireSmokeSeeds[i];
+        const age = elapsed - s.delay;
+        const lifeT = THREE.MathUtils.clamp(age / 6.2, 0, 1);
+
+        if (age <= 0.001 || lifeT >= 1) {
+          pyroAlphaArr[i] = 0;
+          dummy.position.set(0, -600, 0);
+          dummy.scale.setScalar(0.001);
+          dummy.updateMatrix();
+          pMesh.setMatrixAt(i, dummy.matrix);
+          continue;
+        }
+
+        const burstDrag = 1 - Math.exp(-age * 1.18);
+        const mushroomSpread = s.isInnerCore ? 0.85 : 1.0 + Math.pow(lifeT, 0.76) * 1.48;
+        const radial = s.radialSpeed * burstDrag * 1.95 * mushroomSpread;
+
+        const downwindX = age * s.windDrift + Math.max(0, age - 0.7) * Math.max(0, age - 0.7) * 0.42;
+        const riseProgress = 1 - Math.exp(-age * s.riseRate);
+        const py = Math.min(130, s.originY + (s.riseTargetY - s.originY) * riseProgress);
+        const px = s.originX + Math.cos(s.angle) * radial + downwindX;
+        const pz = s.originZ + Math.sin(s.angle) * radial;
+
+        const sc = THREE.MathUtils.lerp(s.baseScale, s.maxScale, Math.pow(lifeT, 0.56));
+        dummy.position.set(px, py, pz);
+        dummy.quaternion.copy(camera.quaternion);
+        dummy.rotateZ(s.rollSeed + age * s.rollSpeed);
+        dummy.scale.set(sc * 1.14, sc * 0.98, 1);
+        dummy.updateMatrix();
+        pMesh.setMatrixAt(i, dummy.matrix);
+
+        pyroProgressArr[i] = lifeT;
+        pyroCoreArr[i] = s.isInnerCore ? 1.0 : 0.0;
+
+        const fadeIn = THREE.MathUtils.smoothstep(age, 0.0, 0.12);
+        const fadeOut = 1 - THREE.MathUtils.smoothstep(lifeT, 0.72, 1.0);
+        pyroAlphaArr[i] = THREE.MathUtils.clamp(fadeIn * fadeOut * (s.isInnerCore ? 0.96 : 0.93), 0, 0.96);
+      }
+
+      pMesh.instanceMatrix.needsUpdate = true;
+      const pAlphaAttr = pyroGeometry.getAttribute('aAlpha') as THREE.InstancedBufferAttribute;
+      const pProgAttr = pyroGeometry.getAttribute('aProgress') as THREE.InstancedBufferAttribute;
+      const pCoreAttr = pyroGeometry.getAttribute('aCore') as THREE.InstancedBufferAttribute;
+      if (pAlphaAttr) pAlphaAttr.needsUpdate = true;
+      if (pProgAttr) pProgAttr.needsUpdate = true;
+      if (pCoreAttr) pCoreAttr.needsUpdate = true;
+    }
+
+    // ---- 18 RADIAL BALLISTIC DEBRIS SMOKE TRAILS ----
+    if (debrisTrailMeshRef.current) {
+      for (let i = 0; i < DEBRIS_TRAIL_COUNT; i++) {
+        const tr = debrisTrailSeeds[i];
+        const age = Math.max(0, elapsed - tr.delay);
+        const growScale = THREE.MathUtils.smoothstep(age, 0.15, 0.65);
+        trailParamsArr[i * 4] = age;
+        trailParamsArr[i * 4 + 2] = tr.width * (0.45 + 0.55 * growScale);
+      }
+      const paramsAttr = debrisTrailGeometry.getAttribute('aParams') as THREE.InstancedBufferAttribute;
+      if (paramsAttr) paramsAttr.needsUpdate = true;
+    }
+
+    // ---- 18 WHITE OCEAN SPLASH & MIST BILLBOARDS AT SEA LEVEL ----
+    const splMesh = splashMeshRef.current;
+    if (splMesh) {
+      for (let i = 0; i < EXPLOSION_SPRAY_COUNT; i++) {
+        const sp = splashSeeds[i];
+        const age = elapsed - sp.delay;
+        const maxDur = sp.isColumn ? 3.2 : 3.9;
+        const lifeT = THREE.MathUtils.clamp(age / maxDur, 0, 1);
+
+        if (age <= 0.001 || lifeT >= 1) {
+          splashAlphaArr[i] = 0;
+          dummy.position.set(0, -600, 0);
+          dummy.scale.setScalar(0.001);
+          dummy.updateMatrix();
+          splMesh.setMatrixAt(i, dummy.matrix);
+          continue;
+        }
+
+        const drag = 1 - Math.exp(-age * 1.15);
+        const radial = sp.radialStart + sp.radialSpeed * drag * (sp.isColumn ? 1.15 : 2.25);
+        const rawY = sp.isColumn
+          ? 3.0 + sp.upSpeed * age - 10.2 * age * age
+          : 2.2 + sp.upSpeed * age - 2.8 * age * age;
+        const py = Math.min(46, Math.max(2.2, rawY));
+        const px = Math.cos(sp.angle) * radial + age * 1.6;
+        const pz = Math.sin(sp.angle) * radial;
+        const sc = THREE.MathUtils.lerp(sp.baseScale, sp.maxScale, Math.pow(lifeT, 0.65));
+
+        dummy.position.set(px, py, pz);
+        dummy.quaternion.copy(camera.quaternion);
+        dummy.rotateZ(sp.rollSeed + age * 0.35);
+        dummy.scale.set(
+          sc * (sp.isColumn ? 0.88 : 1.48),
+          sc * (sp.isColumn ? 1.38 : 0.72),
+          1,
+        );
+        dummy.updateMatrix();
+        splMesh.setMatrixAt(i, dummy.matrix);
+
+        const flashMix = 1 - THREE.MathUtils.clamp(age / 0.85, 0, 1);
+        colorTmp.setRGB(
+          THREE.MathUtils.lerp(0.92, 1.48, flashMix),
+          THREE.MathUtils.lerp(0.97, 1.22, flashMix),
+          THREE.MathUtils.lerp(1.02, 0.90, flashMix),
+        );
+        splMesh.setColorAt(i, colorTmp);
+
+        const env =
+          THREE.MathUtils.smoothstep(age, 0.0, 0.1) *
+          (1 - THREE.MathUtils.smoothstep(lifeT, 0.45, 1.0));
+        splashAlphaArr[i] = THREE.MathUtils.clamp(env * (sp.isColumn ? 0.86 : 0.76), 0, 0.88);
+      }
+
+      splMesh.instanceMatrix.needsUpdate = true;
+      if (splMesh.instanceColor) splMesh.instanceColor.needsUpdate = true;
+      const splAlphaAttr = splashGeometry.getAttribute('aAlpha') as THREE.InstancedBufferAttribute;
+      if (splAlphaAttr) splAlphaAttr.needsUpdate = true;
+    }
+
+    // ---- DUAL-VEHICLE REAL FLYING COMPONENT DEBRIS ----
+    const updateDebrisMesh = (
+      mesh: THREE.InstancedMesh | null,
+      seeds: DebrisComponentSeed[],
+      activeCount: number,
+    ) => {
+      if (!mesh) return;
+      for (let i = 0; i < seeds.length; i++) {
+        if (i >= activeCount) {
+          dummy.position.set(0, -600, 0);
+          dummy.scale.setScalar(0.001);
+          dummy.updateMatrix();
+          mesh.setMatrixAt(i, dummy.matrix);
+          continue;
+        }
+        const d = seeds[i];
+        const age = elapsed - d.delay;
+        if (age <= 0.001) {
+          dummy.position.set(0, -600, 0);
+          dummy.scale.setScalar(0.001);
+          dummy.updateMatrix();
+          mesh.setMatrixAt(i, dummy.matrix);
+          continue;
+        }
+        const py = d.originY + d.vy * age - 0.5 * EXPLOSION_GRAVITY * age * age;
+        if (py <= 0.0) {
+          dummy.position.set(0, -600, 0);
+          dummy.scale.setScalar(0.001);
+          dummy.updateMatrix();
+          mesh.setMatrixAt(i, dummy.matrix);
+          continue;
+        }
+        const px = d.originX + d.vx * age;
+        const pz = d.originZ + d.vz * age;
+        dummy.position.set(px, py, pz);
+        dummy.rotation.set(
+          d.rotX0 + d.spinX * age,
+          d.rotY0 + d.spinY * age,
+          d.rotZ0 + d.spinZ * age,
+        );
+        dummy.scale.setScalar(d.scale);
+        dummy.updateMatrix();
+        mesh.setMatrixAt(i, dummy.matrix);
+      }
+      mesh.instanceMatrix.needsUpdate = true;
+    };
+
+    if (gridFinMeshRef.current) gridFinMeshRef.current.visible = !isShipAbort;
+    if (boosterHullMeshRef.current) boosterHullMeshRef.current.visible = !isShipAbort;
+    if (shipFlapMeshRef.current) shipFlapMeshRef.current.visible = isShipAbort;
+    if (shipHullMeshRef.current) shipHullMeshRef.current.visible = isShipAbort;
+
+    if (isShipAbort) {
+      updateDebrisMesh(shipFlapMeshRef.current, gridFinSeeds, DEBRIS_FLAP_COUNT);
+      updateDebrisMesh(shipHullMeshRef.current, hullPanelSeeds, DEBRIS_HULL_PANEL_COUNT);
+      updateDebrisMesh(raptorNozzleMeshRef.current, raptorNozzleSeeds, 6);
+    } else {
+      updateDebrisMesh(gridFinMeshRef.current, gridFinSeeds, DEBRIS_GRIDFIN_COUNT);
+      updateDebrisMesh(boosterHullMeshRef.current, hullPanelSeeds, DEBRIS_HULL_PANEL_COUNT);
+      updateDebrisMesh(raptorNozzleMeshRef.current, raptorNozzleSeeds, DEBRIS_RAPTOR_NOZZLE_COUNT);
+    }
+
+    // ---- 140 VELOCITY-STRETCHED BALLISTIC SPARKS (104) + DRIFTING RED EMBERS (36) ----
+    const spMesh = sparkMeshRef.current;
+    if (spMesh) {
+      for (let i = 0; i < EXPLOSION_SPARK_COUNT; i++) {
+        const sk = sparkSeeds[i];
+        const age = elapsed - sk.delay;
+        if (age <= 0.001 || age >= sk.maxLife) {
+          dummy.position.set(0, -600, 0);
+          dummy.scale.setScalar(0.001);
+          dummy.updateMatrix();
+          spMesh.setMatrixAt(i, dummy.matrix);
+          continue;
+        }
+
+        const u = age / sk.maxLife;
+        if (sk.isEmber) {
+          const swirlAngle = sk.angle + age * 0.65;
+          const rad = 6.0 + sk.horizSpeed * age * 1.15;
+          const px = sk.originX + Math.cos(swirlAngle) * rad + age * 4.2;
+          const pz = sk.originZ + Math.sin(swirlAngle) * rad + Math.sin(age * 2.4 + sk.driftSeed) * 2.6;
+          const py = Math.max(2.0, 6.0 + sk.upSpeed * age * (1 - u * 0.25));
+          const fade = Math.sin(u * Math.PI);
+          const pulse = 0.72 + 0.28 * Math.sin(elapsed * 16.0 + sk.driftSeed);
+          const sz = sk.width * (0.65 + fade * 0.85);
+
+          dummy.position.set(px, py, pz);
+          dummy.rotation.set(age * 2.1, age * 1.7, 0);
+          dummy.scale.set(sz, sz * 1.4, sz);
+          dummy.updateMatrix();
+          spMesh.setMatrixAt(i, dummy.matrix);
+
+          colorTmp.setRGB(
+            (1.95 - u * 0.65) * pulse,
+            (0.48 - u * 0.28) * pulse,
+            0.05 * pulse,
+          );
+          spMesh.setColorAt(i, colorTmp);
+        } else {
+          const vx = Math.cos(sk.angle) * sk.horizSpeed;
+          const vz = Math.sin(sk.angle) * sk.horizSpeed;
+          const vy = sk.upSpeed - EXPLOSION_GRAVITY * age;
+
+          const px = sk.originX + Math.cos(sk.angle) * 4.0 + vx * age;
+          const pz = sk.originZ + Math.sin(sk.angle) * 4.0 + vz * age;
+          const py = 3.5 + sk.upSpeed * age - 0.5 * EXPLOSION_GRAVITY * age * age;
+
+          if (py <= 0.2) {
+            dummy.position.set(0, -600, 0);
+            dummy.scale.setScalar(0.001);
+            dummy.updateMatrix();
+            spMesh.setMatrixAt(i, dummy.matrix);
+            continue;
+          }
+
+          sparkVelTmp.set(vx, vy, vz);
+          const speedMag = sparkVelTmp.length();
+          if (speedMag > 0.01) {
+            sparkVelTmp.divideScalar(speedMag);
+            sparkQuatTmp.setFromUnitVectors(sparkUpAxis, sparkVelTmp);
+          }
+
+          const fade = Math.sin(u * Math.PI);
+          const streakLen = THREE.MathUtils.clamp(speedMag * 0.13 * (0.55 + fade * 0.65), 0.7, 10.5);
+          const w = sk.width * (0.45 + fade * 0.65);
+
+          dummy.position.set(px, py, pz);
+          dummy.quaternion.copy(sparkQuatTmp);
+          dummy.scale.set(w, streakLen, w);
+          dummy.updateMatrix();
+          spMesh.setMatrixAt(i, dummy.matrix);
+
+          colorTmp.setRGB(
+            THREE.MathUtils.lerp(2.4, 1.2, u),
+            THREE.MathUtils.lerp(1.9, 0.36, u),
+            THREE.MathUtils.lerp(0.95, 0.06, u),
+          );
+          spMesh.setColorAt(i, colorTmp);
+        }
+      }
+
+      spMesh.instanceMatrix.needsUpdate = true;
+      if (spMesh.instanceColor) spMesh.instanceColor.needsUpdate = true;
+    }
+  });
+
+  return (
+    <group ref={rootRef} visible={false}>
+      {/* ACT 2: Mid-Air Tank Rupture Fire & Black Smoke Trail + 2 Breakup Hull Fragments */}
+      <group ref={midAirGroupRef} visible={false}>
+        <instancedMesh
+          ref={midAirTrailMeshRef}
+          args={[midAirTrailGeometry, pyroMaterial, MIDAIR_TRAIL_COUNT]}
+          frustumCulled={false}
+        />
+        <instancedMesh
+          ref={midAirBoosterFragRef}
+          args={[undefined, boosterHullMaterial, MIDAIR_BREAKUP_COUNT]}
+          frustumCulled={false}
+        >
+          <cylinderGeometry args={[4.5, 4.5, 3.8, 8, 1, true, 0, 0.85]} />
+        </instancedMesh>
+        <instancedMesh
+          ref={midAirShipFragRef}
+          args={[undefined, shipHullMaterial, MIDAIR_BREAKUP_COUNT]}
+          frustumCulled={false}
+          visible={false}
+        >
+          <cylinderGeometry args={[4.5, 4.5, 3.8, 8, 1, true, 0, 0.85]} />
+        </instancedMesh>
+        <pointLight
+          ref={midAirLightRef}
+          position={[0, 4, 0]}
+          color="#ff8828"
+          intensity={0}
+          distance={260}
+          decay={1.6}
+        />
+      </group>
+
+      {/* ACT 3 & 4: Pyroclastic Cauliflower Explosion + 18 Radial Debris Trails + Dual-Vehicle Debris */}
+      <group ref={impactGroupRef} visible={false}>
+        {/* 65 Crisp Worley-2D + FBM Pyroclastic Cauliflower Fire & Oil-Soot Billboards */}
+        <instancedMesh
+          ref={pyroMeshRef}
+          args={[pyroGeometry, pyroMaterial, EXPLOSION_FIRE_SMOKE_COUNT]}
+          frustumCulled={false}
+        />
+
+        {/* 18 Radial Parabolic Debris Smoke-Streak Ribbons */}
+        <instancedMesh
+          ref={debrisTrailMeshRef}
+          args={[debrisTrailGeometry, debrisTrailMaterial, DEBRIS_TRAIL_COUNT]}
+          frustumCulled={false}
+        />
+
+        {/* 18 White Ocean Splash & Sea-Level Mist Billboards */}
+        <instancedMesh
+          ref={splashMeshRef}
+          args={[splashGeometry, splashMaterial, EXPLOSION_SPRAY_COUNT]}
+          frustumCulled={false}
+        />
+
+        {/* BOOSTER Debris 1: 4 Waffle-Lattice Forged Steel Grid Fins */}
+        <instancedMesh
+          ref={gridFinMeshRef}
+          args={[undefined, gridFinMaterial, DEBRIS_GRIDFIN_COUNT]}
+          frustumCulled={false}
+        >
+          <boxGeometry args={[3.6, 2.8, 0.35]} />
+        </instancedMesh>
+
+        {/* SHIP Debris 1: 4 Dark Ceramic-Tiled Starship Flaps */}
+        <instancedMesh
+          ref={shipFlapMeshRef}
+          args={[undefined, shipFlapMaterial, DEBRIS_FLAP_COUNT]}
+          frustumCulled={false}
+          visible={false}
+        >
+          <boxGeometry args={[4.8, 7.2, 0.38]} />
+        </instancedMesh>
+
+        {/* BOOSTER Debris 2: 12 Curved 304L Stainless Steel Hull Arc Panels */}
+        <instancedMesh
+          ref={boosterHullMeshRef}
+          args={[undefined, boosterHullMaterial, DEBRIS_HULL_PANEL_COUNT]}
+          frustumCulled={false}
+        >
+          <cylinderGeometry args={[4.5, 4.5, 3.8, 8, 1, true, 0, 0.9]} />
+        </instancedMesh>
+
+        {/* SHIP Debris 2: 12 Curved Dark TPS-Tiled Starship Hull Arc Panels */}
+        <instancedMesh
+          ref={shipHullMeshRef}
+          args={[undefined, shipHullMaterial, DEBRIS_HULL_PANEL_COUNT]}
+          frustumCulled={false}
+          visible={false}
+        >
+          <cylinderGeometry args={[4.5, 4.5, 3.8, 8, 1, true, 0, 0.9]} />
+        </instancedMesh>
+
+        {/* SHARED Debris 3: 8 Copper-Inconel Raptor / 6 Ship Raptor & RVac Bell Nozzles */}
+        <instancedMesh
+          ref={raptorNozzleMeshRef}
+          args={[undefined, raptorNozzleMaterial, DEBRIS_RAPTOR_NOZZLE_COUNT]}
+          frustumCulled={false}
+        >
+          <cylinderGeometry args={[0.28, 0.68, 1.8, 10, 1, true]} />
+        </instancedMesh>
+
+        {/* 140 Velocity-Stretched Ballistic Sparks & Drifting Glowing Red Embers */}
+        <instancedMesh
+          ref={sparkMeshRef}
+          args={[undefined, undefined, EXPLOSION_SPARK_COUNT]}
+          frustumCulled={false}
+        >
+          <cylinderGeometry args={[0.35, 0.55, 1, 5]} />
+          <meshBasicMaterial
+            color="#ffffff"
+            transparent
+            opacity={0.95}
+            blending={THREE.AdditiveBlending}
+            depthWrite={false}
+            toneMapped={false}
+          />
+        </instancedMesh>
+
+        {/* Impact Sky/Ocean Illumination Flash PointLight (peaks at 9500 during 0..0.35s) */}
+        <pointLight
+          ref={flashLightRef}
+          position={[0, 28, 0]}
+          color="#ffad52"
+          intensity={0}
+          distance={540}
+          decay={1.5}
+        />
+      </group>
+    </group>
+  );
+};
+
+/* ============================================================================
+ * 5. PROGRESSIVE AERODYNAMIC SLIPSTREAM & WINGTIP CONDENSATION FX
+ *    - STRICTLY ZERO coneGeometry nose cones!
+ *    - STRICTLY ZERO visibility when stationary on pad (v < 160 km/h)!
+ *    - Scales count, length & opacity smoothly with speed & atmosphere:
+ *        aeroFactor = smoothstep(160, 2200, displaySpeedKmh) * smoothstep(0.05, 0.45, atmosphereFactor)
+ *    - Layer A: 72 Soft Slipstream Wind Streaks (tapered soft-fade ribbons, r = 5.4..10.5m)
+ *    - Layer B: 4 Soft Wingtip Condensation Wisps trailing off 4 Grid Fins / 4 Flaps
+ * ========================================================================== */
+const AERO_STREAK_COUNT = 72;
+
+const AERO_STREAK_VERTEX_SHADER = /* glsl */ `
+#include <common>
+#include <logdepthbuf_pars_vertex>
+
+attribute float aAlpha;
+
+varying vec2 vUv;
+varying float vAlpha;
+
+void main() {
+  vUv = uv;
+  vAlpha = aAlpha;
+
+  vec3 pos = position;
+  // Taper ribbon width smoothly toward front leading edge and trailing tail
+  float taper = sin(uv.y * 3.14159265);
+  pos.x *= (0.35 + 0.65 * taper);
+  // Subtle aerodynamic bow curve along streak length
+  pos.z += sin(uv.y * 3.14159265) * 0.12;
+
+  vec4 mvPosition;
+  #ifdef USE_INSTANCING
+    mvPosition = modelViewMatrix * instanceMatrix * vec4(pos, 1.0);
+  #else
+    mvPosition = modelViewMatrix * vec4(pos, 1.0);
+  #endif
+
+  gl_Position = projectionMatrix * mvPosition;
+  #include <logdepthbuf_vertex>
+}
+`;
+
+const AERO_STREAK_FRAGMENT_SHADER = /* glsl */ `
+#include <common>
+#include <logdepthbuf_pars_fragment>
+
+uniform float uTime;
+
+varying vec2 vUv;
+varying float vAlpha;
+
+void main() {
+  if (vAlpha <= 0.003) discard;
+
+  // Soft fade-in at front (vUv.y -> 0) and smooth feather-out at tail (vUv.y -> 1)
+  float frontFade = smoothstep(0.0, 0.28, vUv.y);
+  float tailFade = smoothstep(1.0, 0.35, vUv.y);
+  // Soft cross-ribbon Gaussian profile (zero harsh stick edges)
+  float across = pow(max(0.0, 1.0 - abs(vUv.x * 2.0 - 1.0)), 1.85);
+  float shimmer = 0.85 + 0.15 * sin(vUv.y * 12.0 - uTime * 24.0);
+
+  float alpha = frontFade * tailFade * across * shimmer * vAlpha;
+  if (alpha <= 0.004) discard;
+
+  // Soft translucent white-mist aerodynamic condensation color (NOT harsh cyan)
+  vec3 col = mix(vec3(0.86, 0.92, 0.98), vec3(0.98, 0.99, 1.0), across * frontFade);
+
+  #include <logdepthbuf_fragment>
+  gl_FragColor = vec4(col, alpha);
+}
+`;
+
+const WINGTIP_WISP_VERTEX_SHADER = /* glsl */ `
+#include <common>
+#include <logdepthbuf_pars_vertex>
+
+uniform float uTime;
+uniform float uCurveX;
+uniform float uCurveZ;
+uniform float uPhase;
+
+varying vec2 vUv;
+
+void main() {
+  vUv = uv;
+  // t = 0 at wingtip anchor (uv.y = 0), t = 1 at trailing tail (uv.y = 1)
+  float t = uv.y;
+  vec3 pos = position;
+
+  // Expand slightly as the wingtip vortex diffuses downstream
+  pos.x *= (0.38 + t * 1.45);
+  // Curve naturally with live gridFinAngle / flapAngle + gentle vortex curl
+  float bend = t * t;
+  pos.x += uCurveX * bend + sin(t * 9.0 - uTime * 18.0 + uPhase) * 0.28 * t;
+  pos.z += uCurveZ * bend + cos(t * 8.5 - uTime * 16.0 + uPhase) * 0.24 * t;
+
+  vec4 mvPosition = modelViewMatrix * vec4(pos, 1.0);
+  gl_Position = projectionMatrix * mvPosition;
+  #include <logdepthbuf_vertex>
+}
+`;
+
+const WINGTIP_WISP_FRAGMENT_SHADER = /* glsl */ `
+#include <common>
+#include <logdepthbuf_pars_fragment>
+
+uniform float uTime;
+uniform float uOpacity;
+uniform float uPhase;
+
+varying vec2 vUv;
+
+${GLSL_NOISE_3D}
+
+void main() {
+  if (uOpacity <= 0.003) discard;
+
+  float t = vUv.y;
+  // Smooth fade-in right behind wingtip & long wispy fade-out along tail
+  float tipFade = smoothstep(0.0, 0.16, t);
+  float tailFade = smoothstep(1.0, 0.18, t);
+  float across = pow(max(0.0, 1.0 - abs(vUv.x * 2.0 - 1.0)), 1.65);
+
+  float wispNoise = fbm3(vec3(vUv.x * 2.4 + uPhase, t * 4.5 - uTime * 11.5, uPhase * 0.7));
+  float density = smoothstep(0.22, 0.82, wispNoise * 0.65 + across * 0.45);
+
+  float alpha = tipFade * tailFade * across * density * uOpacity;
+  if (alpha <= 0.004) discard;
+
+  vec3 col = mix(vec3(0.88, 0.93, 0.99), vec3(1.0, 1.0, 1.0), across);
+
+  #include <logdepthbuf_fragment>
+  gl_FragColor = vec4(col, alpha);
+}
+`;
+
+interface AeroStreakSeed {
+  angle: number;
+  radius: number; // strictly 5.4..10.5m outside 4.5m hull
+  yFrac: number;
+  phase: number;
+  speed: number;
+  baseLen: number;
+  width: number;
+  rollAngle: number;
+  activationThreshold: number; // 0..1 for progressive count buildup ("từ từ rồi nhiều")
+}
+
+export const ProgressiveAerodynamicFX: React.FC<{ visible: boolean }> = ({ visible }) => {
+  const rootRef = useRef<THREE.Group>(null);
+  const comPivotRef = useRef<THREE.Group>(null);
+  const localBodyRef = useRef<THREE.Group>(null);
+  const streakMeshRef = useRef<THREE.InstancedMesh>(null);
+  const wispGroupRefs = useRef<Array<THREE.Group | null>>([null, null, null, null]);
+
+  const dummy = useMemo(() => new THREE.Object3D(), []);
+  const dirTmp = useMemo(() => new THREE.Vector3(), []);
+  const upAxis = useMemo(() => new THREE.Vector3(0, 1, 0), []);
+  const flowQuatTmp = useMemo(() => new THREE.Quaternion(), []);
+  const spinQuatTmp = useMemo(() => new THREE.Quaternion(), []);
+
+  const streakAlphaArray = useMemo(() => new Float32Array(AERO_STREAK_COUNT), []);
+
+  // Crossed 2-plane ribbon geometry so streaks stay smoothly visible from every camera orbit angle
+  const streakGeometry = useMemo(() => {
+    const p1 = new THREE.PlaneGeometry(1, 1, 1, 6);
+    const p2 = new THREE.PlaneGeometry(1, 1, 1, 6);
+    p2.rotateY(Math.PI / 2);
+
+    const pos1 = p1.attributes.position.array as Float32Array;
+    const pos2 = p2.attributes.position.array as Float32Array;
+    const uv1 = p1.attributes.uv.array as Float32Array;
+    const uv2 = p2.attributes.uv.array as Float32Array;
+    const idx1 = p1.index!.array;
+    const idx2 = p2.index!.array;
+    const vCount = pos1.length / 3;
+
+    const mergedPos = new Float32Array(pos1.length + pos2.length);
+    mergedPos.set(pos1, 0);
+    mergedPos.set(pos2, pos1.length);
+
+    const mergedUv = new Float32Array(uv1.length + uv2.length);
+    mergedUv.set(uv1, 0);
+    mergedUv.set(uv2, uv1.length);
+
+    const mergedIdx = new Uint16Array(idx1.length + idx2.length);
+    mergedIdx.set(idx1, 0);
+    for (let i = 0; i < idx2.length; i++) {
+      mergedIdx[idx1.length + i] = idx2[i] + vCount;
+    }
+
+    const geom = new THREE.BufferGeometry();
+    geom.setAttribute('position', new THREE.BufferAttribute(mergedPos, 3));
+    geom.setAttribute('uv', new THREE.BufferAttribute(mergedUv, 2));
+    geom.setIndex(new THREE.BufferAttribute(mergedIdx, 1));
+    geom.setAttribute('aAlpha', new THREE.InstancedBufferAttribute(streakAlphaArray, 1));
+
+    p1.dispose();
+    p2.dispose();
+    return geom;
+  }, [streakAlphaArray]);
+
+  const streakMaterial = useMemo(
+    () =>
+      new THREE.ShaderMaterial({
+        vertexShader: AERO_STREAK_VERTEX_SHADER,
+        fragmentShader: AERO_STREAK_FRAGMENT_SHADER,
+        uniforms: {
+          uTime: { value: 0 },
+        },
+        transparent: true,
+        blending: THREE.NormalBlending,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      }),
+    [],
+  );
+
+  // Wingtip wisp geometry anchored at y = 0 and extending to y = +1 along local +Y
+  const wispGeometry = useMemo(() => {
+    const geom = new THREE.PlaneGeometry(1.15, 1, 1, 12);
+    geom.translate(0, 0.5, 0);
+    return geom;
+  }, []);
+
+  const wispMaterials = useMemo(
+    () =>
+      [0, 1, 2, 3].map(
+        (idx) =>
+          new THREE.ShaderMaterial({
+            vertexShader: WINGTIP_WISP_VERTEX_SHADER,
+            fragmentShader: WINGTIP_WISP_FRAGMENT_SHADER,
+            uniforms: {
+              uTime: { value: 0 },
+              uOpacity: { value: 0 },
+              uCurveX: { value: 0 },
+              uCurveZ: { value: 0 },
+              uPhase: { value: idx * 1.57 + 0.4 },
+            },
+            transparent: true,
+            blending: THREE.NormalBlending,
+            depthWrite: false,
+            side: THREE.DoubleSide,
+          }),
+      ),
+    [],
+  );
+
+  const streakSeeds = useMemo<AeroStreakSeed[]>(() => {
+    return Array.from({ length: AERO_STREAK_COUNT }, (_, i) => ({
+      angle: (i * 2.399963) % (Math.PI * 2),
+      radius: 5.4 + ((i * 37) % 100) / 100 * 5.1, // strictly 5.4..10.5m outside hull
+      yFrac: ((i * 53) % 100) / 100,
+      phase: ((i * 19) % 100) / 100,
+      speed: 0.72 + ((i * 29) % 100) / 100 * 0.65,
+      baseLen: 5.5 + ((i * 41) % 100) / 100 * 7.5,
+      width: 0.14 + ((i * 17) % 100) / 100 * 0.16,
+      rollAngle: ((i * 13) % 100) * 0.0628,
+      activationThreshold: i / AERO_STREAK_COUNT,
+    }));
+  }, []);
+
+  useEffect(() => {
+    const sMesh = streakMeshRef.current;
+    if (sMesh) {
+      dummy.position.set(0, -600, 0);
+      dummy.scale.setScalar(0.001);
+      dummy.updateMatrix();
+      for (let i = 0; i < AERO_STREAK_COUNT; i++) {
+        sMesh.setMatrixAt(i, dummy.matrix);
+        streakAlphaArray[i] = 0;
+      }
+      sMesh.instanceMatrix.needsUpdate = true;
+    }
+    return () => {
+      streakGeometry.dispose();
+      streakMaterial.dispose();
+      wispGeometry.dispose();
+      wispMaterials.forEach((m) => m.dispose());
+    };
+  }, [streakGeometry, streakMaterial, wispGeometry, wispMaterials, streakAlphaArray, dummy]);
+
+  useFrame(({ clock }) => {
+    const live = getLiveSnapshot();
+
+    // STRICTLY ZERO visibility when stationary on pad (v < 160 km/h) or during explosion
+    const speedKmh = live.displaySpeedKmh ?? 0;
+    const atmo = live.atmosphereFactor ?? 0;
+    const aeroFactor =
+      THREE.MathUtils.smoothstep(speedKmh, 160, 2200) *
+      THREE.MathUtils.smoothstep(atmo, 0.05, 0.45);
+
+    const isActive =
+      visible &&
+      live.hasLaunched &&
+      !live.offshoreExplosion &&
+      speedKmh >= 160 &&
+      aeroFactor > 0.004;
+
+    if (!isActive) {
+      if (rootRef.current) rootRef.current.visible = false;
+      return;
+    }
+
+    const t = clock.getElapsedTime();
+    const trackShip =
+      live.focusVehicle === 'SHIP' && !live.ship.attachedToBooster && live.ship.visible;
+    const veh = trackShip ? live.ship : live.booster;
+    if (!veh.visible) {
+      if (rootRef.current) rootRef.current.visible = false;
+      return;
+    }
+
+    const comY = trackShip ? 20 : 26;
+    const vehHeight = trackShip ? 50 : live.ship.attachedToBooster ? 121 : 71;
+
+    if (rootRef.current) {
+      rootRef.current.visible = true;
+      rootRef.current.position.set(veh.pos.x, veh.pos.y, veh.pos.z);
+    }
+    if (comPivotRef.current) {
+      comPivotRef.current.position.set(0, comY, 0);
+      comPivotRef.current.rotation.set(veh.roll, 0, veh.pitch);
+    }
+    if (localBodyRef.current) {
+      localBodyRef.current.position.set(0, -comY, 0);
+    }
+
+    // Determine local airflow streaming direction (strictly opposite flight direction)
+    const isAscent =
+      live.phase === 'PAD_IGNITION' ||
+      live.phase === 'LIFTOFF_ASCENT' ||
+      live.phase === 'MAX_Q_SPACE' ||
+      live.phase === 'HOT_STAGING';
+    const isBellyflop =
+      trackShip &&
+      (live.phase === 'SHIP_REENTRY' ||
+        (live.phase === 'SHIP_BELLYFLOP_FLIP' && Math.abs(live.ship.pitch) > 0.55));
+
+    if (isBellyflop) {
+      // Belly-first plunge (+X windward) -> airflow streams aft-dorsal (-X, slight -Y)
+      dirTmp.set(-0.96, -0.28, 0).normalize();
+    } else if (isAscent) {
+      // Nose-first ascent (+Y) -> airflow streams downward (-Y)
+      dirTmp.set(0, -1, 0);
+    } else {
+      // Tail-first descent (-Y) -> airflow streams upward (+Y)
+      dirTmp.set(0, 1, 0);
+    }
+
+    flowQuatTmp.setFromUnitVectors(upAxis, dirTmp);
+    streakMaterial.uniforms.uTime.value = t;
+
+    // ---- Layer A: 72 Soft Slipstream Wind Streaks (progressive count, length & opacity) ----
+    const sMesh = streakMeshRef.current;
+    if (sMesh) {
+      // Smooth progressive density buildup ("từ từ rồi nhiều")
+      const densityFrac = THREE.MathUtils.lerp(0.08, 1.0, Math.pow(aeroFactor, 0.72));
+      const speedMult = THREE.MathUtils.lerp(0.85, 2.95, aeroFactor);
+      const lenMult = THREE.MathUtils.lerp(0.55, 2.35, aeroFactor);
+
+      for (let i = 0; i < AERO_STREAK_COUNT; i++) {
+        const s = streakSeeds[i];
+        if (s.activationThreshold > densityFrac) {
+          streakAlphaArray[i] = 0;
+          dummy.position.set(0, -600, 0);
+          dummy.scale.setScalar(0.001);
+          dummy.updateMatrix();
+          sMesh.setMatrixAt(i, dummy.matrix);
+          continue;
+        }
+
+        const u = (t * s.speed * speedMult + s.phase) % 1.0;
+        const streakLen = s.baseLen * lenMult;
+        let px: number;
+        let py: number;
+        let pz: number;
+
+        if (isBellyflop) {
+          // Stream past hull from windward (+X) around to dorsal (-X) outside radius 5.4..10.5m
+          const spanY = 3.0 + s.yFrac * (vehHeight - 6.0);
+          const sideSign = Math.cos(s.angle) >= 0 ? 1 : -1;
+          const lateralZ = sideSign * (5.4 + ((s.radius - 5.4) / 5.1) * 5.1);
+          const travelX = THREE.MathUtils.lerp(11.0, -26.0, u);
+          px = travelX;
+          py = spanY - u * 6.5;
+          pz = lateralZ;
+        } else {
+          // Vertical slipstream cylinder strictly outside hull radius r = 5.4..10.5m
+          const travelSpan = vehHeight + 28;
+          const yCoord = isAscent
+            ? vehHeight + 14 - u * travelSpan
+            : -14 + u * travelSpan;
+          px = Math.cos(s.angle) * s.radius;
+          py = yCoord;
+          pz = Math.sin(s.angle) * s.radius;
+        }
+
+        dummy.position.set(px, py, pz);
+        spinQuatTmp.setFromAxisAngle(upAxis, s.rollAngle);
+        dummy.quaternion.copy(flowQuatTmp).multiply(spinQuatTmp);
+        dummy.scale.set(s.width, streakLen, s.width);
+        dummy.updateMatrix();
+        sMesh.setMatrixAt(i, dummy.matrix);
+
+        // Soft lifecycle fade * progressive aeroFactor opacity
+        const lifeEnv = Math.sin(u * Math.PI);
+        const slotRamp = THREE.MathUtils.clamp((densityFrac - s.activationThreshold) * 6.0, 0, 1);
+        streakAlphaArray[i] = lifeEnv * slotRamp * THREE.MathUtils.lerp(0.08, 0.34, aeroFactor);
+      }
+
+      sMesh.instanceMatrix.needsUpdate = true;
+      const alphaAttr = streakGeometry.getAttribute('aAlpha') as THREE.InstancedBufferAttribute;
+      if (alphaAttr) alphaAttr.needsUpdate = true;
+    }
+
+    // ---- Layer B: 4 Soft Wingtip Condensation Wisps (4 Grid Fins on Booster / 4 Flaps on Ship) ----
+    const showWingtips =
+      (trackShip && (isBellyflop || live.phase === 'SHIP_CATCH' || live.phase === 'SHIP_BELLYFLOP_FLIP')) ||
+      (!trackShip && !live.ship.attachedToBooster && !isAscent);
+
+    const wispLen = THREE.MathUtils.lerp(9.0, 26.0, aeroFactor);
+    const wispOpacity = showWingtips ? THREE.MathUtils.lerp(0.06, 0.38, aeroFactor) : 0;
+
+    for (let i = 0; i < 4; i++) {
+      const grp = wispGroupRefs.current[i];
+      const mat = wispMaterials[i];
+      if (!grp || !mat) continue;
+
+      if (!showWingtips || wispOpacity <= 0.005) {
+        grp.visible = false;
+        mat.uniforms.uOpacity.value = 0;
+        continue;
+      }
+
+      grp.visible = true;
+      mat.uniforms.uTime.value = t;
+      mat.uniforms.uOpacity.value = wispOpacity;
+
+      if (trackShip) {
+        // 4 Starship Flaps: 0,1 = Forward flaps (y=38, z=±7.6), 2,3 = Aft flaps (y=6.5, z=±8.8)
+        const isFwd = i < 2;
+        const side = i % 2 === 0 ? 1 : -1;
+        const flapAngle = isFwd ? live.ship.forwardFlapAngle : live.ship.aftFlapAngle;
+        const tipY = isFwd ? 38.0 : 6.5;
+        const tipZ = side * (isFwd ? 7.6 : 8.8);
+        const tipX = 0.4 - Math.sin(flapAngle) * 1.1;
+
+        grp.position.set(tipX, tipY, tipZ);
+        grp.quaternion.copy(flowQuatTmp);
+        grp.scale.set(1.0, wispLen * (isFwd ? 0.85 : 1.08), 1.0);
+
+        mat.uniforms.uCurveX.value = Math.sin(flapAngle) * 2.4;
+        mat.uniforms.uCurveZ.value = side * (0.85 + Math.abs(flapAngle) * 1.4);
+      } else {
+        // 4 Super Heavy Grid Fins near top of Booster (y = 64.5m, 4 diagonal azimuths, r = 7.6m)
+        const finAzim = (i * Math.PI) / 2 + Math.PI / 4;
+        const finAngle = live.booster.gridFinAngle;
+        grp.position.set(Math.cos(finAzim) * 7.6, 64.5, Math.sin(finAzim) * 7.6);
+        grp.quaternion.copy(flowQuatTmp);
+        grp.scale.set(1.0, wispLen, 1.0);
+
+        mat.uniforms.uCurveX.value = Math.sin(finAngle) * 3.1 + Math.cos(finAzim) * 0.65;
+        mat.uniforms.uCurveZ.value = Math.sin(finAzim) * 0.65;
+      }
+    }
+  });
+
+  return (
+    <group ref={rootRef} visible={false}>
+      <group ref={comPivotRef}>
+        <group ref={localBodyRef}>
+          {/* Layer A: 72 Soft Slipstream Wind Streaks (strictly outside hull radius 5.4..10.5m) */}
+          <instancedMesh
+            ref={streakMeshRef}
+            args={[streakGeometry, streakMaterial, AERO_STREAK_COUNT]}
+            frustumCulled={false}
+          />
+
+          {/* Layer B: 4 Soft Wingtip Condensation Wisps (crossed ribbons for 360-deg visibility) */}
+          {[0, 1, 2, 3].map((idx) => (
+            <group
+              key={`wingtip-wisp-${idx}`}
+              ref={(el) => {
+                wispGroupRefs.current[idx] = el;
+              }}
+              visible={false}
+            >
+              <mesh
+                geometry={wispGeometry}
+                material={wispMaterials[idx]}
+                frustumCulled={false}
+              />
+              <mesh
+                geometry={wispGeometry}
+                material={wispMaterials[idx]}
+                rotation={[0, Math.PI / 2, 0]}
+                frustumCulled={false}
+              />
+            </group>
+          ))}
+        </group>
+      </group>
     </group>
   );
 };

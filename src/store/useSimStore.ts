@@ -53,6 +53,7 @@ const DEFAULT_VISUALS: VisualOptions = {
   showExhaustFX: true,
   showXRay: false,
   showAnnotations: false,
+  thermalMode: false,
   timeScale: 1.0,
   timeOfDay: 'golden',
   autoDirector: false,
@@ -98,6 +99,9 @@ export const useSimStore = create<SimStoreState>((set, get) => ({
         pidVert: patch.pidVert
           ? { ...state.params.pidVert, ...patch.pidVert }
           : state.params.pidVert,
+        failures: patch.failures
+          ? { ...state.params.failures, ...patch.failures }
+          : state.params.failures,
       },
     })),
 
@@ -106,6 +110,10 @@ export const useSimStore = create<SimStoreState>((set, get) => ({
     const nextParams: SimParams = {
       ...DEFAULT_PARAMS,
       ...preset.patch,
+      failures: {
+        ...DEFAULT_PARAMS.failures,
+        ...preset.patch.failures,
+      },
     };
     const autoLaunch = preset.startPhase !== 'PAD_IGNITION';
     const snap = engine.reset(nextParams, preset.startPhase, autoLaunch);
@@ -226,7 +234,7 @@ export const useSimStore = create<SimStoreState>((set, get) => ({
     });
   },
 
-  triggerAbort: (reason = 'Người vận hành kích hoạt Abort thủ công né tháp Stage 0.') => {
+  triggerAbort: (reason = 'Người vận hành kích hoạt hủy bắt thủ công né tháp Stage 0.') => {
     engine.forceAbort(reason);
     const { snapshot } = get();
     set({

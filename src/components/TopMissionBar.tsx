@@ -11,6 +11,7 @@ import {
   Sunset,
   MoonStar,
   ChevronRight,
+  Thermometer,
 } from 'lucide-react';
 import {
   MISSION_PHASES,
@@ -30,7 +31,13 @@ const TIME_OF_DAY_OPTIONS: Array<{
   { id: 'night', label: 'Ban đêm', icon: MoonStar },
 ];
 
-type NavItemId = 'inspector' | 'telemetry' | 'control' | 'principles' | 'sound';
+type NavItemId =
+  | 'inspector'
+  | 'telemetry'
+  | 'control'
+  | 'thermal'
+  | 'principles'
+  | 'sound';
 
 interface NavItemConfig {
   id: NavItemId;
@@ -85,7 +92,15 @@ export const TopMissionBar: React.FC<TopMissionBarProps> = ({
   );
 
   const timeOfDay = useSimStore((s) => s.visuals.timeOfDay);
+  const thermalMode = useSimStore((s) => s.visuals.thermalMode);
   const setVisuals = useSimStore((s) => s.setVisuals);
+
+  const handleToggleControl = () => {
+    if (!isControlOpen) {
+      setExpanded(false);
+    }
+    onToggleControl();
+  };
 
   const handleToggleSound = () => {
     const next = !soundEnabled;
@@ -133,7 +148,9 @@ export const TopMissionBar: React.FC<TopMissionBarProps> = ({
     ? 'control'
     : isTelemetryOpen
       ? 'telemetry'
-      : null;
+      : thermalMode
+        ? 'thermal'
+        : null;
 
   const targetLensId = hoveredId ?? activeNavId;
 
@@ -175,7 +192,18 @@ export const TopMissionBar: React.FC<TopMissionBarProps> = ({
       tooltip: 'Bảng điều khiển và PID',
       icon: SlidersHorizontal,
       active: isControlOpen,
-      onClick: onToggleControl,
+      onClick: handleToggleControl,
+    },
+    {
+      id: 'thermal',
+      label: 'Hồng ngoại',
+      tooltip: thermalMode
+        ? 'Hồng ngoại FLIR: Đang bật'
+        : 'Chế độ tầm nhìn hồng ngoại',
+      icon: Thermometer,
+      active: thermalMode,
+      badge: thermalMode ? 'FLIR' : undefined,
+      onClick: () => setVisuals({ thermalMode: !thermalMode }),
     },
     {
       id: 'principles',
@@ -196,8 +224,10 @@ export const TopMissionBar: React.FC<TopMissionBarProps> = ({
   ];
 
   const missionClockText = isStandby
-    ? 'T-00:00'
-    : formatMissionClock(snapshot.time);
+    ? 'T-00:15'
+    : snapshot.phase === 'PAD_IGNITION' && snapshot.countdownSec < -0.05
+      ? `T-${Math.abs(snapshot.countdownSec).toFixed(1).padStart(4, '0')}s`
+      : formatMissionClock(snapshot.time);
 
   const tooltipClass = isDarkSky
     ? 'liquid-glass-tooltip-dark'

@@ -13,7 +13,11 @@ import { StarbaseTerrain } from './StarbaseTerrain';
 import { MechazillaTower } from './MechazillaTower';
 import { SuperHeavyBooster } from './SuperHeavyBooster';
 import { StarshipUpperStage } from './StarshipUpperStage';
-import { GroundSmokePlume } from './ExhaustFX';
+import {
+  GroundSmokePlume,
+  OffshoreExplosionFX,
+  ProgressiveAerodynamicFX,
+} from './ExhaustFX';
 import { TelemetryOverlay3D } from './TelemetryOverlay3D';
 import { CameraRig } from './CameraRig';
 import { SceneAnnotations } from './SceneAnnotations';
@@ -273,64 +277,48 @@ const STRATOSPHERE_VEIL_FRAGMENT = `
   uniform float uVeilOpacity;
   uniform float uTime;
   uniform float uReentry;
+  uniform sampler2D uNoiseTex;
   varying vec3 vWorldPosition;
-
-  float hash21(vec2 p) {
-    p = fract(p * vec2(127.1, 311.7));
-    p += dot(p, p + 34.5);
-    return fract(p.x * p.y);
-  }
-
-  float valueNoise(vec2 p) {
-    vec2 i = floor(p);
-    vec2 f = fract(p);
-    vec2 u = f * f * (3.0 - 2.0 * f);
-    return mix(
-      mix(hash21(i), hash21(i + vec2(1.0, 0.0)), u.x),
-      mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), u.x),
-      u.y
-    );
-  }
-
-  float fbm3(vec2 p) {
-    float v = 0.0;
-    float a = 0.5;
-    mat2 rot = mat2(0.80, -0.60, 0.60, 0.80);
-    for (int i = 0; i < 3; i++) {
-      v += a * valueNoise(p);
-      p = rot * p * 2.05 + vec2(9.2, 17.4);
-      a *= 0.5;
-    }
-    return v;
-  }
 
   void main() {
     vec3 dir = normalize(vWorldPosition);
 
     // Curved luminous stratosphere limb band wrapping smoothly around the horizon
-    float limbCore = exp(-pow((dir.y - 0.02) * 6.2, 2.0));
-    float wideBand = 1.0 - smoothstep(0.0, 0.78, abs(dir.y));
+    float limbCore = exp(-pow((dir.y - 0.02) * 5.8, 2.0));
+    float wideBand = 1.0 - smoothstep(0.0, 0.80, abs(dir.y));
 
-    // Rushing high-altitude stratospheric cloud-deck & atmospheric shear haze
-    vec2 stratUv = dir.xz / (abs(dir.y) + 0.24);
-    float rush1 = fbm3(stratUv * 1.15 + vec2(uTime * 0.22, -uTime * 0.16));
-    float rush2 = fbm3(stratUv * 2.6 + vec2(-uTime * 0.34, uTime * 0.26));
-    float wispyDeck = smoothstep(0.32, 0.84, rush1 * 0.68 + rush2 * 0.32);
+    // Smooth silk-like multi-scale rotated hardware-filtered noise (zero blocky artifacts)
+    vec2 stratUv = dir.xz / (abs(dir.y) + 0.28);
+    mat2 rot1 = mat2(0.80, -0.60, 0.60, 0.80);
+    mat2 rot2 = mat2(-0.52, 0.85, -0.85, -0.52);
 
-    // Standard high-altitude azure stratosphere limb palette
-    vec3 deepStrat = vec3(0.05, 0.24, 0.58);
+    vec4 s1 = texture2D(uNoiseTex, stratUv * 0.16 + vec2(uTime * 0.018, -uTime * 0.012));
+    vec4 s2 = texture2D(uNoiseTex, (rot1 * stratUv) * 0.34 + vec2(-uTime * 0.024, uTime * 0.016) + (s1.rg - 0.5) * 0.08);
+    vec4 s3 = texture2D(uNoiseTex, (rot2 * stratUv) * 0.62 + vec2(uTime * 0.014, uTime * 0.020));
+
+    float silkFlow = s1.r * 0.54 + s2.r * 0.30 + s3.g * 0.16;
+    float wispyDeck = smoothstep(0.28, 0.84, silkFlow);
+
+    // Smooth Rayleigh azure-to-indigo stratosphere limb palette
+    vec3 deepIndigo = vec3(0.03, 0.12, 0.36);
+    vec3 deepStrat = vec3(0.06, 0.26, 0.62);
     vec3 azureLimb = vec3(0.24, 0.72, 0.98);
-    vec3 brightHorizon = vec3(0.80, 0.93, 1.0);
+    vec3 brightHorizon = vec3(0.82, 0.94, 1.0);
 
-    vec3 col = mix(deepStrat, azureLimb, wideBand);
-    col = mix(col, brightHorizon, limbCore * (0.55 + 0.45 * wispyDeck));
+    vec3 col = mix(deepIndigo, deepStrat, smoothstep(0.0, 0.55, wideBand));
+    col = mix(col, azureLimb, smoothstep(0.22, 0.92, wideBand));
+    col = mix(col, brightHorizon, limbCore * (0.52 + 0.48 * wispyDeck));
 
     // During SHIP_REENTRY: subtle ionized orange-magenta upper-atmosphere scatter
-    vec3 reentryWarm = mix(vec3(0.96, 0.42, 0.22), vec3(0.86, 0.24, 0.54), smoothstep(0.25, 0.85, rush1));
+    vec3 reentryWarm = mix(vec3(0.96, 0.42, 0.22), vec3(0.86, 0.24, 0.54), smoothstep(0.22, 0.82, silkFlow));
     col = mix(col, col * 0.45 + reentryWarm * 0.88, uReentry * (0.38 + 0.52 * limbCore));
 
-    float alpha = (0.20 + wideBand * 0.34 + limbCore * 0.42 + wispyDeck * wideBand * 0.24) * uVeilOpacity;
-    alpha = clamp(alpha, 0.0, 0.92);
+    // Subtle screen-space dithering to eliminate 8-bit gradient color banding across the limb
+    float dither = (fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) - 0.5) / 255.0;
+    col = max(col + vec3(dither * 2.0), vec3(0.0));
+
+    float alpha = (0.18 + wideBand * 0.34 + limbCore * 0.42 + wispyDeck * wideBand * 0.22) * uVeilOpacity;
+    alpha = clamp(alpha + dither, 0.0, 0.92);
     if (alpha < 0.002) discard;
     gl_FragColor = vec4(col, alpha);
     #include <logdepthbuf_fragment>
@@ -552,6 +540,7 @@ const DynamicAtmosphere: React.FC<DynamicAtmosphereProps> = ({
       uVeilOpacity: { value: 0 },
       uTime: { value: 0 },
       uReentry: { value: 0 },
+      uNoiseTex: { value: getSeamlessNoiseTexture() },
     }),
     [],
   );
@@ -653,7 +642,7 @@ const DynamicAtmosphere: React.FC<DynamicAtmosphereProps> = ({
       {/* Dramatic Stratosphere Cloud-Deck & Limb Breakthrough Veil across atmosphereFactor ∈ [0.22, 0.62] */}
       {veilIntensity > 0.005 && (
         <mesh frustumCulled={false} renderOrder={-5}>
-          <sphereGeometry args={[12000, 32, 24]} />
+          <sphereGeometry args={[12000, 64, 48]} />
           <shaderMaterial
             ref={veilMatRef}
             vertexShader={SKY_VERTEX_SHADER}
@@ -815,6 +804,8 @@ export const StarbaseScene: React.FC<StarbaseSceneProps> = ({
         onSelectPart={onSelectPart}
       />
       <GroundSmokePlume snapshot={snapshot} visible={visuals.showExhaustFX} />
+      <OffshoreExplosionFX visible={visuals.showExhaustFX} />
+      <ProgressiveAerodynamicFX visible={visuals.showExhaustFX} />
       <TelemetryOverlay3D snapshot={snapshot} visuals={visuals} />
       <SceneAnnotations
         snapshot={snapshot}
