@@ -641,13 +641,16 @@ export const CameraRig: React.FC<CameraRigProps> = ({
     camera.lookAt(currentLook.current);
   });
 
-  // Always keep OrbitControls mounted to prevent unmount/remount [0,0,0] target flashes
+  // Always keep OrbitControls mounted to prevent unmount/remount [0,0,0] target flashes.
+  // CRITICAL: disable enableDamping whenever not in 'free' mode so drei's internal OrbitControls
+  // useFrame never calls controls.update() and fights CameraRig's camera.lookAt()!
+  const isFreeOrbitActive = cameraMode === 'free' && !focusedLivePart;
   return (
     <OrbitControls
       ref={orbitRef}
-      enabled={cameraMode === 'free' && !focusedLivePart}
+      enabled={isFreeOrbitActive}
       makeDefault
-      enableDamping
+      enableDamping={isFreeOrbitActive}
       dampingFactor={0.08}
       minDistance={16}
       maxDistance={900}

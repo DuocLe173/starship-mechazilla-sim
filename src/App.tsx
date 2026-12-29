@@ -142,22 +142,20 @@ export function App() {
         />
       </div>
 
-      {/* Minimal Floating Top Broadcast Bar */}
-      <div className="pointer-events-none fixed inset-x-0 top-0 z-30">
-        <TopMissionBar
-          snapshot={snapshot}
-          isControlOpen={isControlOpen}
-          isTelemetryOpen={isTelemetryOpen}
-          onOpenInspector={() => setInspectedPart('raptor33')}
-          onToggleControl={() => setControlOpen(!isControlOpen)}
-          onToggleTelemetry={() => setTelemetryOpen(!isTelemetryOpen)}
-          onOpenPrinciples={() => setPrinciplesOpen(true)}
-        />
-      </div>
+      {/* Vertical Left Glassy SideBar V5 */}
+      <TopMissionBar
+        snapshot={snapshot}
+        isControlOpen={isControlOpen}
+        isTelemetryOpen={isTelemetryOpen}
+        onOpenInspector={() => setInspectedPart('raptor33')}
+        onToggleControl={() => setControlOpen(!isControlOpen)}
+        onToggleTelemetry={() => setTelemetryOpen(!isTelemetryOpen)}
+        onOpenPrinciples={() => setPrinciplesOpen(true)}
+      />
 
       {/* Outcome Banner (Mission Complete / Abort) */}
       {(snapshot.phase === 'MISSION_COMPLETE' || snapshot.phase === 'ABORT_DIVERT') && (
-        <div className="pointer-events-none fixed inset-x-0 top-14 z-20 flex justify-center px-4">
+        <div className="pointer-events-none fixed inset-x-0 top-4 z-20 flex justify-center px-4">
           <div
             className={`pointer-events-auto flex items-center gap-3 rounded-lg border px-4 py-2 text-xs backdrop-blur-md ${
               snapshot.phase === 'MISSION_COMPLETE'

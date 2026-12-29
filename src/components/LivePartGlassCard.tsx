@@ -243,7 +243,7 @@ export const LivePartGlassCard: React.FC<LivePartGlassCardProps> = ({
       aria-label={`Thông tin chi tiết ${part.name}`}
       className={`${
         isDarkSky ? 'liquid-glass-bar-dark' : 'liquid-glass-bar'
-      } fixed top-[74px] bottom-[102px] left-4 z-30 flex w-[620px] max-w-[92vw] flex-col overflow-hidden rounded-3xl sm:flex-row`}
+      } fixed top-4 bottom-[104px] left-[84px] z-30 flex w-[620px] max-w-[calc(100vw-100px)] flex-col overflow-hidden rounded-3xl sm:flex-row`}
     >
       {/* Left Column: Sleek Frosted Info, Specs, Operating Principle & 10-Part Switcher */}
       <div

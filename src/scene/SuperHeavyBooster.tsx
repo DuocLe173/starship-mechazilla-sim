@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import {
@@ -373,6 +373,17 @@ export const SuperHeavyBooster: React.FC<SuperHeavyBoosterProps> = ({
     }
   });
 
+  // Initialize frame-0 transform imperatively on mount / visibility toggle; useFrame owns 100% of updates
+  useLayoutEffect(() => {
+    const live = getLiveSnapshot().booster;
+    if (rootPosRef.current) {
+      rootPosRef.current.position.set(live.pos.x, live.pos.y, live.pos.z);
+    }
+    if (comPivotRef.current) {
+      comPivotRef.current.rotation.set(live.roll, 0, live.pitch);
+    }
+  }, [booster.visible]);
+
   if (!booster.visible) return null;
 
   const showXRay = visuals.showXRay;
@@ -382,9 +393,9 @@ export const SuperHeavyBooster: React.FC<SuperHeavyBoosterProps> = ({
   const rcsIntensity = THREE.MathUtils.clamp(snapshot.rcsVentIntensity, 0, 1);
 
   return (
-    <group ref={rootPosRef} position={[booster.pos.x, booster.pos.y, booster.pos.z]}>
+    <group ref={rootPosRef}>
       {/* CRITICAL CoM PIVOT: translate up to COM_Y, rotate around CoM, translate back down */}
-      <group ref={comPivotRef} position={[0, COM_Y, 0]} rotation={[booster.roll, 0, booster.pitch]}>
+      <group ref={comPivotRef} position={[0, COM_Y, 0]}>
         <group position={[0, -COM_Y, 0]}>
           {/* ===================== GLEAMING BRUSHED 304L STAINLESS FUSELAGE / FUEL TANKS (Clickable -> 'fueltanks') ===================== */}
           <group

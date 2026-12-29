@@ -151,25 +151,73 @@ function buildChopsticksArmTruss(): StrutTransform[] {
 }
 
 interface HydraulicCylinderProps {
+  side: -1 | 1;
   start: [number, number, number];
-  end: [number, number, number];
 }
 
-const HydraulicCylinder: React.FC<HydraulicCylinderProps> = ({ start, end }) => {
-  const { pos, quat, length } = useMemo(() => {
-    const a = new THREE.Vector3(...start);
-    const b = new THREE.Vector3(...end);
-    return buildStrut(a, b, 0.35);
-  }, [start, end]);
+const UP_AXIS = new THREE.Vector3(0, 1, 0);
 
-  const barrelLen = length * 0.56;
-  const rodLen = length * 0.52;
+const HydraulicCylinder: React.FC<HydraulicCylinderProps> = ({ side, start }) => {
+  const groupRef = useRef<THREE.Group>(null);
+  const barrelRef = useRef<THREE.Mesh>(null);
+  const rodRef = useRef<THREE.Mesh>(null);
+
+  const scratch = useMemo(
+    () => ({
+      a: new THREE.Vector3(),
+      b: new THREE.Vector3(),
+      mid: new THREE.Vector3(),
+      dir: new THREE.Vector3(),
+    }),
+    [],
+  );
+
+  const syncCylinder = () => {
+    const grp = groupRef.current;
+    if (!grp) return;
+    const clampProgress = THREE.MathUtils.clamp(getLiveSnapshot().clampProgress, 0, 1);
+    const openRad = (1 - clampProgress) * MAX_OPEN_RAD;
+    const rotY = -side * openRad;
+    const cosA = Math.cos(rotY);
+    const sinA = Math.sin(rotY);
+    const lx = 8.0;
+    const lz = -side * 0.55;
+    const wx = PIVOT_X + lx * cosA + lz * sinA;
+    const wz = side * PIVOT_Z - lx * sinA + lz * cosA;
+
+    scratch.a.set(start[0], start[1], start[2]);
+    scratch.b.set(wx, -2.15, wz);
+    scratch.mid.copy(scratch.a).add(scratch.b).multiplyScalar(0.5);
+    scratch.dir.copy(scratch.b).sub(scratch.a);
+    const length = Math.max(0.01, scratch.dir.length());
+    scratch.dir.divideScalar(length);
+
+    grp.position.copy(scratch.mid);
+    grp.quaternion.setFromUnitVectors(UP_AXIS, scratch.dir);
+
+    if (barrelRef.current) {
+      barrelRef.current.position.y = -length * 0.22;
+      barrelRef.current.scale.y = length * 0.56;
+    }
+    if (rodRef.current) {
+      rodRef.current.position.y = length * 0.24;
+      rodRef.current.scale.y = length * 0.52;
+    }
+  };
+
+  useLayoutEffect(() => {
+    syncCylinder();
+  });
+
+  useFrame(() => {
+    syncCylinder();
+  });
 
   return (
-    <group position={pos} quaternion={quat}>
+    <group ref={groupRef}>
       {/* Industrial dark-gunmetal hydraulic barrel */}
-      <mesh position={[0, -length * 0.22, 0]} castShadow>
-        <cylinderGeometry args={[0.36, 0.36, barrelLen, 12]} />
+      <mesh ref={barrelRef} castShadow>
+        <cylinderGeometry args={[0.36, 0.36, 1, 12]} />
         <meshStandardMaterial
           color="#303842"
           metalness={0.78}
@@ -178,8 +226,8 @@ const HydraulicCylinder: React.FC<HydraulicCylinderProps> = ({ start, end }) => 
         />
       </mesh>
       {/* Gleaming silver chrome piston rod */}
-      <mesh position={[0, length * 0.24, 0]}>
-        <cylinderGeometry args={[0.2, 0.2, rodLen, 12]} />
+      <mesh ref={rodRef}>
+        <cylinderGeometry args={[0.2, 0.2, 1, 12]} />
         <meshStandardMaterial
           color="#eef3f8"
           metalness={0.96}
@@ -193,7 +241,6 @@ const HydraulicCylinder: React.FC<HydraulicCylinderProps> = ({ start, end }) => 
 
 interface ChopsticksArmTrussProps {
   side: -1 | 1;
-  rotY: number;
   armStruts: StrutTransform[];
   galvTex: PBRTextureSet | null;
   showAlignmentLasers: boolean;
@@ -202,12 +249,12 @@ interface ChopsticksArmTrussProps {
 
 const ChopsticksArmTruss: React.FC<ChopsticksArmTrussProps> = ({
   side,
-  rotY,
   armStruts,
   galvTex,
   showAlignmentLasers,
   onSelectPart,
 }) => {
+  const armGroupRef = useRef<THREE.Group>(null);
   const trussRef = useRef<THREE.InstancedMesh>(null);
   const shockRailGroupRef = useRef<THREE.Group>(null);
   const shockRailMatRef = useRef<THREE.MeshStandardMaterial>(null);
@@ -240,6 +287,10 @@ const ChopsticksArmTruss: React.FC<ChopsticksArmTrussProps> = ({
   }, [contactSparkMat]);
 
   useLayoutEffect(() => {
+    if (armGroupRef.current) {
+      const clampProgress = THREE.MathUtils.clamp(getLiveSnapshot().clampProgress, 0, 1);
+      armGroupRef.current.rotation.y = -side * (1 - clampProgress) * MAX_OPEN_RAD;
+    }
     const mesh = trussRef.current;
     if (!mesh) return;
     const dummy = new THREE.Object3D();
@@ -252,11 +303,18 @@ const ChopsticksArmTruss: React.FC<ChopsticksArmTrussProps> = ({
       mesh.setMatrixAt(i, dummy.matrix);
     }
     mesh.instanceMatrix.needsUpdate = true;
-  }, [armStruts]);
+  }, [armStruts, side]);
 
   useFrame(({ clock }, delta) => {
     const dt = Math.min(delta, 0.05);
     const live = getLiveSnapshot();
+
+    // Imperative 60-144 FPS scissor-arm rotation (zero 13 Hz React stepping!)
+    if (armGroupRef.current) {
+      const clampProgress = THREE.MathUtils.clamp(live.clampProgress, 0, 1);
+      armGroupRef.current.rotation.y = -side * (1 - clampProgress) * MAX_OPEN_RAD;
+    }
+
     const forceMN = live.shockForceMN;
     const isContact = forceMN > 0.2;
 
@@ -317,8 +375,9 @@ const ChopsticksArmTruss: React.FC<ChopsticksArmTrussProps> = ({
 
   return (
     <group
-      position={[PIVOT_X, 0, side * PIVOT_Z]}
-      rotation={[0, rotY, 0]}
+      ref={armGroupRef}
+      position-x={PIVOT_X}
+      position-z={side * PIVOT_Z}
       onClick={(e) => {
         e.stopPropagation();
         onSelectPart?.('chopsticks');
@@ -569,18 +628,58 @@ export const MechazillaTower: React.FC<MechazillaTowerProps> = ({
   const visible = !isSpaceWorld;
 
   useLayoutEffect(() => {
+    if (!visible) return;
     const mesh = latticeRef.current;
-    if (!mesh || !visible) return;
-    const dummy = new THREE.Object3D();
-    for (let i = 0; i < struts.length; i++) {
-      const s = struts[i];
-      dummy.position.set(s.pos[0], s.pos[1], s.pos[2]);
-      dummy.quaternion.copy(s.quat);
-      dummy.scale.set(s.radius, s.length, s.radius);
-      dummy.updateMatrix();
-      mesh.setMatrixAt(i, dummy.matrix);
+    if (mesh) {
+      const dummy = new THREE.Object3D();
+      for (let i = 0; i < struts.length; i++) {
+        const s = struts[i];
+        dummy.position.set(s.pos[0], s.pos[1], s.pos[2]);
+        dummy.quaternion.copy(s.quat);
+        dummy.scale.set(s.radius, s.length, s.radius);
+        dummy.updateMatrix();
+        mesh.setMatrixAt(i, dummy.matrix);
+      }
+      mesh.instanceMatrix.needsUpdate = true;
     }
-    mesh.instanceMatrix.needsUpdate = true;
+
+    // Initialize frame-0 moving transforms imperatively from liveSnapshot (useFrame owns 100% of updates)
+    const live = getLiveSnapshot();
+    const liveCarriageY = live.carriageY;
+    if (carriageGroupRef.current) {
+      carriageGroupRef.current.position.y = liveCarriageY;
+    }
+    const carriageTopY = liveCarriageY + 4.8;
+    const upperLen = Math.max(1.0, CROWN_SHEAVE_Y - carriageTopY);
+    const upperMidY = carriageTopY + upperLen * 0.5;
+    if (upperCableLRef.current) {
+      upperCableLRef.current.position.y = upperMidY;
+      upperCableLRef.current.scale.y = upperLen;
+    }
+    if (upperCableRRef.current) {
+      upperCableRRef.current.position.y = upperMidY;
+      upperCableRRef.current.scale.y = upperLen;
+    }
+    const carriageBotY = Math.max(DRAWWORKS_DRUM_Y + 0.8, liveCarriageY - 7.4);
+    const lowerLen = Math.max(0.8, carriageBotY - DRAWWORKS_DRUM_Y);
+    const lowerMidY = DRAWWORKS_DRUM_Y + lowerLen * 0.5;
+    if (lowerCableLRef.current) {
+      lowerCableLRef.current.position.y = lowerMidY;
+      lowerCableLRef.current.scale.y = lowerLen;
+    }
+    if (lowerCableRRef.current) {
+      lowerCableRRef.current.position.y = lowerMidY;
+      lowerCableRRef.current.scale.y = lowerLen;
+    }
+    let qdOpen = 1.0;
+    if (!live.hasLaunched) {
+      qdOpen = 0.0;
+    } else if (live.phase === 'PAD_IGNITION') {
+      qdOpen = THREE.MathUtils.smoothstep(live.time, 0.0, 4.0);
+    }
+    if (qdArmRef.current) {
+      qdArmRef.current.rotation.y = THREE.MathUtils.lerp(QD_CLOSED_RAD, QD_OPEN_RAD, qdOpen);
+    }
   }, [struts, visible]);
 
   useFrame(({ clock }) => {
@@ -657,25 +756,6 @@ export const MechazillaTower: React.FC<MechazillaTowerProps> = ({
   });
 
   if (!visible) return null;
-
-  const carriageY = snapshot.carriageY;
-  const clampProgress = THREE.MathUtils.clamp(snapshot.clampProgress, 0, 1);
-  const openRad = (1 - clampProgress) * MAX_OPEN_RAD;
-
-  // Compute exact dynamic hydraulic piston rod endpoints pinned to each pivoting truss arm
-  const computeArmLugPos = (side: -1 | 1): [number, number, number] => {
-    const rotY = -side * openRad;
-    const cosA = Math.cos(rotY);
-    const sinA = Math.sin(rotY);
-    const lx = 8.0;
-    const lz = -side * 0.55;
-    const wx = PIVOT_X + lx * cosA + lz * sinA;
-    const wz = side * PIVOT_Z - lx * sinA + lz * cosA;
-    return [wx, -2.15, wz];
-  };
-
-  const leftLugPos = computeArmLugPos(-1);
-  const rightLugPos = computeArmLugPos(1);
 
   const showAlignmentLasers = Boolean(visuals?.showCatchEnvelope);
 
@@ -799,7 +879,6 @@ export const MechazillaTower: React.FC<MechazillaTowerProps> = ({
         <group
           ref={qdArmRef}
           position={[TOWER_HALF_W + 0.6, QD_ARM_Y, -4.2]}
-          rotation={[0, QD_CLOSED_RAD, 0]}
         >
           {/* Heavy Vertical Pivot Hinge Column */}
           <mesh castShadow>
@@ -934,20 +1013,20 @@ export const MechazillaTower: React.FC<MechazillaTowerProps> = ({
 
         {/* 4 Dynamic Taut Steel Hoist & Tension Cables (imperatively scaled in useFrame as carriageY moves) */}
         {/* Upper Hoist Cables: Crown Sheaves (y = 144m) -> Moving Carriage Top */}
-        <mesh ref={upperCableLRef} position={[TOWER_HALF_W + 1.1, 100, -2.2]}>
+        <mesh ref={upperCableLRef} position-x={TOWER_HALF_W + 1.1} position-z={-2.2}>
           <cylinderGeometry args={[0.095, 0.095, 1, 6]} />
           <meshStandardMaterial color="#dce4ec" metalness={0.82} roughness={0.22} />
         </mesh>
-        <mesh ref={upperCableRRef} position={[TOWER_HALF_W + 1.1, 100, 2.2]}>
+        <mesh ref={upperCableRRef} position-x={TOWER_HALF_W + 1.1} position-z={2.2}>
           <cylinderGeometry args={[0.095, 0.095, 1, 6]} />
           <meshStandardMaterial color="#dce4ec" metalness={0.82} roughness={0.22} />
         </mesh>
         {/* Lower Tension Cables: Moving Carriage Bottom -> Ground Tension Base */}
-        <mesh ref={lowerCableLRef} position={[TOWER_HALF_W + 1.1, 40, -2.2]}>
+        <mesh ref={lowerCableLRef} position-x={TOWER_HALF_W + 1.1} position-z={-2.2}>
           <cylinderGeometry args={[0.085, 0.085, 1, 6]} />
           <meshStandardMaterial color="#c6d0da" metalness={0.8} roughness={0.26} />
         </mesh>
-        <mesh ref={lowerCableRRef} position={[TOWER_HALF_W + 1.1, 40, 2.2]}>
+        <mesh ref={lowerCableRRef} position-x={TOWER_HALF_W + 1.1} position-z={2.2}>
           <cylinderGeometry args={[0.085, 0.085, 1, 6]} />
           <meshStandardMaterial color="#c6d0da" metalness={0.8} roughness={0.26} />
         </mesh>
@@ -964,7 +1043,7 @@ export const MechazillaTower: React.FC<MechazillaTowerProps> = ({
       </group>
 
       {/* ===================== SCISSOR-PIVOT LATTICE CHOPSTICKS CARRIAGE & ARMS ===================== */}
-      <group ref={carriageGroupRef} position={[0, carriageY, 0]}>
+      <group ref={carriageGroupRef}>
         {/* Structural Carriage Frame wrapping the tower +X face */}
         <group position={[SIM_CONSTANTS.TOWER_X, -2.15, 0]}>
           <mesh position={[5.8, 0, 0]} castShadow receiveShadow>
@@ -1022,15 +1101,14 @@ export const MechazillaTower: React.FC<MechazillaTowerProps> = ({
         </group>
 
         {/* Gleaming Silver Hydraulic Actuator Pistons driving Scissor Pivot */}
-        <HydraulicCylinder start={[-14.2, -2.15, -3.1]} end={leftLugPos} />
-        <HydraulicCylinder start={[-14.2, -2.15, 3.1]} end={rightLugPos} />
+        <HydraulicCylinder side={-1} start={[-14.2, -2.15, -3.1]} />
+        <HydraulicCylinder side={1} start={[-14.2, -2.15, 3.1]} />
 
         {/* Left (-Z) and Right (+Z) Open Steel Lattice Truss Arms */}
         {([-1, 1] as const).map((side) => (
           <ChopsticksArmTruss
             key={side}
             side={side}
-            rotY={-side * openRad}
             armStruts={armStruts}
             galvTex={galvTex}
             showAlignmentLasers={showAlignmentLasers}

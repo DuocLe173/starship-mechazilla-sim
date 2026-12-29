@@ -1017,12 +1017,14 @@ export class MechazillaEngine {
       }
     }
 
-    // 2. Chopsticks Clamp Control
+    // 2. Chopsticks Clamp Control (snappy ~1.18s closure; never releases once clamped/caught)
     if (params.manualMode) {
       this.clampProgress = clamp(params.manualArmClamp, 0, 1);
-    } else if (catchPinY < SIM_CONSTANTS.CATCH_TARGET_Y + 26 && radialErr < 6.5) {
-      this.clampProgress = Math.min(1, this.clampProgress + dt * 0.7);
-    } else if (!this.inContact && !alreadyCaught) {
+    } else if (this.inContact || alreadyCaught) {
+      this.clampProgress = Math.min(1, this.clampProgress + dt * 1.4);
+    } else if (catchPinY < SIM_CONSTANTS.CATCH_TARGET_Y + 28 && radialErr < 6.5) {
+      this.clampProgress = Math.min(1, this.clampProgress + dt * 0.85);
+    } else {
       this.clampProgress = Math.max(0, this.clampProgress - dt * 0.5);
     }
     this.armGapZ =
@@ -1100,14 +1102,14 @@ export class MechazillaEngine {
       if (!alreadyCaught) {
         const isSettled =
           dy > 0.05 &&
-          Math.abs(veh.vel.y) < 0.06 &&
+          Math.abs(veh.vel.y) < 0.08 &&
           Math.abs(veh.pos.x) < 1.0 &&
           Math.abs(veh.pos.z) < 1.0 &&
           Math.abs(veh.pitch) < 0.035;
 
         if (isSettled) {
           this.securedTimer += dt;
-          if (this.securedTimer >= 0.6) {
+          if (this.securedTimer >= 0.4) {
             this.rcsVentTimer = 3.5;
             if (isBooster) {
               this.boosterCaught = true;
@@ -1128,7 +1130,7 @@ export class MechazillaEngine {
         }
       } else {
         this.postCatchHoldTimer += dt;
-        const holdTarget = isBooster ? 3.0 : 2.5;
+        const holdTarget = isBooster ? 2.2 : 1.8;
         if (this.postCatchHoldTimer >= holdTarget) {
           if (isBooster && this.isFullMission) {
             this.enterPhase('ORBIT_STARLINK', params, false);
@@ -1146,14 +1148,14 @@ export class MechazillaEngine {
       this.rightArmForceMN = 0;
       this.hydraulicPressureBar = 180 + this.clampProgress * 65;
 
-      // Smooth glideslope vertical velocity target
+      // Smooth glideslope vertical velocity target (brisk 6.5-9 m/s post-clamp lowering, damped flare to -3.2 m/s at contact)
       let vyTarget: number;
       if (altAbove > 45) {
         vyTarget = -clamp(10 + (altAbove - 45) * 0.22, 10, 38);
-      } else if (altAbove > 12) {
-        vyTarget = -(1.6 + ((altAbove - 12) / 33) * 8.4);
+      } else if (altAbove > 6) {
+        vyTarget = -(6.5 + ((altAbove - 6) / 39) * 3.5);
       } else {
-        vyTarget = -1.5;
+        vyTarget = -(3.2 + (Math.max(0, altAbove) / 6) * 3.3);
       }
 
       // Engine count staging (Booster: realistic 13 -> 5 -> 3 step-down)

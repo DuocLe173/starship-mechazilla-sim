@@ -773,6 +773,8 @@ export const StarbaseScene: React.FC<StarbaseSceneProps> = ({
       className="h-full w-full"
       onPointerMissed={() => onBackgroundClick?.()}
     >
+      <SimTicker onTick={onTick} />
+
       <Suspense fallback={null}>
         <Environment
           files="/assets/texas_golden_hour.hdr"
@@ -820,7 +822,6 @@ export const StarbaseScene: React.FC<StarbaseSceneProps> = ({
         onSelectPart={onSelectPart}
       />
 
-      <SimTicker onTick={onTick} />
       <CameraRig
         snapshot={snapshot}
         cameraMode={cameraMode}
