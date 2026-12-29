@@ -61,7 +61,7 @@ const LIVE_PARTS: LivePartMeta[] = [
       { label: 'Hạ cánh', value: '13 -> 5 -> 3' },
     ],
     principle:
-      '20 động cơ vòng ngoài lắp cố định nhằm tối ưu tỷ số lực đẩy trên khối lượng. 13 động cơ bên trong điều khiển véc tơ qua bộ truyền động điện biên độ 15 độ để bù nhiễu gió ngang và cân bằng trục đứng khi tiếp cận tháp.',
+      '20 động cơ vòng ngoài lắp cố định để giảm khối lượng cơ cấu xoay và tăng lực đẩy cất cánh. 13 động cơ bên trong điều khiển véc tơ qua bộ truyền động điện biên độ 15 độ để bù nhiễu gió ngang và cân bằng trục đứng khi tiếp cận tháp.',
   },
   {
     id: 'holddown20',
@@ -125,7 +125,7 @@ const LIVE_PARTS: LivePartMeta[] = [
     accentDotClass: 'bg-cyan-400 shadow-[0_0_8px_rgba(34,211,238,0.85)]',
     accentTextClass: 'text-cyan-300',
     icon: Cylinder,
-    role: 'Lưu trữ hơn 3.400 tấn oxy lỏng và methane lỏng siêu lạnh, đồng thời đảm nhiệm kết cấu vỏ chịu lực chính bằng thép không gỉ 304L.',
+    role: 'Chứa hơn 3.400 tấn oxy lỏng và methane lỏng siêu lạnh, cấu thành trực tiếp thân vỏ chịu lực chính bằng thép không gỉ 304L.',
     specs: [
       { label: 'Vỏ bồn', value: 'Thép 304L dày 4 mm' },
       { label: 'Nhiệt độ', value: 'Âm 183 đến âm 162 °C' },
@@ -169,7 +169,7 @@ const LIVE_PARTS: LivePartMeta[] = [
       { label: 'Tái sử dụng', value: 'Đóng kín khi về' },
     ],
     principle:
-      'Cửa trượt mở khe ngang vừa tiết diện vệ tinh nhằm bảo toàn độ cứng kết cấu mũi tàu khi tái nhập. Cơ cấu đẩy triển khai tuần tự từng vệ tinh trước khi cánh pin mặt trời tự bung mở.',
+      'Cửa trượt mở khe ngang vừa khít tiết diện vệ tinh để giữ nguyên độ cứng kết cấu mũi tàu khi tái nhập. Cơ cấu đẩy triển khai tuần tự từng vệ tinh trước khi cánh pin mặt trời tự bung mở.',
   },
   {
     id: 'heatshield',
@@ -223,7 +223,7 @@ const LIVE_PARTS: LivePartMeta[] = [
       { label: 'Vòi phun', value: 'Chuông giãn nở lớn' },
     ],
     principle:
-      '3 động cơ chân không có chuông giãn nở lớn gắn cố định nhằm tối ưu xung lực riêng ngoài khí quyển. Trong pha hạ cánh, 3 động cơ tâm xoay khớp 15 độ tạo mô men lật đứng và hãm tốc tiếp đất.',
+      '3 động cơ chân không dùng chuông giãn nở lớn gắn cố định để nâng xung lực riêng ngoài khí quyển. Trong pha hạ cánh, 3 động cơ tâm xoay khớp 15 độ tạo mô men lật đứng và hãm tốc tiếp đất.',
   },
   {
     id: 'header_tanks',

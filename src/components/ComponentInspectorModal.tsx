@@ -98,7 +98,7 @@ const PART_SPECS: PartSpec[] = [
       { label: 'Trình tự hạ cánh', value: '13 -> 5 -> 3 động cơ' },
     ],
     principle:
-      '20 động cơ vòng ngoài lắp cố định nhằm tối ưu tỷ số lực đẩy trên khối lượng. 13 động cơ bên trong điều khiển véc tơ qua bộ truyền động điện biên độ 15 độ để bù nhiễu gió ngang và cân bằng trục đứng khi tiếp cận tháp.',
+      '20 động cơ vòng ngoài lắp cố định để giảm khối lượng cơ cấu xoay và tăng lực đẩy cất cánh. 13 động cơ bên trong điều khiển véc tơ qua bộ truyền động điện biên độ 15 độ để bù nhiễu gió ngang và cân bằng trục đứng khi tiếp cận tháp.',
     hotspots: [
       {
         id: 'r33-1',
@@ -265,7 +265,7 @@ const PART_SPECS: PartSpec[] = [
     mechLabel: 'Mức nhiên liệu siêu lạnh trong bồn',
     formatMechReadout: (v) =>
       `LOX ${Math.round(v * 100)}% · Methane ${Math.round(v * 100)}%`,
-    role: 'Lưu trữ hơn 3.400 tấn oxy lỏng và methane lỏng siêu lạnh, đồng thời đảm nhiệm kết cấu vỏ chịu lực chính bằng thép không gỉ 304L.',
+    role: 'Chứa hơn 3.400 tấn oxy lỏng và methane lỏng siêu lạnh, cấu thành trực tiếp thân vỏ chịu lực chính bằng thép không gỉ 304L.',
     specs: [
       { label: 'Vật liệu vỏ bồn', value: 'Thép không gỉ 304L dày 4 mm' },
       { label: 'Nhiệt độ lưu trữ', value: 'Âm 183 °C đến âm 162 °C' },
@@ -273,7 +273,7 @@ const PART_SPECS: PartSpec[] = [
       { label: 'Hệ thống cấp nhiên liệu', value: 'Ống dẫn tâm LOX xuyên bồn CH4' },
     ],
     principle:
-      'Trên tầng đẩy Super Heavy, khoang oxy lỏng đặt phía trên khoang methane lỏng và ngăn cách bằng vòm chung chịu áp suất chênh lệch nhằm giảm khối lượng kết cấu. Ống dẫn tâm xuyên qua bồn methane đưa oxy lỏng xuống cụm động cơ nhờ khí nóng tự điều áp, trong khi tầng trên Starship bố trí ngược lại.',
+      'Trên tầng đẩy Super Heavy, khoang oxy lỏng đặt phía trên khoang methane lỏng, ngăn cách bằng vòm chung chịu chênh áp để giảm khối lượng kết cấu. Ống dẫn tâm xuyên qua bồn methane đưa oxy lỏng xuống cụm động cơ nhờ khí nóng tự điều áp; tầng trên Starship bố trí ngược lại.',
     hotspots: [
       {
         id: 'ft-1',
@@ -363,7 +363,7 @@ const PART_SPECS: PartSpec[] = [
       { label: 'Tái sử dụng thân vỏ', value: 'Đóng kín cửa trước khi tái nhập' },
     ],
     principle:
-      'Cửa trượt mở khe ngang vừa tiết diện vệ tinh nhằm bảo toàn độ cứng kết cấu mũi tàu khi tái nhập. Cơ cấu đẩy triển khai tuần tự từng vệ tinh trước khi cánh pin mặt trời tự bung mở.',
+      'Cửa trượt mở khe ngang vừa khít tiết diện vệ tinh để giữ nguyên độ cứng kết cấu mũi tàu khi tái nhập. Cơ cấu đẩy triển khai tuần tự từng vệ tinh trước khi cánh pin mặt trời tự bung mở.',
     hotspots: [
       {
         id: 'pz-1',
@@ -431,7 +431,7 @@ const PART_SPECS: PartSpec[] = [
         position: [1.4, -0.8, -0.45],
         title: 'Vỏ thép 304L và lớp lót cách nhiệt',
         detail:
-          'Lớp chăn sợi chịu nhiệt giữa gạch gốm và vỏ thép đóng vai trò dự phòng cách nhiệt.',
+          'Lớp chăn sợi chịu nhiệt kẹp giữa gạch gốm và vỏ thép làm lớp cách nhiệt dự phòng.',
       },
     ],
   },
@@ -495,7 +495,7 @@ const PART_SPECS: PartSpec[] = [
       { label: 'Tỷ lệ giãn nở vòi phun', value: 'Tối ưu cho môi trường chân không' },
     ],
     principle:
-      '3 động cơ chân không có chuông giãn nở lớn gắn cố định nhằm tối ưu xung lực riêng ngoài khí quyển. Trong pha hạ cánh, 3 động cơ tâm xoay khớp 15 độ tạo mô men lật đứng và hãm tốc tiếp đất.',
+      '3 động cơ chân không dùng chuông giãn nở lớn gắn cố định để nâng xung lực riêng ngoài khí quyển. Trong pha hạ cánh, 3 động cơ tâm xoay khớp 15 độ tạo mô men lật đứng và hãm tốc tiếp đất.',
     hotspots: [
       {
         id: 'rv-1',

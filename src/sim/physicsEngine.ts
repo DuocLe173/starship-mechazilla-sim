@@ -370,7 +370,7 @@ export class MechazillaEngine {
         this.ship.throttle = 0;
         this.ship.thrustMN = 0;
         this.waterDelugeIntensity = 1.0;
-        this.pushEvent('success', 'LIFTOFF! Starship rời bệ phóng Stage 0 với lực đẩy 75.9 MN.');
+        this.pushEvent('success', 'Starship rời bệ phóng Stage 0 với lực đẩy 75,9 MN.');
         break;
       }
 
