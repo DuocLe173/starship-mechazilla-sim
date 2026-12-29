@@ -124,6 +124,51 @@ export function computeLivePartWorldPosition(
         transformVehicleLocalPoint(snap.ship, SHIP_COM_Y, 2.5, outPos);
       }
       return { radius: 5.0, offset: [13, 3, 15] };
+    case 'header_tanks':
+      if (snap.ship.attachedToBooster) {
+        transformVehicleLocalPoint(
+          snap.booster,
+          BOOSTER_COM_Y,
+          SIM_CONSTANTS.BOOSTER_HEIGHT + 42.5,
+          outPos,
+        );
+      } else {
+        transformVehicleLocalPoint(snap.ship, SHIP_COM_Y, 42.5, outPos);
+      }
+      return { radius: 4.8, offset: [14, 4, 15] };
+    case 'deluge_plate':
+      outPos.set(0, 2.2, 0);
+      return { radius: 7.0, offset: [18, 5, 20] };
+    case 'qd_arm':
+      outPos.set(-6, 90, 0);
+      return { radius: 6.5, offset: [18, 6, 20] };
+    case 'drawworks':
+      outPos.set(-13, 144, 0);
+      return { radius: 6.5, offset: [20, 8, 22] };
+    case 'flap_actuators':
+      if (snap.ship.attachedToBooster) {
+        transformVehicleLocalPoint(
+          snap.booster,
+          BOOSTER_COM_Y,
+          SIM_CONSTANTS.BOOSTER_HEIGHT + 38.5,
+          outPos,
+        );
+      } else {
+        transformVehicleLocalPoint(snap.ship, SHIP_COM_Y, 38.5, outPos);
+      }
+      return { radius: 5.0, offset: [15, 4, 16] };
+    case 'avionics_starlink':
+      if (snap.ship.attachedToBooster) {
+        transformVehicleLocalPoint(
+          snap.booster,
+          BOOSTER_COM_Y,
+          SIM_CONSTANTS.BOOSTER_HEIGHT + 35.5,
+          outPos,
+        );
+      } else {
+        transformVehicleLocalPoint(snap.ship, SHIP_COM_Y, 35.5, outPos);
+      }
+      return { radius: 4.8, offset: [-15, 4, 16] };
   }
 }
 

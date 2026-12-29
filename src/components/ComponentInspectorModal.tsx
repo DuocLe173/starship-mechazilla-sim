@@ -41,6 +41,12 @@ import {
   Loader2,
   Columns2,
   Maximize2,
+  Gauge,
+  Droplets,
+  Cable,
+  Cog,
+  Cpu,
+  Radio,
 } from 'lucide-react';
 import type { InspectablePartId } from '../sim/types';
 
@@ -92,7 +98,7 @@ const PART_SPECS: PartSpec[] = [
       { label: 'Trình tự hạ cánh', value: '13 -> 5 -> 3 động cơ' },
     ],
     principle:
-      '20 động cơ vòng ngoài lắp cố định nhằm tối ưu tỷ số lực đẩy trên khối lượng. 13 động cơ bên trong điều khiển véc tơ qua khớp thủy lực biên độ 15 độ để bù nhiễu gió ngang và cân bằng trục đứng khi tiếp cận tháp.',
+      '20 động cơ vòng ngoài lắp cố định nhằm tối ưu tỷ số lực đẩy trên khối lượng. 13 động cơ bên trong điều khiển véc tơ qua bộ truyền động điện biên độ 15 độ để bù nhiễu gió ngang và cân bằng trục đứng khi tiếp cận tháp.',
     hotspots: [
       {
         id: 'r33-1',
@@ -106,7 +112,7 @@ const PART_SPECS: PartSpec[] = [
         id: 'r33-2',
         num: 2,
         position: [0.2, 0.45, 0.95],
-        title: '13 động cơ xoay khớp thủy lực',
+        title: '13 động cơ xoay bằng bộ truyền động điện',
         detail:
           'Gồm 10 động cơ vòng giữa và 3 động cơ tâm xoay 15 độ để điều khiển tư thế và hãm tốc.',
       },
@@ -209,7 +215,7 @@ const PART_SPECS: PartSpec[] = [
   },
   {
     id: 'gridfins',
-    name: '4 cánh lưới titan Grid Fins',
+    name: '4 cánh lưới thép không gỉ',
     shortTag: 'Khí động tầng đẩy',
     icon: Grid,
     mechLabel: 'Góc xoay điều hướng cánh lưới',
@@ -217,7 +223,7 @@ const PART_SPECS: PartSpec[] = [
       `Góc xoay ${Math.round((v - 0.5) * 60)}° · Lực lái ${Math.round(Math.abs(v - 0.5) * 200)}%`,
     role: 'Điều khiển quỹ đạo hồi quyển siêu thanh và cận âm của tầng đẩy Super Heavy, dẫn hướng thân tên lửa vào hành lang tiếp cận tháp.',
     specs: [
-      { label: 'Số lượng cánh lưới', value: '4 cánh titan đúc nguyên khối' },
+      { label: 'Số lượng cánh lưới', value: '4 cánh thép không gỉ hàn' },
       { label: 'Khối lượng mỗi cánh', value: 'Khoảng 3 tấn' },
       { label: 'Truyền động xoay', value: 'Động cơ điện công suất lớn' },
       { label: 'Trạng thái lắp đặt', value: 'Mở cố định suốt chuyến bay' },
@@ -229,7 +235,7 @@ const PART_SPECS: PartSpec[] = [
         id: 'gf-1',
         num: 1,
         position: [2.75, 0.45, 0.3],
-        title: 'Bề mặt lưới titan đúc',
+        title: 'Bề mặt lưới thép không gỉ hàn',
         detail:
           'Chịu nhiệt ma sát siêu thanh trực tiếp mà không cần gạch cách nhiệt, tạo lực nâng khí động ổn định.',
       },
@@ -256,26 +262,26 @@ const PART_SPECS: PartSpec[] = [
     name: 'Bồn nhiên liệu LOX và Methane',
     shortTag: 'Kết cấu thân thép',
     icon: Cylinder,
-    mechLabel: 'Mức nhiên liệu cryogenic trong bồn',
+    mechLabel: 'Mức nhiên liệu siêu lạnh trong bồn',
     formatMechReadout: (v) =>
-      `Methane ${Math.round(v * 100)}% · LOX ${Math.round(v * 100)}%`,
+      `LOX ${Math.round(v * 100)}% · Methane ${Math.round(v * 100)}%`,
     role: 'Lưu trữ hơn 3.400 tấn oxy lỏng và methane lỏng siêu lạnh, đồng thời đảm nhiệm kết cấu vỏ chịu lực chính bằng thép không gỉ 304L.',
     specs: [
       { label: 'Vật liệu vỏ bồn', value: 'Thép không gỉ 304L dày 4 mm' },
       { label: 'Nhiệt độ lưu trữ', value: 'Âm 183 °C đến âm 162 °C' },
-      { label: 'Cấu trúc ngăn bồn', value: 'Vòm chung chịu áp suất chênh lệch' },
-      { label: 'Hệ thống cấp nhiên liệu', value: 'Ống dẫn tâm xuyên qua bồn LOX' },
+      { label: 'Thứ tự ngăn bồn', value: 'LOX ở trên · Methane ở dưới' },
+      { label: 'Hệ thống cấp nhiên liệu', value: 'Ống dẫn tâm LOX xuyên bồn CH4' },
     ],
     principle:
-      'Khoang methane đặt trên khoang oxy lỏng, ngăn cách bằng vòm chung chịu áp suất chênh lệch nhằm giảm khối lượng kết cấu. Ống dẫn tâm xuyên qua bồn oxy cấp methane xuống cụm động cơ nhờ khí nóng tự điều áp.',
+      'Trên tầng đẩy Super Heavy, khoang oxy lỏng đặt phía trên khoang methane lỏng và ngăn cách bằng vòm chung chịu áp suất chênh lệch nhằm giảm khối lượng kết cấu. Ống dẫn tâm xuyên qua bồn methane đưa oxy lỏng xuống cụm động cơ nhờ khí nóng tự điều áp, trong khi tầng trên Starship bố trí ngược lại.',
     hotspots: [
       {
         id: 'ft-1',
         num: 1,
         position: [0.3, 1.25, 1.45],
-        title: 'Khoang chứa Methane lỏng',
+        title: 'Khoang chứa oxy lỏng LOX',
         detail:
-          'Nằm ở nửa trên tầng đẩy, duy trì ở âm 162 °C với áp suất tự điều áp.',
+          'Nằm ở nửa trên tầng đẩy Super Heavy, duy trì ở âm 183 °C với áp suất tự điều áp.',
       },
       {
         id: 'ft-2',
@@ -289,9 +295,9 @@ const PART_SPECS: PartSpec[] = [
         id: 'ft-3',
         num: 3,
         position: [0.15, -1.05, 0.55],
-        title: 'Ống dẫn tâm xuyên bồn LOX',
+        title: 'Ống dẫn tâm LOX xuyên bồn Methane',
         detail:
-          'Dẫn dòng methane lỏng lưu lượng lớn xuyên qua khoang oxy lỏng xuống cụm 33 động cơ.',
+          'Dẫn dòng oxy lỏng lưu lượng lớn xuyên qua khoang methane ở nửa dưới xuống cụm 33 động cơ.',
       },
     ],
   },
@@ -514,6 +520,270 @@ const PART_SPECS: PartSpec[] = [
         title: 'Khoang váy đuôi chịu nhiệt',
         detail:
           'Bảo vệ 6 buồng đốt và cụm ống nhiên liệu khỏi dòng khí xoáy nhiệt độ cao lúc tái nhập.',
+      },
+    ],
+  },
+  {
+    id: 'header_tanks',
+    name: 'Bình nhiên liệu đỉnh mũi',
+    shortTag: 'Khoang mũi Starship',
+    icon: Gauge,
+    mechLabel: 'Áp suất và lưu lượng cấp nhiên liệu hạ cánh',
+    formatMechReadout: (v) =>
+      `Áp suất ${(4 + v * 2.5).toFixed(1)} bar · Cấp hạ cánh ${Math.round(v * 100)}%`,
+    role: 'Chứa lượng oxy lỏng và methane lỏng riêng biệt tại khoang mũi để nuôi 3 động cơ khí quyển trong pha lật đứng và hạ cánh, đồng thời dịch chuyển trọng tâm về phía trước.',
+    specs: [
+      { label: 'Bố trí bình', value: '2 bình cầu LOX và CH4' },
+      { label: 'Vị trí lắp đặt', value: 'Đỉnh khoang mũi tàu' },
+      { label: 'Khối lượng chứa', value: 'Khoảng 20 tấn nhiên liệu' },
+      { label: 'Nhiệm vụ chính', value: 'Đốt lật đứng và hãm tốc' },
+    ],
+    principle:
+      'Hai bình cầu chịu áp suất cao giữ nhiên liệu siêu lạnh ổn định, hạn chế sóng sánh và bay hơi mạnh trong pha lượn bụng ngang. Van điều áp mở hệ ống dẫn chạy dọc thân cấp thẳng nhiên liệu cho 3 động cơ tâm trước cú lật hạ cánh.',
+    hotspots: [
+      {
+        id: 'htk-1',
+        num: 1,
+        position: [0.75, 1.35, 0.7],
+        title: 'Bình cầu Methane phía trên',
+        detail:
+          'Đặt sát đỉnh nón mũi, hỗ trợ cân bằng trọng tâm khí động cho tàu Starship khi tái nhập.',
+      },
+      {
+        id: 'htk-2',
+        num: 2,
+        position: [0.85, -0.2, 0.75],
+        title: 'Bình cầu LOX phía dưới',
+        detail:
+          'Lưu trữ oxy lỏng cô đặc ở áp suất cao, cấp lưu lượng ổn định cho pha đốt hạ cánh.',
+      },
+      {
+        id: 'htk-3',
+        num: 3,
+        position: [-1.2, 0.5, 0.55],
+        title: 'Vỏ nón mũi và cụm ống dẫn',
+        detail:
+          'Vỏ thép không gỉ 304L bọc bảo vệ hai bình cầu cùng hệ thống ống cấp chạy xuống khoang động cơ.',
+      },
+    ],
+  },
+  {
+    id: 'deluge_plate',
+    name: 'Tấm thép phun nước chống sốc âm',
+    shortTag: 'Bệ phóng Starbase',
+    icon: Droplets,
+    mechLabel: 'Áp suất phun màng nước làm mát',
+    formatMechReadout: (v) =>
+      `Áp suất ${Math.round(v * 35)} bar · Lưu lượng ${Math.round(v * 100)}%`,
+    role: 'Hấp thụ sóng xung kích âm thanh và bức xạ nhiệt cực lớn từ 33 động cơ Raptor ngay dưới bệ phóng, bảo vệ móng bê tông Starbase.',
+    specs: [
+      { label: 'Cấu tạo tấm', value: 'Thép tấm dày đa lớp đục lỗ' },
+      { label: 'Đường kính hiệu dụng', value: 'Khoảng 14 m dưới tâm bệ' },
+      { label: 'Môi chất làm mát', value: 'Nước áp suất cao phun ngược' },
+      { label: 'Thời điểm kích hoạt', value: 'Trước đánh lửa 3 giây' },
+    ],
+    principle:
+      'Nước từ cụm bồn áp suất cao đi vào vành góp phía dưới, chia đều qua khoang vách ngăn nội bộ rồi phun mạnh lên qua hàng trăm lỗ vòi trên mặt tấm thép. Màng nước dày tạo đệm hấp thụ áp suất động và làm nguội luồng lửa tức thì.',
+    hotspots: [
+      {
+        id: 'dp-1',
+        num: 1,
+        position: [1.45, 0.65, 0.8],
+        title: 'Mặt tấm thép đục lỗ phun',
+        detail:
+          'Bề mặt thép dày chịu lực trực tiếp từ luồng khí xả và phân bố đều các tia nước áp suất cao.',
+      },
+      {
+        id: 'dp-2',
+        num: 2,
+        position: [-0.2, 0.05, 1.55],
+        title: 'Khoang vách ngăn chia dòng',
+        detail:
+          'Cân bằng áp suất nước đồng đều giữa vùng tâm và vùng vành ngoài dưới tải nhiệt cực lớn.',
+      },
+      {
+        id: 'dp-3',
+        num: 3,
+        position: [-1.65, -0.75, 0.8],
+        title: 'Vành ống góp cấp nước chính',
+        detail:
+          'Dẫn nước áp suất cao từ trạm bơm vào toàn bộ chu vi tấm thép chống sốc âm.',
+      },
+    ],
+  },
+  {
+    id: 'qd_arm',
+    name: 'Cánh tay tiếp nhiên liệu nhanh',
+    shortTag: 'Tháp Mechazilla 146 m',
+    icon: Cable,
+    mechLabel: 'Góc xoay và trạng thái ngắt kết nối nhanh',
+    formatMechReadout: (v) =>
+      `Xoay ${Math.round(v * 65)}° · ${v > 0.2 ? 'Đã tách khỏi tàu' : 'Đang nạp nhiên liệu'}`,
+    role: 'Cung cấp oxy lỏng, methane lỏng, khí trơ và điện nguồn cho tầng trên Starship tại độ cao 90 m, đồng thời giữ ổn định thân tàu khi gió lớn.',
+    specs: [
+      { label: 'Cao độ lắp đặt', value: '90 m trên thân tháp' },
+      { label: 'Chức năng chính', value: 'Nạp nhiên liệu và giữ ổn định' },
+      { label: 'Cơ cấu khớp nối', value: 'Đầu ngắt nhanh chịu lạnh' },
+      { label: 'Chuyển động tách', value: 'Xoay lùi sát tháp khi phóng' },
+    ],
+    principle:
+      'Đầu nối ngắt nhanh áp sát cổng nạp trên thân Starship trong suốt quá trình nạp siêu lạnh. Đúng thời điểm cất cánh, cơ cấu nhả khớp tức thì và cánh tay giàn xoay lùi về phía tháp để mở hành lang phóng an toàn.',
+    hotspots: [
+      {
+        id: 'qd-1',
+        num: 1,
+        position: [-2.1, 0.45, 0.45],
+        title: 'Bản lề xoay gắn thân tháp',
+        detail:
+          'Chịu mô men uốn của toàn bộ giàn cánh tay và thực hiện thao tác xoay rút nhanh khi tên lửa rời bệ.',
+      },
+      {
+        id: 'qd-2',
+        num: 2,
+        position: [0.1, 0.5, 0.55],
+        title: 'Khung giàn thép không gian',
+        detail:
+          'Kết cấu thanh giàn nhẹ nhưng cứng vững, đỡ cụm ống dẫn siêu lạnh chạy dọc theo tay đòn.',
+      },
+      {
+        id: 'qd-3',
+        num: 3,
+        position: [2.15, 0.3, 0.5],
+        title: 'Đầu nối ngắt nhanh và ngàm giữ',
+        detail:
+          'Tích hợp hai má kẹp ổn định thân tàu cùng cụm khớp nối nạp nhiên liệu áp suất cao.',
+      },
+    ],
+  },
+  {
+    id: 'drawworks',
+    name: 'Hệ thống tời cáp và ròng rọc',
+    shortTag: 'Tháp Mechazilla 146 m',
+    icon: Cog,
+    mechLabel: 'Lực kéo tời và tốc độ nâng hạ',
+    formatMechReadout: (v) =>
+      `Lực kéo ${Math.round(v * 320)} tấn · Tốc độ ${(v * 2.4).toFixed(1)} m/s`,
+    role: 'Nâng hạ cụm trượt và đôi cánh tay Chopsticks dọc thân tháp 146 m để xếp chồng Starship và hạ tầng đẩy Super Heavy về bệ phóng.',
+    specs: [
+      { label: 'Kiểu máy tời', value: 'Tời trống công nghiệp hạng nặng' },
+      { label: 'Nguồn dẫn động', value: 'Cụm động cơ điện công suất lớn' },
+      { label: 'Cụm ròng rọc đỉnh', value: 'Bánh xe cáp trên đỉnh 144 m' },
+      { label: 'Tải trọng nâng', value: 'Trên 300 tấn thiết bị và tên lửa' },
+    ],
+    principle:
+      'Trống tời đặt tại chân tháp dẫn động bởi cụm động cơ điện mô men xoắn cao, quấn nhả hệ cáp thép nhiều nhánh qua khối ròng rọc đỉnh tháp. Cơ chế bội lực ròng rọc kiểm soát cao độ cụm trượt chính xác đến từng centimet.',
+    hotspots: [
+      {
+        id: 'dw-1',
+        num: 1,
+        position: [0.35, 1.95, 0.55],
+        title: 'Khối ròng rọc đỉnh tháp',
+        detail:
+          'Các bánh xe cáp đường kính lớn đổi hướng lực kéo và chia tải đều xuống nhiều nhánh cáp song song.',
+      },
+      {
+        id: 'dw-2',
+        num: 2,
+        position: [0.25, -0.35, 0.85],
+        title: 'Trống quấn cáp thép chịu tải',
+        detail:
+          'Quấn nhả đồng bộ hệ cáp thép cường độ cao theo tín hiệu cảm biến vị trí cụm trượt.',
+      },
+      {
+        id: 'dw-3',
+        num: 3,
+        position: [1.85, -0.35, 0.45],
+        title: 'Cụm động cơ điện và phanh đĩa',
+        detail:
+          'Cung cấp mô men kéo lớn kèm hệ phanh an toàn giữ cố định tải ở mọi độ cao.',
+      },
+    ],
+  },
+  {
+    id: 'flap_actuators',
+    name: 'Truyền động điện cánh lướt',
+    shortTag: 'Khí động tàu Starship',
+    icon: Cpu,
+    mechLabel: 'Mô men hộp số và góc bản lề cánh',
+    formatMechReadout: (v) =>
+      `Góc bản lề ${Math.round(v * 75)}° · Công suất ${Math.round(v * 100)}%`,
+    role: 'Cung cấp lực xoay nhanh và chính xác cho 4 cánh tà khí động dưới áp suất động rất lớn trong pha rơi bụng và cú lật hạ cánh.',
+    specs: [
+      { label: 'Động cơ dẫn động', value: 'Mô tơ điện đồng bộ hiệu suất cao' },
+      { label: 'Nguồn điện độc lập', value: 'Khối pin điện áp cao tích hợp' },
+      { label: 'Cơ cấu tăng lực', value: 'Hộp số hành tinh nhiều cấp' },
+      { label: 'Ưu điểm thiết kế', value: 'Loại bỏ hoàn toàn dầu thủy lực' },
+    ],
+    principle:
+      'Khối pin điện áp cao cấp dòng tức thời cho cặp mô tơ điện xoay trục đầu vào của hộp số hành tinh. Hộp số nhân mô men xoắn lên nhiều lần truyền tới trục bản lề cánh tà, bảo đảm đáp ứng nhanh trước tải khí động siêu thanh.',
+    hotspots: [
+      {
+        id: 'fa-1',
+        num: 1,
+        position: [-1.75, 0.15, 0.55],
+        title: 'Khối pin điện áp cao',
+        detail:
+          'Cấp công suất đỉnh tức thời cho các pha điều chỉnh cánh tà gắt khi tái nhập khí quyển.',
+      },
+      {
+        id: 'fa-2',
+        num: 2,
+        position: [0, 0.85, 0.55],
+        title: 'Cặp mô tơ điện công suất lớn',
+        detail:
+          'Phát triển từ công nghệ động cơ xe điện, đạt mật độ công suất cao và điều khiển tốc độ chính xác.',
+      },
+      {
+        id: 'fa-3',
+        num: 3,
+        position: [1.55, 0.05, 0.65],
+        title: 'Hộp số hành tinh và trục bản lề',
+        detail:
+          'Giảm tốc và khuếch đại mô men xoắn để giữ vững cánh tà trước áp suất khí động siêu thanh.',
+      },
+    ],
+  },
+  {
+    id: 'avionics_starlink',
+    name: 'Khoang điện tử bay và ăng-ten',
+    shortTag: 'Hệ thống điều khiển bay',
+    icon: Radio,
+    mechLabel: 'Đồng bộ máy tính bay và chùm sóng truyền dẫn',
+    formatMechReadout: (v) =>
+      `Đồng bộ 3 kênh 100% · Tín hiệu ${Math.round(60 + v * 40)}%`,
+    role: 'Xử lý dẫn đường tự động với kiến trúc dự phòng ba lớp và truyền dữ liệu đo xa kèm hình ảnh trực tiếp qua mạng vệ tinh Starlink.',
+    specs: [
+      { label: 'Máy tính bay', value: '3 kênh xử lý dự phòng độc lập' },
+      { label: 'Cảm biến tư thế', value: 'Cụm quán tính IMU và cảm biến sao' },
+      { label: 'Ăng-ten truyền dẫn', value: 'Mảng pha phẳng Starlink trên lưng tàu' },
+      { label: 'Khả năng liên lạc', value: 'Truyền hình ảnh xuyên pha tái nhập' },
+    ],
+    principle:
+      'Ba máy tính bay tính toán song song quỹ đạo và so sánh biểu quyết liên tục để loại bỏ lỗi đơn điểm. Cụm ăng-ten mảng pha phẳng ở mặt lưng ít bị plasma che khuất giúp duy trì đường truyền dữ liệu và video trực tiếp về trung tâm điều khiển.',
+    hotspots: [
+      {
+        id: 'av-1',
+        num: 1,
+        position: [-1.65, 0.2, 0.55],
+        title: 'Khung khoang điện tử chống nhiễu',
+        detail:
+          'Vỏ hợp kim kín chống rung động cơ học, nhiễu điện từ và bức xạ nhiệt trong khoang mũi.',
+      },
+      {
+        id: 'av-2',
+        num: 2,
+        position: [0.1, 0.55, 0.75],
+        title: '3 bảng máy tính bay dự phòng',
+        detail:
+          'Chạy đồng thời ba luồng điều khiển độc lập kèm cụm cảm biến quán tính độ chính xác cao.',
+      },
+      {
+        id: 'av-3',
+        num: 3,
+        position: [1.85, 0.35, 0.55],
+        title: 'Ăng-ten mảng pha phẳng Starlink',
+        detail:
+          'Tự động bám vệ tinh quỹ đạo tầm thấp để truyền dữ liệu đo xa và video trực tiếp.',
       },
     ],
   },
@@ -1696,22 +1966,9 @@ const FuelTanksModel: React.FC<SubModelProps> = ({ mechValue, explode }) => {
         />
       </mesh>
 
-      {/* Liquid Methane (CH4) upper volume pushed RIGHT & UP */}
+      {/* Liquid Oxygen (LOX) upper volume pushed RIGHT & UP */}
       <mesh position={[explode * 2.4, 0.45 + ch4Height / 2 + explode * 1.35, 0]}>
         <cylinderGeometry args={[1.48, 1.48, ch4Height, 36]} />
-        <meshStandardMaterial
-          color="#a855f7"
-          emissive="#7e22ce"
-          emissiveIntensity={0.45}
-          transparent
-          opacity={0.55}
-          roughness={0.18}
-        />
-      </mesh>
-
-      {/* Liquid Oxygen (LOX) lower volume pushed RIGHT & DOWN */}
-      <mesh position={[explode * 2.4, -1.95 + loxHeight / 2 - explode * 1.45, 0]}>
-        <cylinderGeometry args={[1.48, 1.48, loxHeight, 36]} />
         <meshStandardMaterial
           color="#38bdf8"
           emissive="#0284c7"
@@ -1722,7 +1979,20 @@ const FuelTanksModel: React.FC<SubModelProps> = ({ mechValue, explode }) => {
         />
       </mesh>
 
-      {/* Central Methane downcomer transfer pipe pushed FORWARD */}
+      {/* Liquid Methane (CH4) lower volume pushed RIGHT & DOWN */}
+      <mesh position={[explode * 2.4, -1.95 + loxHeight / 2 - explode * 1.45, 0]}>
+        <cylinderGeometry args={[1.48, 1.48, loxHeight, 36]} />
+        <meshStandardMaterial
+          color="#a855f7"
+          emissive="#7e22ce"
+          emissiveIntensity={0.45}
+          transparent
+          opacity={0.55}
+          roughness={0.18}
+        />
+      </mesh>
+
+      {/* Central LOX downcomer transfer pipe through lower CH4 tank pushed FORWARD */}
       <mesh position={[0, -0.75, explode * 2.4]}>
         <cylinderGeometry args={[0.18, 0.18, 2.7, 20]} />
         <meshStandardMaterial color="#f1f5f9" metalness={0.92} roughness={0.18} />
@@ -2291,6 +2561,624 @@ const RaptorVacModel: React.FC<SubModelProps> = ({ mechValue, explode }) => {
   );
 };
 
+const HeaderTanksModel: React.FC<SubModelProps> = ({ mechValue, explode }) => {
+  const flowGlow = 0.25 + mechValue * 1.1;
+
+  return (
+    <group position={[0, -0.25, 0]}>
+      {/* CAD alignment guides */}
+      <CadGuideLine
+        start={[-explode * 2.6, 0.45, 0]}
+        end={[0, 0.45, 0]}
+        explode={explode}
+      />
+      <CadGuideLine
+        start={[0, 1.15, 0]}
+        end={[explode * 2.1, 1.15 + explode * 1.45, 0]}
+        explode={explode}
+      />
+      <CadGuideLine
+        start={[0, -0.25, 0]}
+        end={[explode * 2.1, -0.25 - explode * 1.35, 0]}
+        explode={explode}
+      />
+      <CadGuideLine
+        start={[0, -0.85, 0.35]}
+        end={[0, -0.85, 0.65 + explode * 2.25]}
+        explode={explode}
+      />
+
+      {/* Outer stainless ogive nosecone cutaway fairing pushed LEFT */}
+      <group position={[-explode * 2.6, 0, 0]}>
+        <mesh position={[0, 0.6, 0]}>
+          <coneGeometry args={[1.68, 3.9, 44, 1, true, Math.PI * 0.28, Math.PI * 1.44]} />
+          <meshStandardMaterial
+            color="#cbd5e1"
+            metalness={0.9}
+            roughness={0.22}
+            side={THREE.DoubleSide}
+          />
+        </mesh>
+        <mesh position={[0, -1.32, 0]} rotation={[Math.PI / 2, 0, 0]}>
+          <torusGeometry args={[1.68, 0.055, 12, 48]} />
+          <meshStandardMaterial color="#94a3b8" metalness={0.88} roughness={0.24} />
+        </mesh>
+      </group>
+
+      {/* Upper CH4 spherical header tank pushed UP-RIGHT */}
+      <group position={[explode * 2.1, 1.15 + explode * 1.45, 0]}>
+        <mesh>
+          <sphereGeometry args={[0.66, 32, 24]} />
+          <meshStandardMaterial
+            color="#a855f7"
+            emissive="#7e22ce"
+            emissiveIntensity={0.35 + mechValue * 0.35}
+            metalness={0.78}
+            roughness={0.24}
+          />
+        </mesh>
+        <mesh rotation={[Math.PI / 2, 0, 0]}>
+          <torusGeometry args={[0.67, 0.035, 10, 36]} />
+          <meshStandardMaterial color="#e2e8f0" metalness={0.92} roughness={0.18} />
+        </mesh>
+      </group>
+
+      {/* Lower LOX spherical header tank pushed DOWN-RIGHT */}
+      <group position={[explode * 2.1, -0.25 - explode * 1.35, 0]}>
+        <mesh>
+          <sphereGeometry args={[0.84, 36, 28]} />
+          <meshStandardMaterial
+            color="#38bdf8"
+            emissive="#0284c7"
+            emissiveIntensity={0.38 + mechValue * 0.38}
+            metalness={0.8}
+            roughness={0.22}
+          />
+        </mesh>
+        <mesh rotation={[Math.PI / 2, 0, 0]}>
+          <torusGeometry args={[0.85, 0.04, 12, 40]} />
+          <meshStandardMaterial color="#f1f5f9" metalness={0.92} roughness={0.18} />
+        </mesh>
+      </group>
+
+      {/* Pressurized feed manifolds & transfer lines pushed FRONT */}
+      <group position={[0, -0.85, 0.65 + explode * 2.25]}>
+        <mesh position={[-0.24, 0.55, 0]}>
+          <cylinderGeometry args={[0.075, 0.075, 2.55, 16]} />
+          <meshStandardMaterial
+            color="#e2e8f0"
+            emissive="#7dd3fc"
+            emissiveIntensity={flowGlow * 0.35}
+            metalness={0.92}
+            roughness={0.18}
+          />
+        </mesh>
+        <mesh position={[0.24, 0.85, 0]}>
+          <cylinderGeometry args={[0.065, 0.065, 3.05, 16]} />
+          <meshStandardMaterial
+            color="#e2e8f0"
+            emissive="#c084fc"
+            emissiveIntensity={flowGlow * 0.35}
+            metalness={0.92}
+            roughness={0.18}
+          />
+        </mesh>
+        <mesh position={[0, -0.45, 0]} rotation={[0, 0, Math.PI / 2]}>
+          <cylinderGeometry args={[0.11, 0.11, 0.92, 16]} />
+          <meshStandardMaterial color="#64748b" metalness={0.86} roughness={0.28} />
+        </mesh>
+      </group>
+    </group>
+  );
+};
+
+const DelugePlateModel: React.FC<SubModelProps> = ({ mechValue, explode }) => {
+  const nozzleCoords = useMemo(() => {
+    const pts: Array<[number, number]> = [[0, 0]];
+    for (let ring = 1; ring <= 2; ring++) {
+      const count = ring === 1 ? 8 : 16;
+      const r = ring === 1 ? 0.95 : 1.85;
+      for (let i = 0; i < count; i++) {
+        const a = (i / count) * Math.PI * 2;
+        pts.push([Math.cos(a) * r, Math.sin(a) * r]);
+      }
+    }
+    return pts;
+  }, []);
+
+  const baffleAngles = useMemo(
+    () => Array.from({ length: 8 }, (_, i) => (i / 8) * Math.PI * 2),
+    [],
+  );
+
+  return (
+    <group position={[0, -0.15, 0]}>
+      {/* CAD vertical alignment guides */}
+      <CadGuideLine
+        start={[0, 0.55 + explode * 2.2, 0]}
+        end={[0, -0.65 - explode * 2.1, 0]}
+        explode={explode}
+      />
+      {[0, 2, 4, 6].map((idx) => {
+        const a = baffleAngles[idx];
+        return (
+          <CadGuideLine
+            key={`dp-g-${idx}`}
+            start={[Math.cos(a) * 1.9, 0.55 + explode * 2.2, Math.sin(a) * 1.9]}
+            end={[Math.cos(a) * 1.9, -0.65 - explode * 2.1, Math.sin(a) * 1.9]}
+            explode={explode}
+          />
+        );
+      })}
+
+      {/* Top thick perforated water-cooled steel deflector plate pushed UP */}
+      <group position={[0, 0.55 + explode * 2.2, 0]}>
+        <mesh>
+          <cylinderGeometry args={[2.38, 2.46, 0.24, 48]} />
+          <meshStandardMaterial color="#475569" metalness={0.86} roughness={0.34} />
+        </mesh>
+        {nozzleCoords.map(([x, z], idx) => (
+          <group key={idx} position={[x, 0.14, z]}>
+            <mesh>
+              <cylinderGeometry args={[0.07, 0.09, 0.08, 12]} />
+              <meshStandardMaterial color="#cbd5e1" metalness={0.9} roughness={0.22} />
+            </mesh>
+            {mechValue > 0.06 && (
+              <mesh position={[0, 0.25 + mechValue * 0.62, 0]}>
+                <coneGeometry args={[0.06 + mechValue * 0.12, 0.45 + mechValue * 1.25, 10]} />
+                <meshBasicMaterial
+                  color="#bae6fd"
+                  transparent
+                  opacity={0.24 + mechValue * 0.45}
+                  toneMapped={false}
+                />
+              </mesh>
+            )}
+          </group>
+        ))}
+      </group>
+
+      {/* Internal baffle distribution channels at CENTER */}
+      <group position={[0, 0, 0]}>
+        <mesh>
+          <cylinderGeometry args={[2.22, 2.22, 0.34, 40, 1, true]} />
+          <meshStandardMaterial
+            color="#334155"
+            metalness={0.82}
+            roughness={0.38}
+            side={THREE.DoubleSide}
+          />
+        </mesh>
+        {baffleAngles.map((a, idx) => (
+          <mesh key={idx} rotation={[0, a, 0]}>
+            <boxGeometry args={[4.3, 0.28, 0.08]} />
+            <meshStandardMaterial color="#64748b" metalness={0.84} roughness={0.34} />
+          </mesh>
+        ))}
+        <mesh>
+          <cylinderGeometry args={[0.68, 0.68, 0.36, 24]} />
+          <meshStandardMaterial color="#94a3b8" metalness={0.88} roughness={0.26} />
+        </mesh>
+      </group>
+
+      {/* Bottom supply manifold ring & feeder pipes pushed DOWN */}
+      <group position={[0, -0.65 - explode * 2.1, 0]}>
+        <mesh rotation={[Math.PI / 2, 0, 0]}>
+          <torusGeometry args={[2.18, 0.22, 16, 48]} />
+          <meshStandardMaterial color="#94a3b8" metalness={0.88} roughness={0.26} />
+        </mesh>
+        {[0, Math.PI / 2, Math.PI, (Math.PI * 3) / 2].map((a, idx) => (
+          <mesh
+            key={idx}
+            position={[Math.cos(a) * 1.1, 0, Math.sin(a) * 1.1]}
+            rotation={[0, -a, Math.PI / 2]}
+          >
+            <cylinderGeometry args={[0.14, 0.14, 2.1, 16]} />
+            <meshStandardMaterial color="#cbd5e1" metalness={0.9} roughness={0.22} />
+          </mesh>
+        ))}
+      </group>
+    </group>
+  );
+};
+
+const QdArmModel: React.FC<SubModelProps> = ({ mechValue, explode }) => {
+  const swingRad = mechValue * ((55 * Math.PI) / 180) * (1 - explode * 0.65);
+
+  return (
+    <group position={[0, -0.1, 0]}>
+      {/* CAD horizontal & vertical alignment guides */}
+      <CadGuideLine
+        start={[-2.0 - explode * 2.1, 0.1, 0]}
+        end={[2.1 + explode * 2.2, 0.1, 0]}
+        explode={explode}
+      />
+      <CadGuideLine
+        start={[0, -0.1, 0]}
+        end={[0, -0.85 - explode * 1.9, 0]}
+        explode={explode}
+      />
+
+      {/* Tower hinge pivot assembly pushed LEFT */}
+      <group position={[-2.0 - explode * 2.1, 0.1, 0]}>
+        <mesh>
+          <boxGeometry args={[0.72, 2.4, 0.92]} />
+          <meshStandardMaterial color="#272e3a" metalness={0.8} roughness={0.42} />
+        </mesh>
+        <mesh position={[0.45, 0, 0]}>
+          <cylinderGeometry args={[0.24, 0.24, 1.5, 20]} />
+          <meshStandardMaterial color="#e2e8f0" metalness={0.92} roughness={0.2} />
+        </mesh>
+      </group>
+
+      {/* Articulated lattice truss boom at CENTER */}
+      <group rotation={[0, swingRad, 0]}>
+        <mesh position={[0, 0.42, 0.28]}>
+          <boxGeometry args={[3.3, 0.12, 0.12]} />
+          <meshStandardMaterial color="#cbd5e1" metalness={0.88} roughness={0.26} />
+        </mesh>
+        <mesh position={[0, 0.42, -0.28]}>
+          <boxGeometry args={[3.3, 0.12, 0.12]} />
+          <meshStandardMaterial color="#cbd5e1" metalness={0.88} roughness={0.26} />
+        </mesh>
+        <mesh position={[0, -0.22, 0.28]}>
+          <boxGeometry args={[3.3, 0.12, 0.12]} />
+          <meshStandardMaterial color="#94a3b8" metalness={0.86} roughness={0.28} />
+        </mesh>
+        <mesh position={[0, -0.22, -0.28]}>
+          <boxGeometry args={[3.3, 0.12, 0.12]} />
+          <meshStandardMaterial color="#94a3b8" metalness={0.86} roughness={0.28} />
+        </mesh>
+        {[-1.2, -0.4, 0.4, 1.2].map((xPos, idx) => (
+          <React.Fragment key={idx}>
+            <mesh position={[xPos, 0.1, 0.28]} rotation={[0, 0, idx % 2 === 0 ? 0.65 : -0.65]}>
+              <boxGeometry args={[0.08, 0.78, 0.08]} />
+              <meshStandardMaterial color="#e2e8f0" metalness={0.86} roughness={0.26} />
+            </mesh>
+            <mesh position={[xPos, 0.1, -0.28]} rotation={[0, 0, idx % 2 === 0 ? -0.65 : 0.65]}>
+              <boxGeometry args={[0.08, 0.78, 0.08]} />
+              <meshStandardMaterial color="#e2e8f0" metalness={0.86} roughness={0.26} />
+            </mesh>
+          </React.Fragment>
+        ))}
+
+        {/* Quick-disconnect coupler head & twin stabilizer jaws pushed RIGHT */}
+        <group position={[2.0 + explode * 2.2, 0.1, 0]}>
+          <mesh>
+            <boxGeometry args={[0.68, 0.84, 0.88]} />
+            <meshStandardMaterial color="#475569" metalness={0.84} roughness={0.32} />
+          </mesh>
+          {[-1, 1].map((side) => (
+            <mesh
+              key={side}
+              position={[0.58, 0, side * 0.48]}
+              rotation={[0, -side * 0.35, 0]}
+            >
+              <boxGeometry args={[0.82, 0.22, 0.16]} />
+              <meshStandardMaterial color="#f8fafc" metalness={0.92} roughness={0.18} />
+            </mesh>
+          ))}
+          <mesh position={[0.42, 0, 0]} rotation={[0, 0, Math.PI / 2]}>
+            <cylinderGeometry args={[0.16, 0.18, 0.32, 18]} />
+            <meshStandardMaterial
+              color="#38bdf8"
+              emissive="#0284c7"
+              emissiveIntensity={mechValue < 0.2 ? 0.65 : 0.1}
+              metalness={0.86}
+              roughness={0.24}
+            />
+          </mesh>
+        </group>
+
+        {/* Cryogenic flex hoses & purge lines pushed DOWN */}
+        <group position={[0, -0.85 - explode * 1.9, 0]}>
+          <mesh position={[0, 0, 0.18]} rotation={[0, 0, Math.PI / 2]}>
+            <cylinderGeometry args={[0.09, 0.09, 3.1, 16]} />
+            <meshStandardMaterial color="#38bdf8" metalness={0.78} roughness={0.28} />
+          </mesh>
+          <mesh position={[0, 0, -0.18]} rotation={[0, 0, Math.PI / 2]}>
+            <cylinderGeometry args={[0.085, 0.085, 3.1, 16]} />
+            <meshStandardMaterial color="#a855f7" metalness={0.78} roughness={0.28} />
+          </mesh>
+        </group>
+      </group>
+    </group>
+  );
+};
+
+const DrawworksModel: React.FC<SubModelProps> = ({ mechValue, explode }) => {
+  const drumRef = useRef<THREE.Group | null>(null);
+  const sheaveRef = useRef<THREE.Group | null>(null);
+
+  useFrame((_, delta) => {
+    const spin = delta * (0.4 + mechValue * 2.4);
+    if (drumRef.current) drumRef.current.rotation.x += spin;
+    if (sheaveRef.current) sheaveRef.current.rotation.x += spin * 1.4;
+  });
+
+  return (
+    <group position={[0, -0.25, 0]}>
+      {/* CAD vertical, lateral & depth alignment guides */}
+      <CadGuideLine
+        start={[0, 1.65 + explode * 1.9, 0]}
+        end={[0, -0.45, 0]}
+        explode={explode}
+      />
+      <CadGuideLine
+        start={[-1.55 - explode * 1.95, -0.45, 0]}
+        end={[1.55 + explode * 1.95, -0.45, 0]}
+        explode={explode}
+      />
+      <CadGuideLine
+        start={[0, 0.6, -(0.52 + explode * 1.65)]}
+        end={[0, 0.6, 0.52 + explode * 1.65]}
+        explode={explode}
+      />
+
+      {/* Crown pulley sheave block pushed UP */}
+      <group position={[0, 1.65 + explode * 1.9, 0]}>
+        <mesh>
+          <boxGeometry args={[1.65, 0.34, 1.15]} />
+          <meshStandardMaterial color="#334155" metalness={0.82} roughness={0.36} />
+        </mesh>
+        <group ref={sheaveRef} position={[0, -0.1, 0]}>
+          {[-0.42, 0, 0.42].map((xPos, idx) => (
+            <mesh key={idx} position={[xPos, 0, 0]} rotation={[0, 0, Math.PI / 2]}>
+              <cylinderGeometry args={[0.42, 0.42, 0.14, 28]} />
+              <meshStandardMaterial color="#e2e8f0" metalness={0.9} roughness={0.22} />
+            </mesh>
+          ))}
+        </group>
+      </group>
+
+      {/* Front & back tension cable bundles pushed FRONT / BACK */}
+      {[-1, 1].map((side) => (
+        <group key={side} position={[0, 0.6, side * (0.52 + explode * 1.65)]}>
+          {[-0.42, 0, 0.42].map((xPos, idx) => (
+            <mesh key={idx} position={[xPos, 0, 0]}>
+              <cylinderGeometry args={[0.032, 0.032, 2.25, 10]} />
+              <meshStandardMaterial color="#cbd5e1" metalness={0.92} roughness={0.2} />
+            </mesh>
+          ))}
+        </group>
+      ))}
+
+      {/* Central heavy winch drum at CENTER */}
+      <group position={[0, -0.45, 0]}>
+        <group ref={drumRef}>
+          <mesh rotation={[0, 0, Math.PI / 2]}>
+            <cylinderGeometry args={[0.62, 0.62, 1.75, 32]} />
+            <meshStandardMaterial color="#64748b" metalness={0.86} roughness={0.32} />
+          </mesh>
+          {[-0.86, 0.86].map((xPos, idx) => (
+            <mesh key={idx} position={[xPos, 0, 0]} rotation={[0, 0, Math.PI / 2]}>
+              <cylinderGeometry args={[0.88, 0.88, 0.1, 32]} />
+              <meshStandardMaterial color="#e2e8f0" metalness={0.9} roughness={0.22} />
+            </mesh>
+          ))}
+          {[-0.6, -0.3, 0, 0.3, 0.6].map((xPos, idx) => (
+            <mesh key={`g-${idx}`} position={[xPos, 0, 0]} rotation={[0, Math.PI / 2, 0]}>
+              <torusGeometry args={[0.64, 0.028, 8, 32]} />
+              <meshStandardMaterial color="#cbd5e1" metalness={0.92} roughness={0.24} />
+            </mesh>
+          ))}
+        </group>
+        {/* Base skid frame */}
+        <mesh position={[0, -0.95, 0]}>
+          <boxGeometry args={[2.25, 0.18, 1.35]} />
+          <meshStandardMaterial color="#1e293b" metalness={0.78} roughness={0.46} />
+        </mesh>
+      </group>
+
+      {/* Left & Right electric drive motors + disc brakes pushed LEFT / RIGHT */}
+      {[-1, 1].map((side) => (
+        <group key={side} position={[side * (1.55 + explode * 1.95), -0.45, 0]}>
+          <mesh rotation={[0, 0, Math.PI / 2]}>
+            <cylinderGeometry args={[0.42, 0.42, 0.96, 24]} />
+            <meshStandardMaterial color="#475569" metalness={0.84} roughness={0.32} />
+          </mesh>
+          <mesh position={[-side * 0.52, 0, 0]} rotation={[0, 0, Math.PI / 2]}>
+            <cylinderGeometry args={[0.56, 0.56, 0.09, 28]} />
+            <meshStandardMaterial
+              color="#f59e0b"
+              emissive="#d97706"
+              emissiveIntensity={mechValue * 0.45}
+              metalness={0.82}
+              roughness={0.28}
+            />
+          </mesh>
+        </group>
+      ))}
+    </group>
+  );
+};
+
+const FlapActuatorsModel: React.FC<SubModelProps> = ({ mechValue, explode }) => {
+  const hingeRad = (mechValue * 75 * Math.PI) / 180;
+
+  return (
+    <group position={[0, -0.05, 0]}>
+      {/* CAD multi-axis alignment guides */}
+      <CadGuideLine
+        start={[-1.65 - explode * 2.1, 0, 0]}
+        end={[1.45 + explode * 2.1, 0, 0]}
+        explode={explode}
+      />
+      <CadGuideLine
+        start={[0, 0, 0]}
+        end={[0, 0.55 + explode * 1.75, 0]}
+        explode={explode}
+      />
+      <CadGuideLine
+        start={[0.65, 0, 0]}
+        end={[0.65, -0.95 - explode * 1.75, 0]}
+        explode={explode}
+      />
+
+      {/* High-voltage battery pack pushed LEFT */}
+      <group position={[-1.65 - explode * 2.1, 0, 0]}>
+        <mesh>
+          <boxGeometry args={[1.25, 1.05, 0.92]} />
+          <meshStandardMaterial color="#1e293b" metalness={0.78} roughness={0.38} />
+        </mesh>
+        <mesh position={[0.65, 0.22, 0.22]}>
+          <boxGeometry args={[0.14, 0.14, 0.48]} />
+          <meshStandardMaterial
+            color="#f97316"
+            emissive="#ea580c"
+            emissiveIntensity={0.35 + mechValue * 0.5}
+            metalness={0.45}
+            roughness={0.35}
+          />
+        </mesh>
+      </group>
+
+      {/* Dual electric drive motors pushed CENTER-UP */}
+      <group position={[0, 0.45 + explode * 1.75, 0]}>
+        {[-0.36, 0.36].map((zPos, idx) => (
+          <mesh key={idx} position={[0, 0, zPos]} rotation={[0, 0, Math.PI / 2]}>
+            <cylinderGeometry args={[0.3, 0.3, 1.25, 24]} />
+            <meshStandardMaterial color="#94a3b8" metalness={0.88} roughness={0.24} />
+          </mesh>
+        ))}
+        <mesh position={[0, -0.34, 0]}>
+          <boxGeometry args={[1.1, 0.16, 1.08]} />
+          <meshStandardMaterial color="#475569" metalness={0.82} roughness={0.36} />
+        </mesh>
+      </group>
+
+      {/* Planetary gearbox pushed RIGHT */}
+      <group position={[1.45 + explode * 2.1, 0, 0]}>
+        <mesh rotation={[0, 0, Math.PI / 2]}>
+          <cylinderGeometry args={[0.62, 0.62, 0.78, 32]} />
+          <meshStandardMaterial color="#64748b" metalness={0.86} roughness={0.28} />
+        </mesh>
+        <mesh position={[0.42, 0, 0]} rotation={[0, 0, Math.PI / 2]}>
+          <cylinderGeometry args={[0.24, 0.24, 0.22, 20]} />
+          <meshStandardMaterial color="#e2e8f0" metalness={0.92} roughness={0.18} />
+        </mesh>
+        {[0, 1, 2].map((i) => {
+          const a = (i / 3) * Math.PI * 2 + hingeRad;
+          return (
+            <mesh
+              key={i}
+              position={[0.4, Math.cos(a) * 0.36, Math.sin(a) * 0.36]}
+              rotation={[0, 0, Math.PI / 2]}
+            >
+              <cylinderGeometry args={[0.14, 0.14, 0.16, 16]} />
+              <meshStandardMaterial color="#cbd5e1" metalness={0.9} roughness={0.22} />
+            </mesh>
+          );
+        })}
+      </group>
+
+      {/* Output drive shaft & rotating flap hinge knuckle pushed DOWN */}
+      <group position={[0.65, -0.95 - explode * 1.75, 0]} rotation={[hingeRad, 0, 0]}>
+        <mesh rotation={[0, 0, Math.PI / 2]}>
+          <cylinderGeometry args={[0.16, 0.16, 1.85, 20]} />
+          <meshStandardMaterial color="#f1f5f9" metalness={0.92} roughness={0.18} />
+        </mesh>
+        <mesh position={[0, 0.45, 0]}>
+          <boxGeometry args={[1.35, 0.85, 0.12]} />
+          <meshStandardMaterial color="#334155" metalness={0.78} roughness={0.34} />
+        </mesh>
+      </group>
+    </group>
+  );
+};
+
+const AvionicsStarlinkModel: React.FC<SubModelProps> = ({ mechValue, explode }) => {
+  return (
+    <group position={[0, -0.1, 0]}>
+      {/* CAD alignment guides */}
+      <CadGuideLine
+        start={[-1.75 - explode * 2.1, 0, 0]}
+        end={[1.75 + explode * 2.2, 0.15, 0]}
+        explode={explode}
+      />
+      <CadGuideLine
+        start={[0, 0, 0]}
+        end={[0, 1.25 + explode * 1.85, 0]}
+        explode={explode}
+      />
+
+      {/* Shielded avionics bay chassis pushed LEFT */}
+      <group position={[-1.75 - explode * 2.1, 0, 0]}>
+        <mesh>
+          <boxGeometry args={[1.22, 1.68, 1.15]} />
+          <meshStandardMaterial color="#334155" metalness={0.84} roughness={0.32} />
+        </mesh>
+        <mesh position={[0.62, 0, 0]}>
+          <boxGeometry args={[0.06, 1.48, 0.96]} />
+          <meshStandardMaterial color="#94a3b8" metalness={0.9} roughness={0.22} />
+        </mesh>
+      </group>
+
+      {/* 3 redundant flight computer blades fanned cleanly at CENTER */}
+      {[-1, 0, 1].map((idx) => (
+        <group
+          key={idx}
+          position={[0, idx * (0.28 + explode * 0.55), idx * explode * 0.55]}
+        >
+          <mesh>
+            <boxGeometry args={[1.28, 0.12, 0.96]} />
+            <meshStandardMaterial color="#0f766e" metalness={0.55} roughness={0.38} />
+          </mesh>
+          <mesh position={[-0.2, 0.08, 0]}>
+            <boxGeometry args={[0.34, 0.06, 0.34]} />
+            <meshStandardMaterial color="#1e293b" metalness={0.8} roughness={0.26} />
+          </mesh>
+          <mesh position={[0.45, 0.08, 0.25]}>
+            <boxGeometry args={[0.14, 0.06, 0.14]} />
+            <meshStandardMaterial
+              color="#38bdf8"
+              emissive="#38bdf8"
+              emissiveIntensity={0.6 + mechValue * 0.9}
+              toneMapped={false}
+            />
+          </mesh>
+        </group>
+      ))}
+
+      {/* IMU & Star-Tracker optical sensor module pushed UP */}
+      <group position={[0, 1.25 + explode * 1.85, 0]}>
+        <mesh>
+          <boxGeometry args={[0.88, 0.44, 0.72]} />
+          <meshStandardMaterial color="#cbd5e1" metalness={0.88} roughness={0.24} />
+        </mesh>
+        <mesh position={[0.25, 0.28, 0]} rotation={[0, 0, -0.35]}>
+          <cylinderGeometry args={[0.14, 0.18, 0.32, 20]} />
+          <meshStandardMaterial color="#1e293b" metalness={0.82} roughness={0.25} />
+        </mesh>
+      </group>
+
+      {/* Flat-panel Starlink phased-array antenna dish pushed RIGHT */}
+      <group position={[1.75 + explode * 2.2, 0.15, 0]} rotation={[0, 0, -0.25]}>
+        <mesh>
+          <boxGeometry args={[0.12, 1.65, 1.18]} />
+          <meshStandardMaterial color="#f8fafc" metalness={0.72} roughness={0.24} />
+        </mesh>
+        <mesh position={[-0.08, 0, 0]}>
+          <boxGeometry args={[0.06, 1.52, 1.04]} />
+          <meshStandardMaterial color="#475569" metalness={0.84} roughness={0.34} />
+        </mesh>
+        {mechValue > 0.08 && (
+          <mesh position={[0.78, 0, 0]} rotation={[0, 0, Math.PI / 2]}>
+            <coneGeometry args={[0.58, 1.35, 24, 1, true]} />
+            <meshBasicMaterial
+              color="#7dd3fc"
+              transparent
+              opacity={0.12 + mechValue * 0.28}
+              side={THREE.DoubleSide}
+              toneMapped={false}
+            />
+          </mesh>
+        )}
+      </group>
+    </group>
+  );
+};
+
 /* -------------------------------------------------------------------------- */
 /* Main 10-Part Aerospace Inspection Studio Modal (Liquid Glass V5)           */
 /* -------------------------------------------------------------------------- */
@@ -2770,6 +3658,24 @@ export const ComponentInspectorModal: React.FC<ComponentInspectorModalProps> = (
                     {activeSpec.id === 'raptor_vac' && (
                       <RaptorVacModel mechValue={mechValue} explode={explode} />
                     )}
+                    {activeSpec.id === 'header_tanks' && (
+                      <HeaderTanksModel mechValue={mechValue} explode={explode} />
+                    )}
+                    {activeSpec.id === 'deluge_plate' && (
+                      <DelugePlateModel mechValue={mechValue} explode={explode} />
+                    )}
+                    {activeSpec.id === 'qd_arm' && (
+                      <QdArmModel mechValue={mechValue} explode={explode} />
+                    )}
+                    {activeSpec.id === 'drawworks' && (
+                      <DrawworksModel mechValue={mechValue} explode={explode} />
+                    )}
+                    {activeSpec.id === 'flap_actuators' && (
+                      <FlapActuatorsModel mechValue={mechValue} explode={explode} />
+                    )}
+                    {activeSpec.id === 'avionics_starlink' && (
+                      <AvionicsStarlinkModel mechValue={mechValue} explode={explode} />
+                    )}
                   </>
                 )}
               </RenderModeWrapper>
@@ -3087,6 +3993,24 @@ export const PartMiniPreviewCanvas: React.FC<{
           )}
           {partId === 'raptor_vac' && (
             <RaptorVacModel mechValue={mechValue} explode={explode} />
+          )}
+          {partId === 'header_tanks' && (
+            <HeaderTanksModel mechValue={mechValue} explode={explode} />
+          )}
+          {partId === 'deluge_plate' && (
+            <DelugePlateModel mechValue={mechValue} explode={explode} />
+          )}
+          {partId === 'qd_arm' && (
+            <QdArmModel mechValue={mechValue} explode={explode} />
+          )}
+          {partId === 'drawworks' && (
+            <DrawworksModel mechValue={mechValue} explode={explode} />
+          )}
+          {partId === 'flap_actuators' && (
+            <FlapActuatorsModel mechValue={mechValue} explode={explode} />
+          )}
+          {partId === 'avionics_starlink' && (
+            <AvionicsStarlinkModel mechValue={mechValue} explode={explode} />
           )}
         </group>
       </Canvas>

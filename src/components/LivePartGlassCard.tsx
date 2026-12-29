@@ -13,6 +13,12 @@ import {
   Wind,
   Sparkles,
   Expand,
+  Gauge,
+  Droplets,
+  Cable,
+  Cog,
+  Cpu,
+  Radio,
 } from 'lucide-react';
 import type { InspectablePartId } from '../sim/types';
 import { useSimStore } from '../store/useSimStore';
@@ -55,7 +61,7 @@ const LIVE_PARTS: LivePartMeta[] = [
       { label: 'Hạ cánh', value: '13 -> 5 -> 3' },
     ],
     principle:
-      '20 động cơ vòng ngoài lắp cố định nhằm tối ưu tỷ số lực đẩy trên khối lượng. 13 động cơ bên trong điều khiển véc tơ qua khớp thủy lực biên độ 15 độ để bù nhiễu gió ngang và cân bằng trục đứng khi tiếp cận tháp.',
+      '20 động cơ vòng ngoài lắp cố định nhằm tối ưu tỷ số lực đẩy trên khối lượng. 13 động cơ bên trong điều khiển véc tơ qua bộ truyền động điện biên độ 15 độ để bù nhiễu gió ngang và cân bằng trục đứng khi tiếp cận tháp.',
   },
   {
     id: 'holddown20',
@@ -95,15 +101,15 @@ const LIVE_PARTS: LivePartMeta[] = [
   },
   {
     id: 'gridfins',
-    name: '4 cánh lưới titan Grid Fins',
-    shortName: 'Cánh lưới titan',
+    name: '4 cánh lưới thép không gỉ',
+    shortName: 'Cánh lưới thép',
     subsystem: 'Khí động tầng đẩy',
     accentDotClass: 'bg-sky-400 shadow-[0_0_8px_rgba(56,189,248,0.85)]',
     accentTextClass: 'text-sky-300',
     icon: Grid,
     role: 'Điều khiển quỹ đạo hồi quyển siêu thanh và cận âm của tầng đẩy Super Heavy, dẫn hướng thân tên lửa vào hành lang tiếp cận tháp.',
     specs: [
-      { label: 'Vật liệu', value: '4 cánh titan đúc' },
+      { label: 'Vật liệu', value: '4 cánh thép không gỉ hàn' },
       { label: 'Khối lượng', value: '3 tấn mỗi cánh' },
       { label: 'Truyền động', value: 'Mô tơ điện lớn' },
       { label: 'Trạng thái', value: 'Mở cố định' },
@@ -123,11 +129,11 @@ const LIVE_PARTS: LivePartMeta[] = [
     specs: [
       { label: 'Vỏ bồn', value: 'Thép 304L dày 4 mm' },
       { label: 'Nhiệt độ', value: 'Âm 183 đến âm 162 °C' },
-      { label: 'Ngăn bồn', value: 'Vòm chung chịu áp' },
-      { label: 'Cấp nhiên liệu', value: 'Ống tâm xuyên LOX' },
+      { label: 'Ngăn bồn', value: 'LOX trên · CH4 dưới' },
+      { label: 'Cấp nhiên liệu', value: 'Ống tâm LOX xuyên CH4' },
     ],
     principle:
-      'Khoang methane đặt trên khoang oxy lỏng, ngăn cách bằng vòm chung chịu áp suất chênh lệch nhằm giảm khối lượng kết cấu. Ống dẫn tâm xuyên qua bồn oxy cấp methane xuống cụm động cơ nhờ khí nóng tự điều áp.',
+      'Trên tầng đẩy Super Heavy, khoang oxy lỏng đặt phía trên khoang methane lỏng và ngăn cách bằng vòm chung chịu áp suất chênh lệch. Ống dẫn tâm xuyên qua bồn methane đưa oxy lỏng xuống cụm động cơ, còn tầng trên Starship bố trí ngược lại.',
   },
   {
     id: 'chopsticks',
@@ -218,6 +224,114 @@ const LIVE_PARTS: LivePartMeta[] = [
     ],
     principle:
       '3 động cơ chân không có chuông giãn nở lớn gắn cố định nhằm tối ưu xung lực riêng ngoài khí quyển. Trong pha hạ cánh, 3 động cơ tâm xoay khớp 15 độ tạo mô men lật đứng và hãm tốc tiếp đất.',
+  },
+  {
+    id: 'header_tanks',
+    name: 'Bình nhiên liệu đỉnh mũi',
+    shortName: 'Bình đỉnh mũi',
+    subsystem: 'Khoang mũi Starship',
+    accentDotClass: 'bg-blue-400 shadow-[0_0_8px_rgba(96,165,250,0.85)]',
+    accentTextClass: 'text-blue-300',
+    icon: Gauge,
+    role: 'Chứa lượng oxy lỏng và methane lỏng riêng biệt tại khoang mũi để nuôi 3 động cơ khí quyển trong pha lật đứng và hạ cánh, đồng thời dịch chuyển trọng tâm về phía trước.',
+    specs: [
+      { label: 'Bố trí bình', value: '2 bình cầu LOX và CH4' },
+      { label: 'Vị trí lắp', value: 'Đỉnh khoang mũi tàu' },
+      { label: 'Sức chứa', value: 'Khoảng 20 tấn' },
+      { label: 'Nhiệm vụ', value: 'Đốt lật và hạ cánh' },
+    ],
+    principle:
+      'Hai bình cầu chịu áp suất cao giữ nhiên liệu siêu lạnh ổn định, hạn chế sóng sánh và bay hơi trong pha lượn bụng ngang. Hệ ống dẫn chạy dọc thân cấp thẳng nhiên liệu cho 3 động cơ tâm trước cú lật hạ cánh.',
+  },
+  {
+    id: 'deluge_plate',
+    name: 'Tấm thép phun nước chống sốc âm',
+    shortName: 'Tấm phun nước',
+    subsystem: 'Bệ phóng Starbase',
+    accentDotClass: 'bg-sky-300 shadow-[0_0_8px_rgba(125,211,252,0.85)]',
+    accentTextClass: 'text-sky-200',
+    icon: Droplets,
+    role: 'Hấp thụ sóng xung kích âm thanh và bức xạ nhiệt cực lớn từ 33 động cơ Raptor ngay dưới bệ phóng, bảo vệ móng bê tông Starbase.',
+    specs: [
+      { label: 'Cấu tạo tấm', value: 'Thép dày đa lớp đục lỗ' },
+      { label: 'Đường kính', value: 'Khoảng 14 m dưới tâm' },
+      { label: 'Môi chất', value: 'Nước áp suất cao' },
+      { label: 'Kích hoạt', value: 'Trước đánh lửa 3 giây' },
+    ],
+    principle:
+      'Nước áp suất cao đi vào vành góp phía dưới, chia đều qua khoang vách ngăn nội bộ rồi phun mạnh qua hàng trăm lỗ vòi trên mặt tấm thép. Màng nước dày tạo đệm hấp thụ áp suất động và làm nguội luồng lửa tức thì.',
+  },
+  {
+    id: 'qd_arm',
+    name: 'Cánh tay tiếp nhiên liệu nhanh',
+    shortName: 'Tay tiếp nhiên liệu',
+    subsystem: 'Tháp Mechazilla 146 m',
+    accentDotClass: 'bg-emerald-300 shadow-[0_0_8px_rgba(110,231,183,0.85)]',
+    accentTextClass: 'text-emerald-200',
+    icon: Cable,
+    role: 'Cung cấp oxy lỏng, methane lỏng, khí trơ và điện nguồn cho tầng trên Starship tại độ cao 90 m, đồng thời giữ ổn định thân tàu khi gió lớn.',
+    specs: [
+      { label: 'Cao độ lắp', value: '90 m trên thân tháp' },
+      { label: 'Chức năng', value: 'Nạp lạnh và giữ tàu' },
+      { label: 'Khớp nối', value: 'Đầu ngắt nhanh chịu lạnh' },
+      { label: 'Thu hồi', value: 'Xoay lùi sát thân tháp' },
+    ],
+    principle:
+      'Đầu nối ngắt nhanh áp sát cổng nạp trên thân Starship suốt giai đoạn nạp siêu lạnh. Đúng thời điểm cất cánh, cơ cấu nhả khớp tức thì và cánh tay giàn xoay lùi về phía tháp để mở hành lang phóng an toàn.',
+  },
+  {
+    id: 'drawworks',
+    name: 'Hệ thống tời cáp và ròng rọc',
+    shortName: 'Tời cáp tháp',
+    subsystem: 'Tháp Mechazilla 146 m',
+    accentDotClass: 'bg-amber-300 shadow-[0_0_8px_rgba(252,211,77,0.85)]',
+    accentTextClass: 'text-amber-200',
+    icon: Cog,
+    role: 'Nâng hạ cụm trượt và đôi cánh tay Chopsticks dọc thân tháp 146 m để xếp chồng Starship và hạ tầng đẩy Super Heavy về bệ phóng.',
+    specs: [
+      { label: 'Máy tời', value: 'Tời trống hạng nặng' },
+      { label: 'Dẫn động', value: 'Cụm mô tơ điện lớn' },
+      { label: 'Ròng rọc đỉnh', value: 'Cụm bánh xe ở 144 m' },
+      { label: 'Tải nâng', value: 'Trên 300 tấn' },
+    ],
+    principle:
+      'Trống tời ở chân tháp dẫn động bằng cụm động cơ điện mô men xoắn cao, quấn nhả hệ cáp thép nhiều nhánh qua khối ròng rọc đỉnh tháp. Cơ chế bội lực ròng rọc kiểm soát cao độ cụm trượt chính xác đến từng centimet.',
+  },
+  {
+    id: 'flap_actuators',
+    name: 'Truyền động điện cánh lướt',
+    shortName: 'Mô tơ cánh tà',
+    subsystem: 'Khí động tàu Starship',
+    accentDotClass: 'bg-teal-300 shadow-[0_0_8px_rgba(94,234,212,0.85)]',
+    accentTextClass: 'text-teal-200',
+    icon: Cpu,
+    role: 'Cung cấp lực xoay nhanh và chính xác cho 4 cánh tà khí động dưới áp suất động rất lớn trong pha rơi bụng và cú lật hạ cánh.',
+    specs: [
+      { label: 'Động cơ', value: 'Mô tơ điện hiệu suất cao' },
+      { label: 'Nguồn điện', value: 'Pin điện áp cao độc lập' },
+      { label: 'Hộp số', value: 'Hành tinh nhiều cấp' },
+      { label: 'Ưu điểm', value: 'Không dùng dầu thủy lực' },
+    ],
+    principle:
+      'Khối pin điện áp cao cấp dòng tức thời cho cặp mô tơ điện xoay trục đầu vào hộp số hành tinh. Hộp số khuếch đại mô men xoắn truyền tới trục bản lề cánh tà, bảo đảm đáp ứng nhanh trước tải khí động siêu thanh.',
+  },
+  {
+    id: 'avionics_starlink',
+    name: 'Khoang điện tử bay và ăng-ten',
+    shortName: 'Điện tử và Starlink',
+    subsystem: 'Hệ thống điều khiển bay',
+    accentDotClass: 'bg-purple-400 shadow-[0_0_8px_rgba(192,132,252,0.85)]',
+    accentTextClass: 'text-purple-300',
+    icon: Radio,
+    role: 'Xử lý dẫn đường tự động với kiến trúc dự phòng ba lớp và truyền dữ liệu đo xa kèm hình ảnh trực tiếp qua mạng vệ tinh Starlink.',
+    specs: [
+      { label: 'Máy tính bay', value: '3 kênh dự phòng độc lập' },
+      { label: 'Cảm biến', value: 'Quán tính IMU và sao' },
+      { label: 'Ăng-ten', value: 'Mảng pha phẳng Starlink' },
+      { label: 'Liên lạc', value: 'Xuyên pha tái nhập' },
+    ],
+    principle:
+      'Ba máy tính bay tính toán song song quỹ đạo và so sánh biểu quyết liên tục để loại trừ lỗi đơn điểm. Cụm ăng-ten mảng pha phẳng ở mặt lưng duy trì đường truyền dữ liệu và video trực tiếp ngay cả khi bao quanh bởi plasma.',
   },
 ];
 
@@ -371,14 +485,14 @@ export const LivePartGlassCard: React.FC<LivePartGlassCardProps> = ({
                   isDarkSky ? 'text-slate-300' : 'text-slate-800'
                 }`}
               >
-                Chuyển nhanh 10 cụm
+                Chuyển nhanh {LIVE_PARTS.length} cụm
               </span>
               <span
                 className={`font-mono-tech text-[10px] font-semibold ${
                   isDarkSky ? 'text-slate-400' : 'text-slate-700'
                 }`}
               >
-                {LIVE_PARTS.findIndex((p) => p.id === part.id) + 1}/10
+                {LIVE_PARTS.findIndex((p) => p.id === part.id) + 1}/{LIVE_PARTS.length}
               </span>
             </div>
 

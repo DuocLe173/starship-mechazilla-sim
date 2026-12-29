@@ -37,7 +37,13 @@ export type InspectablePartId =
   | 'pez_starlink'
   | 'heatshield'
   | 'flaps4'
-  | 'raptor_vac';
+  | 'raptor_vac'
+  | 'header_tanks'
+  | 'deluge_plate'
+  | 'qd_arm'
+  | 'drawworks'
+  | 'flap_actuators'
+  | 'avionics_starlink';
 
 export type ScenarioId =
   | 'full_mission'
