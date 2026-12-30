@@ -9,9 +9,8 @@ import {
 } from '../sim/types';
 import { getLiveSnapshot } from '../store/useSimStore';
 import {
-  getConcreteFormworkTextures,
-  getGalvanizedSteelTextures,
-  type PBRTextureSet,
+  getRealPBRTextures,
+  type RealPBRTextureSet,
 } from './pbrTextures';
 import { usePartHighlight } from './usePartHighlight';
 
@@ -246,7 +245,8 @@ const HydraulicCylinder: React.FC<HydraulicCylinderProps> = ({ side, start }) =>
 interface ChopsticksArmTrussProps {
   side: -1 | 1;
   armStruts: StrutTransform[];
-  galvTex: PBRTextureSet | null;
+  metalTex: RealPBRTextureSet | null;
+  metalNormalScale: THREE.Vector2;
   showAlignmentLasers: boolean;
   worklightGlow: number;
   onSelectPart?: (id: InspectablePartId) => void;
@@ -255,7 +255,8 @@ interface ChopsticksArmTrussProps {
 const ChopsticksArmTruss: React.FC<ChopsticksArmTrussProps> = ({
   side,
   armStruts,
-  galvTex,
+  metalTex,
+  metalNormalScale,
   showAlignmentLasers,
   worklightGlow,
   onSelectPart,
@@ -398,29 +399,33 @@ const ChopsticksArmTruss: React.FC<ChopsticksArmTrussProps> = ({
     >
       {/* Heavy Steel Pivot Hinge Knuckle & Gusset Collar */}
       <mesh position={[0, (ARM_Y_TOP + ARM_Y_BOT) * 0.5, 0]} castShadow>
-        <cylinderGeometry args={[1.05, 1.05, 3.4, 16]} />
+        <cylinderGeometry args={[1.05, 1.05, 3.4, 18]} />
         <meshStandardMaterial
-          color="#3a434f"
-          map={galvTex?.map}
-          roughnessMap={galvTex?.roughnessMap}
-          bumpMap={galvTex?.bumpMap}
-          bumpScale={0.035}
-          metalness={0.68}
-          roughness={0.48}
-          envMapIntensity={1.1}
+          color="#6b7582"
+          map={metalTex?.map}
+          normalMap={metalTex?.normalMap}
+          normalScale={metalNormalScale}
+          roughnessMap={metalTex?.roughnessMap}
+          aoMap={metalTex?.aoMap}
+          aoMapIntensity={0.75}
+          metalness={0.76}
+          roughness={0.58}
+          envMapIntensity={1.18}
         />
       </mesh>
       <mesh position={[0.9, (ARM_Y_TOP + ARM_Y_BOT) * 0.5, 0]} castShadow>
         <boxGeometry args={[2.0, 2.8, 1.85]} />
         <meshStandardMaterial
-          color="#4c5663"
-          map={galvTex?.map}
-          roughnessMap={galvTex?.roughnessMap}
-          bumpMap={galvTex?.bumpMap}
-          bumpScale={0.04}
-          metalness={0.68}
-          roughness={0.48}
-          envMapIntensity={1.1}
+          color="#798491"
+          map={metalTex?.map}
+          normalMap={metalTex?.normalMap}
+          normalScale={metalNormalScale}
+          roughnessMap={metalTex?.roughnessMap}
+          aoMap={metalTex?.aoMap}
+          aoMapIntensity={0.75}
+          metalness={0.76}
+          roughness={0.58}
+          envMapIntensity={1.18}
         />
       </mesh>
 
@@ -433,14 +438,16 @@ const ChopsticksArmTruss: React.FC<ChopsticksArmTrussProps> = ({
       >
         <cylinderGeometry args={[1, 1, 1, 8]} />
         <meshStandardMaterial
-          color="#525d6a"
-          map={galvTex?.map}
-          roughnessMap={galvTex?.roughnessMap}
-          bumpMap={galvTex?.bumpMap}
-          bumpScale={0.04}
-          metalness={0.68}
-          roughness={0.48}
-          envMapIntensity={1.1}
+          color="#8692a0"
+          map={metalTex?.map}
+          normalMap={metalTex?.normalMap}
+          normalScale={metalNormalScale}
+          roughnessMap={metalTex?.roughnessMap}
+          aoMap={metalTex?.aoMap}
+          aoMapIntensity={0.7}
+          metalness={0.76}
+          roughness={0.58}
+          envMapIntensity={1.18}
         />
       </instancedMesh>
 
@@ -537,7 +544,7 @@ const ChopsticksArmTruss: React.FC<ChopsticksArmTrussProps> = ({
                 <meshStandardMaterial
                   color="#fff3d6"
                   emissive="#ffcf82"
-                  emissiveIntensity={2.4 * worklightGlow}
+                  emissiveIntensity={1.9 * worklightGlow}
                   toneMapped={false}
                 />
               </mesh>
@@ -591,8 +598,21 @@ export const MechazillaTower: React.FC<MechazillaTowerProps> = ({
   const drawworksDrumRef = useRef<THREE.Mesh>(null);
   const qdArmRef = useRef<THREE.Group>(null);
   const qdVentGroupRef = useRef<THREE.Group>(null);
-  const galvTex = useMemo(() => getGalvanizedSteelTextures(), []);
-  const concreteTex = useMemo(() => getConcreteFormworkTextures(), []);
+  const towerMetalTex = useMemo(() => getRealPBRTextures('metal_plate_02', 2, 14), []);
+  const armMetalTex = useMemo(() => getRealPBRTextures('metal_plate_02', 3, 2), []);
+  const concreteTex = useMemo(() => getRealPBRTextures('brushed_concrete_03', 3, 2), []);
+  const concreteNormalScale = useMemo(() => new THREE.Vector2(0.85, 0.85), []);
+  const metalNormalScale = useMemo(() => new THREE.Vector2(0.65, 0.65), []);
+  const redBeaconMat = useMemo(
+    () =>
+      new THREE.MeshStandardMaterial({
+        color: '#ef4444',
+        emissive: '#ff2a2a',
+        emissiveIntensity: 2.2,
+        toneMapped: false,
+      }),
+    [],
+  );
   const amberBeaconMat = useMemo(
     () =>
       new THREE.MeshStandardMaterial({
@@ -617,10 +637,11 @@ export const MechazillaTower: React.FC<MechazillaTowerProps> = ({
 
   useEffect(() => {
     return () => {
+      redBeaconMat.dispose();
       amberBeaconMat.dispose();
       qdVentMat.dispose();
     };
-  }, [amberBeaconMat, qdVentMat]);
+  }, [redBeaconMat, amberBeaconMat, qdVentMat]);
 
   const struts = useMemo<StrutTransform[]>(() => {
     const list: StrutTransform[] = [];
@@ -712,9 +733,11 @@ export const MechazillaTower: React.FC<MechazillaTowerProps> = ({
     const live = getLiveSnapshot();
     const liveCarriageY = live.carriageY;
 
+    const redPulse = Math.sin(t * 3.5) > 0.15 ? 2.4 : 0.25;
     if (beaconRef.current) {
-      beaconRef.current.emissiveIntensity = Math.sin(t * 3.5) > 0.15 ? 3.2 : 0.25;
+      beaconRef.current.emissiveIntensity = redPulse;
     }
+    redBeaconMat.emissiveIntensity = redPulse;
     amberBeaconMat.emissiveIntensity = 1.15 + Math.sin(t * 2.4) * 0.65;
 
     // 1. Imperatively sync Chopsticks carriage Y and 4 taut steel hoist/tension cables at 60-144 FPS
@@ -784,89 +807,323 @@ export const MechazillaTower: React.FC<MechazillaTowerProps> = ({
 
   return (
     <group>
-      {/* ===================== 146M GALVANIZED SILVER-GREY LATTICE TOWER ===================== */}
+      {/* ===================== 146M INDUSTRIAL STEEL LATTICE TOWER (STAGE 0) ===================== */}
       <group position={[SIM_CONSTANTS.TOWER_X, 0, SIM_CONSTANTS.TOWER_Z]}>
-        {/* Reinforced Concrete Pedestal Base with Cast-in-Place Formwork PBR Detail */}
-        <mesh position={[0, 3, 0]} receiveShadow castShadow>
-          <boxGeometry args={[14.5, 6, 14.5]} />
+        {/* Stepped Chamfered Reinforced Concrete Foundation Plinth Slab (Poly Haven brushed_concrete_03) */}
+        <mesh position={[0, 0.65, 0]} receiveShadow castShadow>
+          <boxGeometry args={[17.4, 1.3, 17.4]} />
           <meshStandardMaterial
-            color="#b4b0a8"
+            color="#c2beb6"
             map={concreteTex?.map}
+            normalMap={concreteTex?.normalMap}
+            normalScale={concreteNormalScale}
             roughnessMap={concreteTex?.roughnessMap}
-            bumpMap={concreteTex?.bumpMap}
-            bumpScale={0.055}
-            roughness={0.88}
-            metalness={0.06}
+            aoMap={concreteTex?.aoMap}
+            aoMapIntensity={0.85}
+            roughness={0.9}
+            metalness={0.04}
           />
         </mesh>
 
-        {/* Industrial Worklights & Floodlight Bars along Mechazilla Tower Bays (dramatic at night & sunset) */}
-        {worklightGlow > 0.05 && (
-          <group>
-            {[18, 42, 66, 90, 114, 138].map((by, idx) => (
-              <group key={`tower-bay-light-${by}`} position={[0, by, 0]}>
-                {/* +X Pad-facing warm sodium/LED industrial worklight bar */}
-                <mesh position={[TOWER_HALF_W + 0.18, 0, 0]}>
-                  <boxGeometry args={[0.24, 0.26, 4.6]} />
-                  <meshStandardMaterial color="#272e38" metalness={0.76} roughness={0.38} />
-                </mesh>
-                <mesh position={[TOWER_HALF_W + 0.31, 0, 0]}>
-                  <boxGeometry args={[0.08, 0.16, 4.2]} />
-                  <meshStandardMaterial
-                    color={idx % 2 === 0 ? '#fff2d2' : '#e0f0ff'}
-                    emissive={idx % 2 === 0 ? '#ffca78' : '#a8d4ff'}
-                    emissiveIntensity={2.6 * worklightGlow}
-                    toneMapped={false}
-                  />
-                </mesh>
-                {/* ±Z Side bay industrial service worklights */}
-                {([-1, 1] as const).map((zSide) => (
-                  <mesh
-                    key={`bay-side-${zSide}`}
-                    position={[0, 0, zSide * (TOWER_HALF_W + 0.22)]}
-                  >
-                    <boxGeometry args={[3.2, 0.14, 0.08]} />
-                    <meshStandardMaterial
-                      color="#ffe8bc"
-                      emissive="#ffbe66"
-                      emissiveIntensity={2.1 * worklightGlow}
-                      toneMapped={false}
-                    />
-                  </mesh>
-                ))}
-              </group>
-            ))}
-          </group>
-        )}
+        {/* Main Reinforced Concrete Pedestal Base */}
+        <mesh position={[0, 3.3, 0]} receiveShadow castShadow>
+          <boxGeometry args={[14.5, 5.6, 14.5]} />
+          <meshStandardMaterial
+            color="#c8c4bc"
+            map={concreteTex?.map}
+            normalMap={concreteTex?.normalMap}
+            normalScale={concreteNormalScale}
+            roughnessMap={concreteTex?.roughnessMap}
+            aoMap={concreteTex?.aoMap}
+            aoMapIntensity={0.85}
+            roughness={0.88}
+            metalness={0.05}
+          />
+        </mesh>
 
-        {/* 4 Galvanized Steel Corner Columns */}
+        {/* Pad-Facing Angled Concrete Exhaust Blast-Deflector Shield Wall (+X Pedestal Face) */}
+        <mesh position={[7.45, 3.5, 0]} rotation={[0, 0, 0.18]} castShadow receiveShadow>
+          <boxGeometry args={[0.9, 7.2, 13.8]} />
+          <meshStandardMaterial
+            color="#b4b0a8"
+            map={concreteTex?.map}
+            normalMap={concreteTex?.normalMap}
+            normalScale={concreteNormalScale}
+            roughnessMap={concreteTex?.roughnessMap}
+            aoMap={concreteTex?.aoMap}
+            aoMapIntensity={0.85}
+            roughness={0.9}
+            metalness={0.05}
+          />
+        </mesh>
+
+        {/* 4 Chamfered Concrete Column Plinths + Heavy Bolted Steel Anchor Base Collars */}
         {[
           [-TOWER_HALF_W, -TOWER_HALF_W],
           [TOWER_HALF_W, -TOWER_HALF_W],
           [TOWER_HALF_W, TOWER_HALF_W],
           [-TOWER_HALF_W, TOWER_HALF_W],
         ].map(([cx, cz], idx) => (
-          <mesh
-            key={idx}
-            position={[cx, SIM_CONSTANTS.TOWER_HEIGHT / 2 - 1, cz]}
-            castShadow
-            receiveShadow
-          >
-            <cylinderGeometry args={[0.62, 0.68, SIM_CONSTANTS.TOWER_HEIGHT - 2, 12]} />
-            <meshStandardMaterial
-              color="#d4dce4"
-              map={galvTex?.map}
-              roughnessMap={galvTex?.roughnessMap}
-              bumpMap={galvTex?.bumpMap}
-              bumpScale={0.04}
-              metalness={0.68}
-              roughness={0.48}
-              envMapIntensity={1.1}
-            />
-          </mesh>
+          <group key={`col-base-${idx}`} position={[cx, 6.0, cz]}>
+            <mesh position={[0, 0.35, 0]} castShadow receiveShadow>
+              <cylinderGeometry args={[1.15, 1.48, 0.72, 8]} />
+              <meshStandardMaterial
+                color="#bfb9b0"
+                map={concreteTex?.map}
+                normalMap={concreteTex?.normalMap}
+                normalScale={concreteNormalScale}
+                roughnessMap={concreteTex?.roughnessMap}
+                aoMap={concreteTex?.aoMap}
+                aoMapIntensity={0.8}
+                roughness={0.9}
+                metalness={0.04}
+              />
+            </mesh>
+            {/* Bolted Steel Ring Anchor Collar */}
+            <mesh position={[0, 0.9, 0]} castShadow>
+              <cylinderGeometry args={[0.94, 1.05, 0.45, 16]} />
+              <meshStandardMaterial
+                color="#55606d"
+                map={armMetalTex?.map}
+                normalMap={armMetalTex?.normalMap}
+                normalScale={metalNormalScale}
+                roughnessMap={armMetalTex?.roughnessMap}
+                metalness={0.8}
+                roughness={0.5}
+              />
+            </mesh>
+          </group>
         ))}
 
-        {/* Instanced Weathered Galvanized Steel Lattice Truss */}
+        {/* Vertical Cryogenic Umbilical Pipe Riser Bundle along -X/-Z Tower Spine feeding y = 90m SQD Arm */}
+        <group position={[-TOWER_HALF_W + 0.55, 0, -TOWER_HALF_W + 0.95]}>
+          {/* Twin Insulated Stainless LOX & CH4 Cryo Risers (y = 6..92m) */}
+          <mesh position={[0, 49, -0.32]} castShadow>
+            <cylinderGeometry args={[0.24, 0.24, 86, 12]} />
+            <meshStandardMaterial color="#d8e1ea" metalness={0.86} roughness={0.26} />
+          </mesh>
+          <mesh position={[0, 49, 0.32]} castShadow>
+            <cylinderGeometry args={[0.22, 0.22, 86, 12]} />
+            <meshStandardMaterial color="#cfd8e3" metalness={0.86} roughness={0.28} />
+          </mesh>
+          {/* High-Pressure Nitrogen Purge Pipe & Black Power/Telemetry Conduit Tray */}
+          <mesh position={[0.42, 49, 0]}>
+            <cylinderGeometry args={[0.12, 0.12, 86, 8]} />
+            <meshStandardMaterial color="#8f9aa8" metalness={0.82} roughness={0.34} />
+          </mesh>
+          <mesh position={[-0.38, 49, 0]}>
+            <boxGeometry args={[0.22, 86, 0.48]} />
+            <meshStandardMaterial color="#2a313b" metalness={0.68} roughness={0.44} />
+          </mesh>
+          {/* Horizontal Pipe-Clamp Mounting Collars every 12m */}
+          {[12, 24, 36, 48, 60, 72, 84, 90].map((py) => (
+            <mesh key={`riser-clamp-${py}`} position={[0.05, py, 0]}>
+              <boxGeometry args={[1.2, 0.28, 1.35]} />
+              <meshStandardMaterial color="#46505e" metalness={0.78} roughness={0.38} />
+            </mesh>
+          ))}
+          {/* Horizontal Cryo Crossover Manifold from Spine to +X SQD Arm Pivot at y = 90m */}
+          <mesh position={[TOWER_HALF_W + 0.1, QD_ARM_Y + 0.25, 0.1]} rotation={[0, 0, Math.PI / 2]}>
+            <cylinderGeometry args={[0.22, 0.22, TOWER_HALF_W * 2 - 0.5, 10]} />
+            <meshStandardMaterial color="#d5dfe9" metalness={0.86} roughness={0.26} />
+          </mesh>
+          <mesh position={[TOWER_HALF_W + 0.1, QD_ARM_Y - 0.3, 0.1]} rotation={[0, 0, Math.PI / 2]}>
+            <cylinderGeometry args={[0.19, 0.19, TOWER_HALF_W * 2 - 0.5, 10]} />
+            <meshStandardMaterial color="#c8d3de" metalness={0.84} roughness={0.28} />
+          </mesh>
+        </group>
+
+        {/* Steel Service Catwalk Platforms with Safety Railings (inside/rear tower core, 100% clear of +X Carriage!) */}
+        {[24, 48, 72, 90, 114, 138].map((cy) => (
+          <group key={`catwalk-${cy}`} position={[-0.75, cy, 0]}>
+            {/* Grated Industrial Steel Walkway Deck */}
+            <mesh receiveShadow castShadow>
+              <boxGeometry args={[8.4, 0.18, 9.6]} />
+              <meshStandardMaterial
+                color="#5d6875"
+                map={armMetalTex?.map}
+                roughnessMap={armMetalTex?.roughnessMap}
+                metalness={0.74}
+                roughness={0.58}
+              />
+            </mesh>
+            {/* Perimeter Safety Handrails (Top & Mid Rails on -X and ±Z sides) */}
+            {([0.55, 1.08] as const).map((ry) => (
+              <group key={`rail-${cy}-${ry}`}>
+                <mesh position={[-4.15, ry, 0]}>
+                  <boxGeometry args={[0.07, 0.07, 9.6]} />
+                  <meshStandardMaterial color="#c99a32" metalness={0.58} roughness={0.42} />
+                </mesh>
+                {([-4.75, 4.75] as const).map((rz) => (
+                  <mesh key={`rail-z-${rz}`} position={[0, ry, rz]}>
+                    <boxGeometry args={[8.4, 0.07, 0.07]} />
+                    <meshStandardMaterial color="#c99a32" metalness={0.58} roughness={0.42} />
+                  </mesh>
+                ))}
+              </group>
+            ))}
+          </group>
+        ))}
+
+        {/* Mid-Tower Red Aviation Obstruction Beacons on Outer -X Corners (y = 72m & 114m) */}
+        {[72, 114].map((by) =>
+          ([-1, 1] as const).map((zSide) => (
+            <group
+              key={`mid-red-beacon-${by}-${zSide}`}
+              position={[-TOWER_HALF_W - 0.55, by + 0.6, zSide * (TOWER_HALF_W + 0.45)]}
+            >
+              <mesh position={[0.22, 0, 0]} rotation={[0, 0, Math.PI / 2]}>
+                <cylinderGeometry args={[0.07, 0.07, 0.55, 8]} />
+                <meshStandardMaterial color="#3c4552" metalness={0.76} roughness={0.38} />
+              </mesh>
+              <mesh material={redBeaconMat}>
+                <sphereGeometry args={[0.24, 10, 10]} />
+              </mesh>
+            </group>
+          )),
+        )}
+
+        {/* Crisp Stadium-Style Industrial Floodlight Housings (Crown Pad-Facing Bank + Base Stanchions + Tower Bays) */}
+        <group>
+          {/* Crown Pad-Facing Stadium Floodlight Array angled down toward Rocket & OLM (y = 142.2m) */}
+          {([-3.2, 0, 3.2] as const).map((fz, fIdx) => (
+            <group
+              key={`crown-flood-${fIdx}`}
+              position={[TOWER_HALF_W + 0.72, SIM_CONSTANTS.TOWER_HEIGHT - 3.6, fz]}
+              rotation={[0, 0, -0.45]}
+            >
+              <mesh castShadow>
+                <boxGeometry args={[0.42, 0.68, 1.85]} />
+                <meshStandardMaterial color="#272e38" metalness={0.78} roughness={0.36} />
+              </mesh>
+              <mesh position={[0.22, 0, 0]}>
+                <boxGeometry args={[0.06, 0.52, 1.68]} />
+                <meshStandardMaterial
+                  color="#fff5de"
+                  emissive="#ffd28a"
+                  emissiveIntensity={worklightGlow > 0.05 ? 2.2 * worklightGlow : 0.08}
+                  toneMapped={false}
+                />
+              </mesh>
+            </group>
+          ))}
+
+          {/* Base Pedestal Perimeter Stadium Floodlight Stanchions (y = 7.4m) */}
+          {([-5.8, 5.8] as const).map((fz, bIdx) => (
+            <group key={`base-flood-${bIdx}`} position={[6.9, 7.2, fz]}>
+              <mesh position={[0, -0.65, 0]}>
+                <cylinderGeometry args={[0.09, 0.11, 1.3, 8]} />
+                <meshStandardMaterial color="#3c4552" metalness={0.76} roughness={0.38} />
+              </mesh>
+              <mesh rotation={[0, 0, 0.35]} castShadow>
+                <boxGeometry args={[0.38, 0.56, 1.45]} />
+                <meshStandardMaterial color="#242b35" metalness={0.78} roughness={0.36} />
+              </mesh>
+              <mesh position={[0.2, 0.06, 0]} rotation={[0, 0, 0.35]}>
+                <boxGeometry args={[0.06, 0.42, 1.28]} />
+                <meshStandardMaterial
+                  color="#fff2d6"
+                  emissive="#ffcb7a"
+                  emissiveIntensity={worklightGlow > 0.05 ? 2.1 * worklightGlow : 0.08}
+                  toneMapped={false}
+                />
+              </mesh>
+            </group>
+          ))}
+
+          {/* Recessed Bay Floodlight Bars along Tower Elevations (clear of +X carriage) */}
+          {worklightGlow > 0.05 &&
+            [18, 42, 66, 90, 114, 138].map((by, idx) => (
+              <group key={`tower-bay-light-${by}`} position={[0, by, 0]}>
+                {/* Recessed Inner-Bay +X Pad-facing warm sodium/LED industrial floodlight bar (x = 4.25 < carriage 4.7) */}
+                <mesh position={[TOWER_HALF_W - 0.95, 0, 0]}>
+                  <boxGeometry args={[0.26, 0.32, 4.4]} />
+                  <meshStandardMaterial color="#272e38" metalness={0.78} roughness={0.38} />
+                </mesh>
+                <mesh position={[TOWER_HALF_W - 0.81, 0, 0]}>
+                  <boxGeometry args={[0.08, 0.2, 4.05]} />
+                  <meshStandardMaterial
+                    color={idx % 2 === 0 ? '#fff2d2' : '#e0f0ff'}
+                    emissive={idx % 2 === 0 ? '#ffca78' : '#a8d4ff'}
+                    emissiveIntensity={2.0 * worklightGlow}
+                    toneMapped={false}
+                  />
+                </mesh>
+                {/* Rear -X Stadium Service Floodlights */}
+                <mesh position={[-TOWER_HALF_W - 0.22, 0, 0]}>
+                  <boxGeometry args={[0.24, 0.28, 3.6]} />
+                  <meshStandardMaterial color="#272e38" metalness={0.78} roughness={0.38} />
+                </mesh>
+                <mesh position={[-TOWER_HALF_W - 0.35, 0, 0]}>
+                  <boxGeometry args={[0.07, 0.16, 3.25]} />
+                  <meshStandardMaterial
+                    color="#ffe8bc"
+                    emissive="#ffbe66"
+                    emissiveIntensity={1.85 * worklightGlow}
+                    toneMapped={false}
+                  />
+                </mesh>
+              </group>
+            ))}
+
+          {/* Real Warm-White Industrial Floodlight Illumination on Tower & OLM at Sunset/Night */}
+          {worklightGlow > 0.2 && (
+            <>
+              <pointLight
+                position={[TOWER_HALF_W + 3.5, 134, 0]}
+                color={timeOfDay === 'night' ? '#ffe0ad' : '#ffc680'}
+                intensity={timeOfDay === 'night' ? 165 : 95}
+                distance={105}
+                decay={2.0}
+              />
+              <pointLight
+                position={[TOWER_HALF_W + 4.0, 22, 0]}
+                color={timeOfDay === 'night' ? '#ffd79a' : '#ffbf76'}
+                intensity={timeOfDay === 'night' ? 155 : 90}
+                distance={85}
+                decay={2.0}
+              />
+            </>
+          )}
+        </group>
+
+        {/* 4 Industrial Steel Corner Columns (Poly Haven metal_plate_02) + Bolted Splice Flanges */}
+        {[
+          [-TOWER_HALF_W, -TOWER_HALF_W],
+          [TOWER_HALF_W, -TOWER_HALF_W],
+          [TOWER_HALF_W, TOWER_HALF_W],
+          [-TOWER_HALF_W, TOWER_HALF_W],
+        ].map(([cx, cz], idx) => (
+          <group key={idx}>
+            <mesh
+              position={[cx, SIM_CONSTANTS.TOWER_HEIGHT / 2 - 1, cz]}
+              castShadow
+              receiveShadow
+            >
+              <cylinderGeometry args={[0.62, 0.68, SIM_CONSTANTS.TOWER_HEIGHT - 2, 14]} />
+              <meshStandardMaterial
+                color="#b8c3ce"
+                map={towerMetalTex?.map}
+                normalMap={towerMetalTex?.normalMap}
+                normalScale={metalNormalScale}
+                roughnessMap={towerMetalTex?.roughnessMap}
+                aoMap={towerMetalTex?.aoMap}
+                aoMapIntensity={0.75}
+                metalness={0.76}
+                roughness={0.56}
+                envMapIntensity={1.18}
+              />
+            </mesh>
+            {[24, 48, 72, 96, 120].map((sy) => (
+              <mesh key={`col-splice-${idx}-${sy}`} position={[cx, sy, cz]}>
+                <cylinderGeometry args={[0.76, 0.76, 0.42, 12]} />
+                <meshStandardMaterial color="#6e7a88" metalness={0.8} roughness={0.4} />
+              </mesh>
+            ))}
+          </group>
+        ))}
+
+        {/* Instanced Industrial Steel Lattice Truss (Poly Haven metal_plate_02) */}
         <instancedMesh
           ref={latticeRef}
           args={[undefined, undefined, struts.length]}
@@ -875,41 +1132,87 @@ export const MechazillaTower: React.FC<MechazillaTowerProps> = ({
         >
           <cylinderGeometry args={[1, 1, 1, 8]} />
           <meshStandardMaterial
-            color="#cad3dc"
-            map={galvTex?.map}
-            roughnessMap={galvTex?.roughnessMap}
-            bumpMap={galvTex?.bumpMap}
-            bumpScale={0.04}
-            metalness={0.68}
-            roughness={0.48}
-            envMapIntensity={1.1}
+            color="#aeb9c4"
+            map={towerMetalTex?.map}
+            normalMap={towerMetalTex?.normalMap}
+            normalScale={metalNormalScale}
+            roughnessMap={towerMetalTex?.roughnessMap}
+            aoMap={towerMetalTex?.aoMap}
+            aoMapIntensity={0.72}
+            metalness={0.76}
+            roughness={0.56}
+            envMapIntensity={1.18}
           />
         </instancedMesh>
 
         {/* Vertical Carriage Guide Rails on +X face */}
         <mesh position={[TOWER_HALF_W + 0.55, SIM_CONSTANTS.TOWER_HEIGHT / 2 - 1, -3.4]}>
           <boxGeometry args={[0.45, SIM_CONSTANTS.TOWER_HEIGHT - 6, 0.55]} />
-          <meshStandardMaterial color="#dbe3ea" metalness={0.78} roughness={0.24} envMapIntensity={1.2} />
+          <meshStandardMaterial
+            color="#d0d9e2"
+            map={towerMetalTex?.map}
+            normalMap={towerMetalTex?.normalMap}
+            normalScale={metalNormalScale}
+            roughnessMap={towerMetalTex?.roughnessMap}
+            metalness={0.84}
+            roughness={0.34}
+            envMapIntensity={1.25}
+          />
         </mesh>
         <mesh position={[TOWER_HALF_W + 0.55, SIM_CONSTANTS.TOWER_HEIGHT / 2 - 1, 3.4]}>
           <boxGeometry args={[0.45, SIM_CONSTANTS.TOWER_HEIGHT - 6, 0.55]} />
-          <meshStandardMaterial color="#dbe3ea" metalness={0.78} roughness={0.24} envMapIntensity={1.2} />
-        </mesh>
-
-        {/* Tower Crown Deck & Draw-Works Sheave Housing */}
-        <mesh position={[0, SIM_CONSTANTS.TOWER_HEIGHT - 1, 0]} castShadow>
-          <boxGeometry args={[12.8, 2.4, 12.8]} />
           <meshStandardMaterial
-            color="#b8c2cc"
-            map={galvTex?.map}
-            roughnessMap={galvTex?.roughnessMap}
-            bumpMap={galvTex?.bumpMap}
-            bumpScale={0.04}
-            metalness={0.68}
-            roughness={0.48}
-            envMapIntensity={1.1}
+            color="#d0d9e2"
+            map={towerMetalTex?.map}
+            normalMap={towerMetalTex?.normalMap}
+            normalScale={metalNormalScale}
+            roughnessMap={towerMetalTex?.roughnessMap}
+            metalness={0.84}
+            roughness={0.34}
+            envMapIntensity={1.25}
           />
         </mesh>
+
+        {/* Tower Crown Deck, Enclosed Top Drawworks Pulley House & Perimeter Safety Railing */}
+        <mesh position={[0, SIM_CONSTANTS.TOWER_HEIGHT - 1, 0]} castShadow receiveShadow>
+          <boxGeometry args={[12.8, 2.4, 12.8]} />
+          <meshStandardMaterial
+            color="#98a4b2"
+            map={armMetalTex?.map}
+            normalMap={armMetalTex?.normalMap}
+            normalScale={metalNormalScale}
+            roughnessMap={armMetalTex?.roughnessMap}
+            aoMap={armMetalTex?.aoMap}
+            aoMapIntensity={0.75}
+            metalness={0.76}
+            roughness={0.56}
+            envMapIntensity={1.18}
+          />
+        </mesh>
+        {/* Top Drawworks Pulley Machinery House & Sheave Support Gantry */}
+        <group position={[0, SIM_CONSTANTS.TOWER_HEIGHT + 1.85, 0]}>
+          <mesh position={[-1.6, 0, 0]} castShadow receiveShadow>
+            <boxGeometry args={[6.8, 3.3, 8.8]} />
+            <meshStandardMaterial
+              color="#7a8694"
+              map={armMetalTex?.map}
+              normalMap={armMetalTex?.normalMap}
+              normalScale={metalNormalScale}
+              roughnessMap={armMetalTex?.roughnessMap}
+              aoMap={armMetalTex?.aoMap}
+              aoMapIntensity={0.75}
+              metalness={0.76}
+              roughness={0.56}
+            />
+          </mesh>
+          {/* Steel Sheave Support Gantry Frame extending over +X Hoist Sheaves */}
+          {([-2.8, 2.8] as const).map((gz) => (
+            <mesh key={`gantry-${gz}`} position={[2.8, 0.3, gz]} castShadow>
+              <boxGeometry args={[6.6, 0.65, 0.45]} />
+              <meshStandardMaterial color="#677380" metalness={0.8} roughness={0.4} />
+            </mesh>
+          ))}
+        </group>
 
         {/* 4 Subtle Amber Aviation Obstruction Beacons at Top Corners of 146m Tower */}
         {[
@@ -967,10 +1270,13 @@ export const MechazillaTower: React.FC<MechazillaTowerProps> = ({
               >
                 <cylinderGeometry args={[0.11, 0.11, QD_ARM_LEN, 8]} />
                 <meshStandardMaterial
-                  color="#7f8b98"
-                  map={galvTex?.map}
-                  metalness={0.68}
-                  roughness={0.42}
+                  color="#95a2b0"
+                  map={armMetalTex?.map}
+                  normalMap={armMetalTex?.normalMap}
+                  normalScale={metalNormalScale}
+                  roughnessMap={armMetalTex?.roughnessMap}
+                  metalness={0.76}
+                  roughness={0.54}
                 />
               </mesh>
             )),
@@ -1014,7 +1320,17 @@ export const MechazillaTower: React.FC<MechazillaTowerProps> = ({
           <group position={[QD_ARM_LEN, 0, 0]}>
             <mesh castShadow>
               <boxGeometry args={[0.95, 1.85, 1.65]} />
-              <meshStandardMaterial color="#46505e" metalness={0.74} roughness={0.34} />
+              <meshStandardMaterial
+                color="#6a7583"
+                map={armMetalTex?.map}
+                normalMap={armMetalTex?.normalMap}
+                normalScale={metalNormalScale}
+                roughnessMap={armMetalTex?.roughnessMap}
+                aoMap={armMetalTex?.aoMap}
+                aoMapIntensity={0.7}
+                metalness={0.78}
+                roughness={0.52}
+              />
             </mesh>
             {/* Left & Right Curved Clamping Jaws hugging Starship */}
             {([-1, 1] as const).map((jside) => (
@@ -1114,57 +1430,103 @@ export const MechazillaTower: React.FC<MechazillaTowerProps> = ({
 
       {/* ===================== SCISSOR-PIVOT LATTICE CHOPSTICKS CARRIAGE & ARMS ===================== */}
       <group ref={carriageGroupRef}>
-        {/* Structural Carriage Frame wrapping the tower +X face */}
+        {/* Structural Carriage Sled Frame wrapping the tower +X face (Industrial Gunmetal Steel PBR) */}
         <group position={[SIM_CONSTANTS.TOWER_X, -2.15, 0]}>
           <mesh position={[5.8, 0, 0]} castShadow receiveShadow>
             <boxGeometry args={[2.2, 11.5, 13.8]} />
             <meshStandardMaterial
-              color="#4f5a67"
-              map={galvTex?.map}
-              roughnessMap={galvTex?.roughnessMap}
-              bumpMap={galvTex?.bumpMap}
-              bumpScale={0.04}
-              metalness={0.68}
-              roughness={0.48}
-              envMapIntensity={1.1}
+              color="#3e4854"
+              map={armMetalTex?.map}
+              normalMap={armMetalTex?.normalMap}
+              normalScale={metalNormalScale}
+              roughnessMap={armMetalTex?.roughnessMap}
+              aoMap={armMetalTex?.aoMap}
+              aoMapIntensity={0.68}
+              metalness={0.74}
+              roughness={0.44}
+              envMapIntensity={1.12}
             />
           </mesh>
-          <mesh position={[1.5, 0, -6.4]} castShadow>
+          {/* Bolted Chamfered Stiffener Ribs & Bevel Flanges on Rocket-Facing Carriage Face */}
+          {([-4.1, 0, 4.1] as const).map((ry) => (
+            <mesh key={`carriage-rib-${ry}`} position={[6.96, ry, 0]} castShadow>
+              <boxGeometry args={[0.22, 0.52, 13.4]} />
+              <meshStandardMaterial
+                color="#4d5866"
+                map={armMetalTex?.map}
+                normalMap={armMetalTex?.normalMap}
+                normalScale={metalNormalScale}
+                roughnessMap={armMetalTex?.roughnessMap}
+                metalness={0.78}
+                roughness={0.38}
+                envMapIntensity={1.12}
+              />
+            </mesh>
+          ))}
+          {([-6.75, 6.75] as const).map((rz) => (
+            <mesh key={`carriage-cheek-${rz}`} position={[6.94, 0, rz]} castShadow>
+              <boxGeometry args={[0.24, 11.1, 0.42]} />
+              <meshStandardMaterial color="#515d6b" metalness={0.78} roughness={0.36} />
+            </mesh>
+          ))}
+          <mesh position={[1.5, 0, -6.4]} castShadow receiveShadow>
             <boxGeometry args={[9.5, 9.5, 1.4]} />
             <meshStandardMaterial
-              color="#444e5b"
-              map={galvTex?.map}
-              roughnessMap={galvTex?.roughnessMap}
-              bumpMap={galvTex?.bumpMap}
-              bumpScale={0.04}
-              metalness={0.68}
-              roughness={0.48}
-              envMapIntensity={1.1}
+              color="#3e4854"
+              map={armMetalTex?.map}
+              normalMap={armMetalTex?.normalMap}
+              normalScale={metalNormalScale}
+              roughnessMap={armMetalTex?.roughnessMap}
+              aoMap={armMetalTex?.aoMap}
+              aoMapIntensity={0.68}
+              metalness={0.74}
+              roughness={0.44}
+              envMapIntensity={1.12}
             />
           </mesh>
-          <mesh position={[1.5, 0, 6.4]} castShadow>
+          <mesh position={[1.5, 0, 6.4]} castShadow receiveShadow>
             <boxGeometry args={[9.5, 9.5, 1.4]} />
             <meshStandardMaterial
-              color="#444e5b"
-              map={galvTex?.map}
-              roughnessMap={galvTex?.roughnessMap}
-              bumpMap={galvTex?.bumpMap}
-              bumpScale={0.04}
-              metalness={0.68}
-              roughness={0.48}
-              envMapIntensity={1.1}
+              color="#3e4854"
+              map={armMetalTex?.map}
+              normalMap={armMetalTex?.normalMap}
+              normalScale={metalNormalScale}
+              roughnessMap={armMetalTex?.roughnessMap}
+              aoMap={armMetalTex?.aoMap}
+              aoMapIntensity={0.68}
+              metalness={0.74}
+              roughness={0.44}
+              envMapIntensity={1.12}
             />
           </mesh>
-          <mesh position={[5.6, 6.2, 0]} castShadow>
+          {/* Heavy Roller Bogie Guide Shoes & Chamfered Machined Rail Shoe Accents gripping the +X Carriage Rails */}
+          {([-3.4, 3.4] as const).map((rz) =>
+            ([-4.6, 4.6] as const).map((ry) => (
+              <group key={`bogie-${rz}-${ry}`} position={[5.65, ry, rz]}>
+                <mesh castShadow>
+                  <boxGeometry args={[1.15, 1.45, 1.1]} />
+                  <meshStandardMaterial color="#46505c" metalness={0.78} roughness={0.36} />
+                </mesh>
+                <mesh position={[0.62, 0, 0]} castShadow>
+                  <boxGeometry args={[0.18, 1.18, 0.86]} />
+                  <meshStandardMaterial color="#606d7c" metalness={0.82} roughness={0.32} />
+                </mesh>
+              </group>
+            )),
+          )}
+          {/* Harmonized Weathered Dark Industrial Steel Upper Hoist Crosshead Block */}
+          <mesh position={[5.6, 6.2, 0]} castShadow receiveShadow>
             <boxGeometry args={[2.8, 2.2, 7.6]} />
             <meshStandardMaterial
-              color="#8b97a4"
-              map={galvTex?.map}
-              roughnessMap={galvTex?.roughnessMap}
-              bumpMap={galvTex?.bumpMap}
-              bumpScale={0.035}
-              metalness={0.68}
-              roughness={0.48}
+              color="#46505c"
+              map={armMetalTex?.map}
+              normalMap={armMetalTex?.normalMap}
+              normalScale={metalNormalScale}
+              roughnessMap={armMetalTex?.roughnessMap}
+              aoMap={armMetalTex?.aoMap}
+              aoMapIntensity={0.7}
+              metalness={0.74}
+              roughness={0.46}
               envMapIntensity={1.1}
             />
           </mesh>
@@ -1180,7 +1542,8 @@ export const MechazillaTower: React.FC<MechazillaTowerProps> = ({
             key={side}
             side={side}
             armStruts={armStruts}
-            galvTex={galvTex}
+            metalTex={armMetalTex}
+            metalNormalScale={metalNormalScale}
             showAlignmentLasers={showAlignmentLasers}
             worklightGlow={worklightGlow}
             onSelectPart={onSelectPart}
@@ -1192,9 +1555,9 @@ export const MechazillaTower: React.FC<MechazillaTowerProps> = ({
           <pointLight
             position={[-2, -4.5, 0]}
             color={timeOfDay === 'night' ? '#ffd596' : '#ffbe78'}
-            intensity={timeOfDay === 'night' ? 420 : 180}
-            distance={85}
-            decay={1.65}
+            intensity={timeOfDay === 'night' ? 150 : 85}
+            distance={75}
+            decay={2.0}
           />
         )}
 

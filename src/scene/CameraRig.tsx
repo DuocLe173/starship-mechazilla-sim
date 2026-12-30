@@ -221,9 +221,9 @@ export const CameraRig: React.FC<CameraRigProps> = ({
   const desiredLookOffset = useMemo(() => new THREE.Vector3(), []);
 
   // Persistent focus-relative offsets & look target (zero lag at any rocket speed, zero snap)
-  const currentCamOffset = useRef(new THREE.Vector3(58, -12, 74));
-  const currentLookOffset = useRef(new THREE.Vector3(-3, 0, 0));
-  const currentLook = useRef(new THREE.Vector3(-4, 74, 0));
+  const currentCamOffset = useRef(new THREE.Vector3(136, -2, 174));
+  const currentLookOffset = useRef(new THREE.Vector3(-6, -2, 0));
+  const currentLook = useRef(new THREE.Vector3(-6, 72, 0));
   const prevFocus = useRef(new THREE.Vector3(0, 74, 0));
   const hasPrevFocus = useRef(false);
   const initialized = useRef(false);
@@ -470,8 +470,8 @@ export const CameraRig: React.FC<CameraRigProps> = ({
       switch (phase) {
         case 'PAD_IGNITION':
         case 'LIFTOFF_ASCENT': {
-          desiredPos.set(focus.x + 58, focus.y - 12, focus.z + 74);
-          desiredLook.set(focus.x - 3, focus.y, focus.z);
+          desiredPos.set(focus.x + 136, focus.y - 2, focus.z + 174);
+          desiredLook.set(focus.x - 6, focus.y - 2, focus.z);
           break;
         }
         case 'MAX_Q_SPACE': {
@@ -490,8 +490,8 @@ export const CameraRig: React.FC<CameraRigProps> = ({
           break;
         }
         case 'ORBIT_STARLINK': {
-          desiredPos.set(focus.x + 36, focus.y - 4, focus.z + 48);
-          desiredLook.copy(focus);
+          desiredPos.set(focus.x + 34, focus.y + 18, focus.z + 46);
+          desiredLook.set(focus.x, focus.y - 5, focus.z);
           break;
         }
         case 'SHIP_REENTRY': {

@@ -10,7 +10,7 @@ import {
 } from '../sim/types';
 import { getLiveSnapshot } from '../store/useSimStore';
 import { ShipExhaustFX } from './ExhaustFX';
-import { getSteel304LTextures, getTPSTileTextures } from './pbrTextures';
+import { getRealPBRTextures, getSteel304LTextures, getTPSTileTextures } from './pbrTextures';
 import { usePartHighlight } from './usePartHighlight';
 
 export interface StarshipUpperStageProps {
@@ -404,9 +404,9 @@ export const StarshipUpperStage: React.FC<StarshipUpperStageProps> = ({
   const aftHullMatRef = useRef<THREE.MeshPhysicalMaterial>(null);
   const upperHullMatRef = useRef<THREE.MeshPhysicalMaterial>(null);
   const sootLevelRef = useRef(0);
-  const cleanSteelColor = useMemo(() => new THREE.Color('#e4ebf2'), []);
-  const aftSootColor = useMemo(() => new THREE.Color('#9a836e'), []);
-  const upperSootColor = useMemo(() => new THREE.Color('#c9bfb4'), []);
+  const cleanSteelColor = useMemo(() => new THREE.Color('#adb8c4'), []);
+  const aftSootColor = useMemo(() => new THREE.Color('#7e6a58'), []);
+  const upperSootColor = useMemo(() => new THREE.Color('#9e958b'), []);
   const seamScorchMat = useMemo(
     () =>
       new THREE.MeshStandardMaterial({
@@ -423,15 +423,32 @@ export const StarshipUpperStage: React.FC<StarshipUpperStageProps> = ({
   const sparkColorTmp = useMemo(() => new THREE.Color(), []);
   const steelTex = useMemo(() => getSteel304LTextures(), []);
   const tpsTex = useMemo(() => getTPSTileTextures(), []);
+  const metalPlateTex = useMemo(() => getRealPBRTextures('metal_plate_02', 2, 2), []);
+  const steelNormalScale = useMemo(() => new THREE.Vector2(0.42, 0.42), []);
+  const tpsNormalScale = useMemo(() => new THREE.Vector2(0.78, 0.78), []);
+  const metalNormalScale = useMemo(() => new THREE.Vector2(0.6, 0.6), []);
 
   const noseGeo = useMemo(() => {
-    const pts = buildOgivePoints(R, NOSE_H, 24);
-    return new THREE.LatheGeometry(pts, 36);
+    const pts = buildOgivePoints(R, NOSE_H, 28);
+    return new THREE.LatheGeometry(pts, 44);
+  }, []);
+
+  const noseTipCapGeo = useMemo(() => {
+    const pts: THREE.Vector2[] = [];
+    const steps = 12;
+    const tStart = 0.865;
+    for (let i = 0; i <= steps; i++) {
+      const t = tStart + (i / steps) * (1 - tStart);
+      const y = t * (NOSE_H + 0.045);
+      const r = (R + 0.058) * Math.pow(1 - Math.pow(t, 1.85), 0.62);
+      pts.push(new THREE.Vector2(Math.max(0.015, r), y));
+    }
+    return new THREE.LatheGeometry(pts, 32);
   }, []);
 
   const heatshieldNoseGeo = useMemo(() => {
-    const pts = buildOgivePoints(R + 0.055, NOSE_H + 0.04, 24);
-    return new THREE.LatheGeometry(pts, 24, 0, Math.PI);
+    const pts = buildOgivePoints(R + 0.055, NOSE_H + 0.04, 28);
+    return new THREE.LatheGeometry(pts, 28, 0, Math.PI);
   }, []);
 
   // Soft Max-Q vapor LatheGeometry hugging nosecone & upper barrel smoothly
@@ -595,6 +612,7 @@ export const StarshipUpperStage: React.FC<StarshipUpperStageProps> = ({
   useEffect(() => {
     return () => {
       noseGeo.dispose();
+      noseTipCapGeo.dispose();
       heatshieldNoseGeo.dispose();
       maxQVaporGeo.dispose();
       vaporConeGeo.dispose();
@@ -609,6 +627,7 @@ export const StarshipUpperStage: React.FC<StarshipUpperStageProps> = ({
     };
   }, [
     noseGeo,
+    noseTipCapGeo,
     heatshieldNoseGeo,
     maxQVaporGeo,
     vaporConeGeo,
@@ -780,12 +799,12 @@ export const StarshipUpperStage: React.FC<StarshipUpperStageProps> = ({
     const soot = sootLevelRef.current;
     if (aftHullMatRef.current) {
       aftHullMatRef.current.color.copy(cleanSteelColor).lerp(aftSootColor, soot);
-      aftHullMatRef.current.roughness = THREE.MathUtils.lerp(0.24, 0.48, soot);
-      aftHullMatRef.current.metalness = THREE.MathUtils.lerp(0.94, 0.78, soot);
+      aftHullMatRef.current.roughness = THREE.MathUtils.lerp(0.18, 0.44, soot);
+      aftHullMatRef.current.metalness = THREE.MathUtils.lerp(0.95, 0.78, soot);
     }
     if (upperHullMatRef.current) {
       upperHullMatRef.current.color.copy(cleanSteelColor).lerp(upperSootColor, soot * 0.7);
-      upperHullMatRef.current.roughness = THREE.MathUtils.lerp(0.24, 0.36, soot);
+      upperHullMatRef.current.roughness = THREE.MathUtils.lerp(0.18, 0.34, soot);
     }
     seamScorchMat.opacity = visuals.showXRay ? 0 : soot * 0.58;
 
@@ -922,20 +941,22 @@ export const StarshipUpperStage: React.FC<StarshipUpperStageProps> = ({
       {/* ===================== GLEAMING SILVER 304L STAINLESS HULL (with Dynamic Re-entry Thermal Soot) ===================== */}
       {/* Lower Aft Steel Ring (y = 0..11m) — darkens & bronze-tints during/after SHIP_REENTRY */}
       <mesh position={[0, 5.5, 0]} castShadow={!showXRay} receiveShadow={!showXRay}>
-        <cylinderGeometry args={[R, R, 11, 36]} />
+        <cylinderGeometry args={[R, R, 11, 44]} />
         <meshPhysicalMaterial
           ref={aftHullMatRef}
-          color="#e4ebf2"
+          color="#adb8c4"
           map={steelTex?.map}
+          normalMap={steelTex?.normalMap}
+          normalScale={steelNormalScale}
           roughnessMap={steelTex?.roughnessMap}
           bumpMap={steelTex?.bumpMap}
-          bumpScale={0.03}
-          metalness={0.94}
-          roughness={0.24}
-          clearcoat={0.22}
+          bumpScale={0.018}
+          metalness={0.95}
+          roughness={0.18}
+          clearcoat={0.04}
           clearcoatRoughness={0.28}
-          anisotropy={0.45}
-          envMapIntensity={1.35}
+          anisotropy={0.55}
+          envMapIntensity={1.15}
           transparent={showXRay}
           opacity={showXRay ? 0.22 : 1}
           depthWrite={!showXRay}
@@ -944,20 +965,22 @@ export const StarshipUpperStage: React.FC<StarshipUpperStageProps> = ({
 
       {/* Mid-Upper Barrel Steel Ring (y = 11..34m) */}
       <mesh position={[0, 22.5, 0]} castShadow={!showXRay} receiveShadow={!showXRay}>
-        <cylinderGeometry args={[R, R, 23, 36]} />
+        <cylinderGeometry args={[R, R, 23, 44]} />
         <meshPhysicalMaterial
           ref={upperHullMatRef}
-          color="#e4ebf2"
+          color="#adb8c4"
           map={steelTex?.map}
+          normalMap={steelTex?.normalMap}
+          normalScale={steelNormalScale}
           roughnessMap={steelTex?.roughnessMap}
           bumpMap={steelTex?.bumpMap}
-          bumpScale={0.03}
-          metalness={0.94}
-          roughness={0.24}
-          clearcoat={0.22}
+          bumpScale={0.018}
+          metalness={0.95}
+          roughness={0.18}
+          clearcoat={0.04}
           clearcoatRoughness={0.28}
-          anisotropy={0.45}
-          envMapIntensity={1.35}
+          anisotropy={0.55}
+          envMapIntensity={1.15}
           transparent={showXRay}
           opacity={showXRay ? 0.22 : 1}
           depthWrite={!showXRay}
@@ -970,33 +993,33 @@ export const StarshipUpperStage: React.FC<StarshipUpperStageProps> = ({
           <mesh position={[0, 8.5, 0]}>
             <cylinderGeometry args={[R + 0.016, R + 0.016, 8.4, 36, 1, true]} />
             <meshStandardMaterial
-              color="#f2f7fd"
+              color="#e4eef8"
               metalness={0.04}
               roughness={0.92}
               transparent
-              opacity={0.32 * shipLoxFrostAlpha}
+              opacity={0.18 * shipLoxFrostAlpha}
               depthWrite={false}
             />
           </mesh>
           <mesh position={[0, 13.5, 0]}>
             <cylinderGeometry args={[R + 0.015, R + 0.015, 1.8, 36, 1, true]} />
             <meshStandardMaterial
-              color="#f2f7fd"
+              color="#e4eef8"
               metalness={0.04}
               roughness={0.92}
               transparent
-              opacity={0.13 * shipLoxFrostAlpha}
+              opacity={0.08 * shipLoxFrostAlpha}
               depthWrite={false}
             />
           </mesh>
           <mesh position={[0, 3.5, 0]}>
             <cylinderGeometry args={[R + 0.015, R + 0.015, 1.8, 36, 1, true]} />
             <meshStandardMaterial
-              color="#f2f7fd"
+              color="#e4eef8"
               metalness={0.04}
               roughness={0.92}
               transparent
-              opacity={0.13 * shipLoxFrostAlpha}
+              opacity={0.08 * shipLoxFrostAlpha}
               depthWrite={false}
             />
           </mesh>
@@ -1025,6 +1048,15 @@ export const StarshipUpperStage: React.FC<StarshipUpperStageProps> = ({
         </mesh>
       ))}
 
+      {/* Crisp Steel-to-TPS Edge Seam Retainer Trim along both ±Z heatshield boundaries */}
+      {!showXRay &&
+        ([-1, 1] as const).map((side) => (
+          <mesh key={`tps-edge-trim-${side}`} position={[0.02, BARREL_H / 2, side * (R + 0.04)]}>
+            <boxGeometry args={[0.14, BARREL_H, 0.09]} />
+            <meshStandardMaterial color="#2c333e" metalness={0.78} roughness={0.38} />
+          </mesh>
+        ))}
+
       {/* 2 Prominent 3D Aerodynamic Raceway Chines on Opposite Dorsal Flanks (clear of Pez slot, flaps & catch pins) */}
       {([-1, 1] as const).map((side) => {
         const chineAngle = side * (118 * (Math.PI / 180));
@@ -1052,37 +1084,63 @@ export const StarshipUpperStage: React.FC<StarshipUpperStageProps> = ({
             <mesh position={[0.1, 18.0, 0]} castShadow={!showXRay}>
               <boxGeometry args={[0.34, 30.2, 0.62]} />
               <meshStandardMaterial
-                color="#d8e1ea"
+                color="#98a3b0"
                 map={steelTex?.map}
+                normalMap={steelTex?.normalMap}
+                normalScale={steelNormalScale}
                 roughnessMap={steelTex?.roughnessMap}
                 bumpMap={steelTex?.bumpMap}
-                bumpScale={0.025}
-                metalness={0.9}
-                roughness={0.27}
-                envMapIntensity={1.35}
+                bumpScale={0.016}
+                metalness={0.92}
+                roughness={0.22}
+                envMapIntensity={1.1}
                 transparent={showXRay}
                 opacity={showXRay ? 0.24 : 1}
                 depthWrite={!showXRay}
               />
             </mesh>
-            {/* Tapered top & bottom fairing cones */}
-            <mesh position={[0.08, 33.8, 0]} castShadow={!showXRay}>
-              <coneGeometry args={[0.36, 1.5, 4]} />
+            {/* Smooth Multi-Segment Aerodynamic Tapered Top & Bottom Fairing Caps */}
+            <mesh position={[0.08, 33.5, 0]} scale={[0.72, 1, 1.0]} castShadow={!showXRay}>
+              <cylinderGeometry args={[0.18, 0.34, 0.85, 14]} />
               <meshStandardMaterial
-                color="#ced8e2"
-                metalness={0.88}
-                roughness={0.28}
+                color="#98a3b0"
+                metalness={0.92}
+                roughness={0.22}
+                envMapIntensity={1.1}
                 transparent={showXRay}
                 opacity={showXRay ? 0.22 : 1}
                 depthWrite={!showXRay}
               />
             </mesh>
-            <mesh position={[0.08, 2.2, 0]} rotation={[Math.PI, 0, 0]} castShadow={!showXRay}>
-              <coneGeometry args={[0.36, 1.5, 4]} />
+            <mesh position={[0.03, 34.2, 0]} scale={[0.68, 1, 1.0]} castShadow={!showXRay}>
+              <cylinderGeometry args={[0.04, 0.18, 0.62, 14]} />
               <meshStandardMaterial
-                color="#99a4b0"
-                metalness={0.82}
-                roughness={0.34}
+                color="#94a0ad"
+                metalness={0.92}
+                roughness={0.22}
+                envMapIntensity={1.1}
+                transparent={showXRay}
+                opacity={showXRay ? 0.22 : 1}
+                depthWrite={!showXRay}
+              />
+            </mesh>
+            <mesh position={[0.08, 2.5, 0]} scale={[0.72, 1, 1.0]} castShadow={!showXRay}>
+              <cylinderGeometry args={[0.34, 0.18, 0.85, 14]} />
+              <meshStandardMaterial
+                color="#8c97a4"
+                metalness={0.9}
+                roughness={0.24}
+                transparent={showXRay}
+                opacity={showXRay ? 0.22 : 1}
+                depthWrite={!showXRay}
+              />
+            </mesh>
+            <mesh position={[0.03, 1.8, 0]} scale={[0.68, 1, 1.0]} castShadow={!showXRay}>
+              <cylinderGeometry args={[0.18, 0.04, 0.62, 14]} />
+              <meshStandardMaterial
+                color="#7c8794"
+                metalness={0.88}
+                roughness={0.28}
                 transparent={showXRay}
                 opacity={showXRay ? 0.22 : 1}
                 depthWrite={!showXRay}
@@ -1094,8 +1152,8 @@ export const StarshipUpperStage: React.FC<StarshipUpperStageProps> = ({
                 <boxGeometry args={[0.46, 0.28, 0.78]} />
                 <meshStandardMaterial
                   color="#3b434f"
-                  metalness={0.76}
-                  roughness={0.38}
+                  metalness={0.78}
+                  roughness={0.36}
                   transparent={showXRay}
                   opacity={showXRay ? 0.22 : 1}
                   depthWrite={!showXRay}
@@ -1106,6 +1164,50 @@ export const StarshipUpperStage: React.FC<StarshipUpperStageProps> = ({
         );
       })}
 
+      {/* External Dorsal Centerline Cable Raceway & Recessed Aft Quick-Disconnect (SQD) Refueling Port (-X side) */}
+      {!showXRay && (
+        <group>
+          {/* Sleek Centerline Avionics/Propellant Spine Conduit below Pez Dispenser (y = 2..27.4m) */}
+          <mesh position={[-(R + 0.08), 14.7, 0]} castShadow>
+            <boxGeometry args={[0.18, 25.4, 0.34]} />
+            <meshStandardMaterial
+              color="#98a3b0"
+              map={steelTex?.map}
+              roughnessMap={steelTex?.roughnessMap}
+              metalness={0.92}
+              roughness={0.22}
+              envMapIntensity={1.1}
+            />
+          </mesh>
+          {/* Recessed Ship Quick-Disconnect (SQD) Refueling Port Ring at y = 19.0m (aligns with 90m Tower SQD Arm!) */}
+          <group position={[-(R + 0.04), 19.0, 0]} rotation={[0, 0, Math.PI / 2]}>
+            <mesh castShadow>
+              <cylinderGeometry args={[0.68, 0.74, 0.16, 20]} />
+              <meshStandardMaterial
+                color="#495360"
+                map={metalPlateTex?.map}
+                normalMap={metalPlateTex?.normalMap}
+                normalScale={metalNormalScale}
+                roughnessMap={metalPlateTex?.roughnessMap}
+                metalness={0.82}
+                roughness={0.34}
+              />
+            </mesh>
+            <mesh position={[0, 0.06, 0]}>
+              <cylinderGeometry args={[0.52, 0.52, 0.08, 18]} />
+              <meshStandardMaterial color="#181e27" metalness={0.62} roughness={0.55} />
+            </mesh>
+            {/* Twin Machined Cryo LOX & CH4 Quick-Disconnect Coupling Sockets */}
+            {([-0.22, 0.22] as const).map((sz) => (
+              <mesh key={`sqd-port-${sz}`} position={[0, 0.11, sz]}>
+                <cylinderGeometry args={[0.14, 0.16, 0.12, 14]} />
+                <meshStandardMaterial color="#b4c0cc" metalness={0.9} roughness={0.22} />
+              </mesh>
+            ))}
+          </group>
+        </group>
+      )}
+
       <mesh
         geometry={noseGeo}
         position={[0, BARREL_H, 0]}
@@ -1113,30 +1215,49 @@ export const StarshipUpperStage: React.FC<StarshipUpperStageProps> = ({
         receiveShadow={!showXRay}
       >
         <meshPhysicalMaterial
-          color="#e8eff6"
+          color="#adb8c4"
           map={steelTex?.map}
+          normalMap={steelTex?.normalMap}
+          normalScale={steelNormalScale}
           roughnessMap={steelTex?.roughnessMap}
           bumpMap={steelTex?.bumpMap}
-          bumpScale={0.03}
-          metalness={0.94}
-          roughness={0.24}
-          clearcoat={0.22}
+          bumpScale={0.018}
+          metalness={0.95}
+          roughness={0.18}
+          clearcoat={0.04}
           clearcoatRoughness={0.28}
-          anisotropy={0.45}
-          envMapIntensity={1.35}
+          anisotropy={0.55}
+          envMapIntensity={1.15}
           transparent={showXRay}
           opacity={showXRay ? 0.22 : 1}
           depthWrite={!showXRay}
         />
       </mesh>
 
+      {/* Flush Weathered Dark-Charcoal Metallic Ceramic Nosecone Tip Cap (seamless overlap with TPS nosecone) */}
+      {!showXRay && (
+        <group position={[0, BARREL_H, 0]}>
+          <mesh geometry={noseTipCapGeo} castShadow receiveShadow>
+            <meshStandardMaterial
+              color="#252a32"
+              normalMap={metalPlateTex?.normalMap}
+              normalScale={metalNormalScale}
+              roughnessMap={metalPlateTex?.roughnessMap}
+              metalness={0.35}
+              roughness={0.52}
+              envMapIntensity={0.95}
+            />
+          </mesh>
+        </group>
+      )}
+
       {[6, 12, 18, 24, 30, 34].map((wy) => (
         <mesh key={wy} position={[0, wy, 0]} rotation={[Math.PI / 2, 0, 0]}>
           <torusGeometry args={[R + 0.02, 0.04, 6, 36]} />
           <meshStandardMaterial
-            color="#c2ccd6"
-            metalness={0.72}
-            roughness={0.26}
+            color="#9aa6b4"
+            metalness={0.9}
+            roughness={0.24}
             transparent={showXRay}
             opacity={showXRay ? 0.25 : 1}
             depthWrite={!showXRay}
@@ -1265,16 +1386,18 @@ export const StarshipUpperStage: React.FC<StarshipUpperStageProps> = ({
         }}
       >
         <mesh position={[0, BARREL_H / 2, 0]} castShadow={!showXRay} receiveShadow={!showXRay}>
-          <cylinderGeometry args={[R + 0.055, R + 0.055, BARREL_H, 24, 1, true, 0, Math.PI]} />
+          <cylinderGeometry args={[R + 0.055, R + 0.055, BARREL_H, 32, 1, true, 0, Math.PI]} />
           <meshStandardMaterial
-            color="#d8dde4"
+            color="#e2e7ee"
             map={tpsTex?.map}
+            normalMap={tpsTex?.normalMap}
+            normalScale={tpsNormalScale}
             roughnessMap={tpsTex?.roughnessMap}
             bumpMap={tpsTex?.bumpMap}
-            bumpScale={0.06}
-            roughness={0.62}
-            metalness={0.18}
-            envMapIntensity={0.95}
+            bumpScale={0.045}
+            roughness={0.68}
+            metalness={0.2}
+            envMapIntensity={1.15}
             emissive="#ff5a1f"
             emissiveIntensity={plasma * 0.45}
             transparent={showXRay}
@@ -1290,14 +1413,16 @@ export const StarshipUpperStage: React.FC<StarshipUpperStageProps> = ({
           castShadow={!showXRay}
         >
           <meshStandardMaterial
-            color="#d8dde4"
+            color="#e2e7ee"
             map={tpsTex?.map}
+            normalMap={tpsTex?.normalMap}
+            normalScale={tpsNormalScale}
             roughnessMap={tpsTex?.roughnessMap}
             bumpMap={tpsTex?.bumpMap}
-            bumpScale={0.06}
-            roughness={0.62}
-            metalness={0.18}
-            envMapIntensity={0.95}
+            bumpScale={0.045}
+            roughness={0.68}
+            metalness={0.2}
+            envMapIntensity={1.15}
             emissive="#ff5a1f"
             emissiveIntensity={plasma * 0.52}
             transparent={showXRay}
@@ -1329,75 +1454,174 @@ export const StarshipUpperStage: React.FC<StarshipUpperStageProps> = ({
 
           return (
             <group key={side}>
+              {/* Stationary Forward Flap Metallic Thermal Aero Hinge Cover (Block 1/2 style, clear of flap rotation) */}
+              {!showXRay && (
+                <group position={[0.2, 38.5, side * (R - 0.82)]}>
+                  <mesh position={[0.26, 0, -side * 0.14]} castShadow>
+                    <cylinderGeometry args={[0.56, 0.64, 5.75, 16, 1, false, 0, Math.PI]} />
+                    <meshStandardMaterial
+                      color="#3a4350"
+                      map={metalPlateTex?.map}
+                      normalMap={metalPlateTex?.normalMap}
+                      normalScale={metalNormalScale}
+                      roughnessMap={metalPlateTex?.roughnessMap}
+                      metalness={0.82}
+                      roughness={0.36}
+                    />
+                  </mesh>
+                  {/* Upper & Lower Tapered Hinge Shroud Caps */}
+                  <mesh position={[0.14, 3.25, -side * 0.12]} scale={[0.85, 1, 0.9]}>
+                    <cylinderGeometry args={[0.12, 0.54, 0.9, 14]} />
+                    <meshStandardMaterial color="#4b5563" metalness={0.84} roughness={0.34} />
+                  </mesh>
+                  <mesh position={[0.14, -3.25, -side * 0.12]} scale={[0.85, 1, 0.9]}>
+                    <cylinderGeometry args={[0.62, 0.16, 0.9, 14]} />
+                    <meshStandardMaterial color="#4b5563" metalness={0.84} roughness={0.34} />
+                  </mesh>
+                </group>
+              )}
+
               {/* Forward Canard Flap (y = 38.5m) */}
               <group position={[0.15, 38.5, side * (R - 0.55)]} rotation={[0, fwdAngle, 0]}>
                 <mesh position={[0, 0, 0]} castShadow>
-                  <cylinderGeometry args={[0.38, 0.45, 5.2, 10]} />
-                  <meshStandardMaterial color="#4b5563" metalness={0.62} roughness={0.36} />
+                  <cylinderGeometry args={[0.38, 0.45, 5.2, 14]} />
+                  <meshStandardMaterial
+                    color="#4b5563"
+                    map={metalPlateTex?.map}
+                    roughnessMap={metalPlateTex?.roughnessMap}
+                    metalness={0.78}
+                    roughness={0.36}
+                  />
                 </mesh>
+                {/* Machined Hinge Bearing Clevis Rings */}
+                {[-1.8, 0, 1.8].map((hy) => (
+                  <mesh key={`fwd-clevis-${hy}`} position={[0, hy, 0]} rotation={[Math.PI / 2, 0, 0]}>
+                    <torusGeometry args={[0.45, 0.055, 8, 16]} />
+                    <meshStandardMaterial color="#7d8896" metalness={0.88} roughness={0.26} />
+                  </mesh>
+                ))}
                 <mesh position={[-0.08, 0, side * 1.9]} castShadow>
                   <boxGeometry args={[0.32, 5.4, 3.8]} />
                   <meshStandardMaterial
-                    color="#dce4ec"
+                    color="#adb8c4"
                     map={steelTex?.map}
+                    normalMap={steelTex?.normalMap}
+                    normalScale={steelNormalScale}
                     roughnessMap={steelTex?.roughnessMap}
                     bumpMap={steelTex?.bumpMap}
-                    bumpScale={0.025}
-                    metalness={0.92}
-                    roughness={0.26}
-                    envMapIntensity={1.4}
+                    bumpScale={0.018}
+                    metalness={0.95}
+                    roughness={0.18}
+                    envMapIntensity={1.15}
                   />
                 </mesh>
                 <mesh position={[0.12, 0, side * 1.9]}>
                   <boxGeometry args={[0.14, 5.3, 3.72]} />
                   <meshStandardMaterial
-                    color="#d8dde4"
+                    color="#e2e7ee"
                     map={tpsTex?.map}
+                    normalMap={tpsTex?.normalMap}
+                    normalScale={tpsNormalScale}
                     roughnessMap={tpsTex?.roughnessMap}
                     bumpMap={tpsTex?.bumpMap}
-                    bumpScale={0.06}
-                    roughness={0.62}
-                    metalness={0.18}
-                    envMapIntensity={0.95}
+                    bumpScale={0.045}
+                    roughness={0.68}
+                    metalness={0.2}
+                    envMapIntensity={1.15}
                     emissive="#ff6e2e"
                     emissiveIntensity={plasma * 0.82}
                   />
                 </mesh>
+                {/* Dark Thermal Outer Edge Perimeter Trim */}
+                <mesh position={[0.02, 0, side * 3.82]}>
+                  <boxGeometry args={[0.34, 5.42, 0.14]} />
+                  <meshStandardMaterial color="#252c36" metalness={0.74} roughness={0.42} />
+                </mesh>
               </group>
+
+              {/* Stationary Aft Flap Metallic Thermal Aero Hinge Cover (Block 1/2 style, clear of flap rotation) */}
+              {!showXRay && (
+                <group position={[0.2, 7.5, side * (R - 0.36)]}>
+                  <mesh position={[0.32, 0, -side * 0.14]} castShadow>
+                    <cylinderGeometry args={[0.76, 0.82, 13.4, 16, 1, false, 0, Math.PI]} />
+                    <meshStandardMaterial
+                      color="#353e4a"
+                      map={metalPlateTex?.map}
+                      normalMap={metalPlateTex?.normalMap}
+                      normalScale={metalNormalScale}
+                      roughnessMap={metalPlateTex?.roughnessMap}
+                      metalness={0.82}
+                      roughness={0.36}
+                    />
+                  </mesh>
+                  {/* Upper Tapered Aero Fairing Hood above Aft Flap Root */}
+                  <mesh position={[0.18, 7.35, -side * 0.1]} scale={[0.82, 1, 0.9]}>
+                    <cylinderGeometry args={[0.16, 0.74, 1.45, 16]} />
+                    <meshStandardMaterial color="#485260" metalness={0.84} roughness={0.34} />
+                  </mesh>
+                  {/* Lower Aft Hinge Skirt Bumper */}
+                  <mesh position={[0.18, -7.05, -side * 0.1]} scale={[0.82, 1, 0.9]}>
+                    <cylinderGeometry args={[0.8, 0.42, 0.75, 16]} />
+                    <meshStandardMaterial color="#3c4552" metalness={0.84} roughness={0.36} />
+                  </mesh>
+                </group>
+              )}
 
               {/* Large Aft Aerodynamic Flap (y = 7.5m) */}
               <group position={[0.15, 7.5, side * (R - 0.15)]} rotation={[0, aftAngle, 0]}>
                 <mesh position={[0, 0, 0]} castShadow>
-                  <cylinderGeometry args={[0.52, 0.58, 12.2, 12]} />
-                  <meshStandardMaterial color="#444e5c" metalness={0.64} roughness={0.38} />
+                  <cylinderGeometry args={[0.52, 0.58, 12.2, 16]} />
+                  <meshStandardMaterial
+                    color="#444e5c"
+                    map={metalPlateTex?.map}
+                    roughnessMap={metalPlateTex?.roughnessMap}
+                    metalness={0.78}
+                    roughness={0.36}
+                  />
                 </mesh>
+                {/* Machined Hinge Bearing Clevis Rings */}
+                {[-4.2, -1.4, 1.4, 4.2].map((hy) => (
+                  <mesh key={`aft-clevis-${hy}`} position={[0, hy, 0]} rotation={[Math.PI / 2, 0, 0]}>
+                    <torusGeometry args={[0.58, 0.065, 8, 16]} />
+                    <meshStandardMaterial color="#7d8896" metalness={0.88} roughness={0.26} />
+                  </mesh>
+                ))}
                 <mesh position={[-0.1, 0, side * 2.85]} castShadow>
                   <boxGeometry args={[0.45, 13.0, 5.7]} />
                   <meshStandardMaterial
-                    color="#dce4ec"
+                    color="#adb8c4"
                     map={steelTex?.map}
+                    normalMap={steelTex?.normalMap}
+                    normalScale={steelNormalScale}
                     roughnessMap={steelTex?.roughnessMap}
                     bumpMap={steelTex?.bumpMap}
-                    bumpScale={0.025}
-                    metalness={0.92}
-                    roughness={0.26}
-                    envMapIntensity={1.4}
+                    bumpScale={0.018}
+                    metalness={0.95}
+                    roughness={0.18}
+                    envMapIntensity={1.15}
                   />
                 </mesh>
                 <mesh position={[0.16, 0, side * 2.85]}>
                   <boxGeometry args={[0.16, 12.85, 5.6]} />
                   <meshStandardMaterial
-                    color="#d8dde4"
+                    color="#e2e7ee"
                     map={tpsTex?.map}
+                    normalMap={tpsTex?.normalMap}
+                    normalScale={tpsNormalScale}
                     roughnessMap={tpsTex?.roughnessMap}
                     bumpMap={tpsTex?.bumpMap}
-                    bumpScale={0.06}
-                    roughness={0.62}
-                    metalness={0.18}
-                    envMapIntensity={0.95}
+                    bumpScale={0.045}
+                    roughness={0.68}
+                    metalness={0.2}
+                    envMapIntensity={1.15}
                     emissive="#ff6e2e"
                     emissiveIntensity={plasma * 0.82}
                   />
+                </mesh>
+                {/* Dark Thermal Outer Edge Perimeter Trim */}
+                <mesh position={[0.02, 0, side * 5.72]}>
+                  <boxGeometry args={[0.46, 13.04, 0.16]} />
+                  <meshStandardMaterial color="#252c36" metalness={0.74} roughness={0.42} />
                 </mesh>
               </group>
             </group>
@@ -1407,26 +1631,39 @@ export const StarshipUpperStage: React.FC<StarshipUpperStageProps> = ({
 
       {/* Sideways RCS vent cones removed for clean photoreal hull */}
 
-      {/* ===================== 2 FORWARD CATCH PINS ON CYLINDRICAL HULL (y = 32.0m, ±5.35m along Z) ===================== */}
+      {/* ===================== 2 REINFORCED FORWARD CATCH PINS ON CYLINDRICAL HULL (y = 32.0m, ±5.35m along Z) ===================== */}
       {([-1, 1] as const).map((side) => (
         <group
           key={`ship-pin-${side}`}
           position={[0, SIM_CONSTANTS.SHIP_CATCH_PIN_LOCAL_Y, side * R]}
         >
+          {/* Forged Load-Spreader Gusset Plate bolted flush to hull */}
+          <mesh position={[0, 0, -side * 0.04]} castShadow>
+            <boxGeometry args={[1.38, 1.95, 0.22]} />
+            <meshStandardMaterial
+              color="#636f7c"
+              map={metalPlateTex?.map}
+              normalMap={metalPlateTex?.normalMap}
+              normalScale={metalNormalScale}
+              roughnessMap={metalPlateTex?.roughnessMap}
+              metalness={0.84}
+              roughness={0.34}
+            />
+          </mesh>
           {/* Structural root mount flush on 4.5m cylindrical hull below forward flaps */}
           <mesh position={[0, 0, side * 0.22]} rotation={[Math.PI / 2, 0, 0]} castShadow>
-            <cylinderGeometry args={[0.46, 0.58, 0.48, 16]} />
-            <meshStandardMaterial color="#7b8794" metalness={0.72} roughness={0.28} />
+            <cylinderGeometry args={[0.46, 0.58, 0.48, 20]} />
+            <meshStandardMaterial color="#7b8794" metalness={0.84} roughness={0.28} />
           </mesh>
           {/* Load-bearing stainless catch pin shaft extending cleanly to ±5.35m */}
           <mesh position={[0, 0, side * 0.62]} rotation={[Math.PI / 2, 0, 0]} castShadow>
-            <cylinderGeometry args={[0.36, 0.39, 0.82, 16]} />
-            <meshStandardMaterial color="#e6edf3" metalness={0.78} roughness={0.2} />
+            <cylinderGeometry args={[0.36, 0.39, 0.82, 20]} />
+            <meshStandardMaterial color="#e6edf3" metalness={0.9} roughness={0.18} />
           </mesh>
           {/* Hardened bronze-steel tip cap at ±5.35m (matches Mechazilla Chopsticks) */}
           <mesh position={[0, 0, side * 0.85]} rotation={[Math.PI / 2, 0, 0]}>
-            <cylinderGeometry args={[0.44, 0.38, 0.16, 16]} />
-            <meshStandardMaterial color="#d98c2b" metalness={0.72} roughness={0.26} />
+            <cylinderGeometry args={[0.44, 0.38, 0.16, 20]} />
+            <meshStandardMaterial color="#d98c2b" metalness={0.84} roughness={0.24} />
           </mesh>
         </group>
       ))}
@@ -1450,8 +1687,21 @@ export const StarshipUpperStage: React.FC<StarshipUpperStageProps> = ({
           {/* Outer dark metallic bezel frame flush on -X dorsal hull */}
           <mesh position={[0.06, 0, 0]}>
             <boxGeometry args={[0.24, 2.35, 4.75]} />
-            <meshStandardMaterial color="#2a323d" metalness={0.72} roughness={0.34} />
+            <meshStandardMaterial color="#2a323d" metalness={0.78} roughness={0.34} />
           </mesh>
+          {/* Crisp Recessed Panel Seam Trim & Twin Linear Actuator Guide Rails */}
+          {([-2.38, 2.38] as const).map((rz) => (
+            <mesh key={`pez-rail-${rz}`} position={[-0.08, 0.95, rz]}>
+              <boxGeometry args={[0.1, 4.2, 0.12]} />
+              <meshStandardMaterial color="#586372" metalness={0.84} roughness={0.3} />
+            </mesh>
+          ))}
+          {([-1.18, 1.18] as const).map((ry) => (
+            <mesh key={`pez-seam-${ry}`} position={[-0.05, ry, 0]}>
+              <boxGeometry args={[0.08, 0.08, 4.86]} />
+              <meshStandardMaterial color="#181e26" metalness={0.7} roughness={0.42} />
+            </mesh>
+          ))}
           {/* Recessed dark Pez Dispenser slot interior facing -X */}
           <mesh position={[0.22, 0, 0]}>
             <boxGeometry args={[0.58, 1.95, 4.35]} />
@@ -1466,14 +1716,16 @@ export const StarshipUpperStage: React.FC<StarshipUpperStageProps> = ({
           <mesh position={[-0.08, pezOpen * 2.15, 0]} castShadow>
             <boxGeometry args={[0.14, 2.02, 4.42]} />
             <meshStandardMaterial
-              color="#dfe7f0"
+              color="#adb8c4"
               map={steelTex?.map}
+              normalMap={steelTex?.normalMap}
+              normalScale={steelNormalScale}
               roughnessMap={steelTex?.roughnessMap}
               bumpMap={steelTex?.bumpMap}
-              bumpScale={0.025}
-              metalness={0.92}
-              roughness={0.26}
-              envMapIntensity={1.4}
+              bumpScale={0.018}
+              metalness={0.95}
+              roughness={0.18}
+              envMapIntensity={1.15}
             />
           </mesh>
         </group>
@@ -1537,7 +1789,7 @@ export const StarshipUpperStage: React.FC<StarshipUpperStageProps> = ({
         })}
       </group>
 
-      {/* ===================== 6 RAPTOR ENGINES (3 LARGE DARK RVac + 3 SEA-LEVEL, Clickable -> 'raptor_vac') ===================== */}
+      {/* ===================== 6 SCULPTED RAPTOR ENGINES & CENTRAL THRUST PUCK (3 RVac + 3 SEA-LEVEL, Clickable -> 'raptor_vac') ===================== */}
       <group
         ref={raptorVacRef}
         position={[0, 0, 0]}
@@ -1553,59 +1805,112 @@ export const StarshipUpperStage: React.FC<StarshipUpperStageProps> = ({
           document.body.style.cursor = 'auto';
         }}
       >
+        {/* Aft Bulkhead & Central Thrust-Puck Thermal Heat Shield */}
         <mesh position={[0, 0.12, 0]} rotation={[Math.PI / 2, 0, 0]}>
-          <circleGeometry args={[R - 0.06, 32]} />
-          <meshStandardMaterial color="#252c36" metalness={0.68} roughness={0.42} />
+          <circleGeometry args={[R - 0.06, 36]} />
+          <meshStandardMaterial
+            color="#242b35"
+            map={metalPlateTex?.map}
+            normalMap={metalPlateTex?.normalMap}
+            normalScale={metalNormalScale}
+            roughnessMap={metalPlateTex?.roughnessMap}
+            metalness={0.76}
+            roughness={0.44}
+          />
         </mesh>
+        {/* Central Thrust-Puck Thermal Dome & Concentric Stiffener Rings */}
+        <mesh position={[0, 0.06, 0]} rotation={[Math.PI / 2, 0, 0]}>
+          <torusGeometry args={[1.68, 0.09, 8, 28]} />
+          <meshStandardMaterial color="#4c5563" metalness={0.86} roughness={0.32} />
+        </mesh>
+        <mesh position={[0, 0.08, 0]} rotation={[Math.PI / 2, 0, 0]}>
+          <torusGeometry args={[3.85, 0.08, 8, 36]} />
+          <meshStandardMaterial color="#444d5a" metalness={0.84} roughness={0.34} />
+        </mesh>
+        {[0, 1, 2].map((ri) => {
+          const ang = (ri / 3) * Math.PI * 2 + Math.PI / 3;
+          return (
+            <mesh
+              key={`puck-rib-${ri}`}
+              position={[Math.cos(ang) * 2.75, 0.08, Math.sin(ang) * 2.75]}
+              rotation={[0, -ang, 0]}
+            >
+              <boxGeometry args={[2.15, 0.16, 0.24]} />
+              <meshStandardMaterial color="#3c4450" metalness={0.82} roughness={0.36} />
+            </mesh>
+          );
+        })}
 
         {rVacEngines.map((eng, idx) => (
           <group key={`rvac-${idx}`} position={[eng.x, -0.75, eng.z]}>
             <mesh castShadow>
-              <cylinderGeometry args={[0.42, 1.05, 1.75, 16, 1, true]} />
+              <cylinderGeometry args={[0.42, 1.05, 1.75, 22, 1, true]} />
               <meshStandardMaterial
                 color="#473d4f"
-                metalness={0.9}
-                roughness={0.26}
-                envMapIntensity={1.35}
+                metalness={0.92}
+                roughness={0.25}
+                envMapIntensity={1.4}
                 side={THREE.DoubleSide}
               />
             </mesh>
-            {/* Upper Turbopump & Powerhead Collar */}
-            <mesh position={[0, 0.74, 0]}>
-              <cylinderGeometry args={[0.48, 0.45, 0.3, 12]} />
-              <meshStandardMaterial color="#3c3948" metalness={0.86} roughness={0.3} />
+            {/* Subtle Heat-Tempered Blue-Steel Lower Radiative Nozzle Band */}
+            <mesh position={[0, -0.45, 0]}>
+              <cylinderGeometry args={[0.74, 1.045, 0.82, 22, 1, true]} />
+              <meshStandardMaterial
+                color="#4c5872"
+                metalness={0.92}
+                roughness={0.26}
+                transparent
+                opacity={0.42}
+                side={THREE.DoubleSide}
+              />
             </mesh>
+            {/* Upper Turbopump & Powerhead Collar + Twin Feedline Manifolds */}
+            <mesh position={[0, 0.74, 0]}>
+              <cylinderGeometry args={[0.5, 0.46, 0.34, 16]} />
+              <meshStandardMaterial color="#383645" metalness={0.88} roughness={0.3} />
+            </mesh>
+            {([-1, 1] as const).map((fs) => (
+              <mesh key={`rvac-feed-${fs}`} position={[fs * 0.44, 0.56, 0]}>
+                <cylinderGeometry args={[0.075, 0.075, 0.42, 8]} />
+                <meshStandardMaterial color={fs === 1 ? '#b2744a' : '#8d98a6'} metalness={0.9} roughness={0.24} />
+              </mesh>
+            ))}
             {/* Heat-tempered Copper-Bronze Regenerative Cooling Manifold Collar */}
             <mesh position={[0, 0.5, 0]}>
-              <cylinderGeometry args={[0.47, 0.56, 0.26, 14]} />
+              <cylinderGeometry args={[0.47, 0.56, 0.26, 18]} />
               <meshStandardMaterial
                 color="#cc7d46"
                 metalness={0.92}
                 roughness={0.22}
-                envMapIntensity={1.4}
+                envMapIntensity={1.45}
               />
             </mesh>
-            {/* 3 Circumferential Heat-Tempered Bronze/Violet Regenerative Cooling Ribs */}
-            <mesh position={[0, 0.14, 0]} rotation={[Math.PI / 2, 0, 0]}>
-              <torusGeometry args={[0.66, 0.032, 6, 16]} />
-              <meshStandardMaterial color="#a66c4c" metalness={0.9} roughness={0.24} envMapIntensity={1.35} />
+            {/* 4 Circumferential Heat-Tempered Bronze -> Blue -> Violet Regenerative Cooling Stiffener Ribs */}
+            <mesh position={[0, 0.22, 0]} rotation={[Math.PI / 2, 0, 0]}>
+              <torusGeometry args={[0.63, 0.032, 6, 22]} />
+              <meshStandardMaterial color="#b4754a" metalness={0.9} roughness={0.24} envMapIntensity={1.38} />
             </mesh>
-            <mesh position={[0, -0.26, 0]} rotation={[Math.PI / 2, 0, 0]}>
-              <torusGeometry args={[0.81, 0.03, 6, 16]} />
-              <meshStandardMaterial color="#835966" metalness={0.9} roughness={0.25} envMapIntensity={1.35} />
+            <mesh position={[0, -0.06, 0]} rotation={[Math.PI / 2, 0, 0]}>
+              <torusGeometry args={[0.74, 0.03, 6, 22]} />
+              <meshStandardMaterial color="#8d5e64" metalness={0.9} roughness={0.25} envMapIntensity={1.38} />
             </mesh>
-            <mesh position={[0, -0.62, 0]} rotation={[Math.PI / 2, 0, 0]}>
-              <torusGeometry args={[0.95, 0.028, 6, 16]} />
-              <meshStandardMaterial color="#6a506d" metalness={0.91} roughness={0.26} envMapIntensity={1.35} />
+            <mesh position={[0, -0.36, 0]} rotation={[Math.PI / 2, 0, 0]}>
+              <torusGeometry args={[0.85, 0.03, 6, 22]} />
+              <meshStandardMaterial color="#596985" metalness={0.91} roughness={0.25} envMapIntensity={1.38} />
+            </mesh>
+            <mesh position={[0, -0.64, 0]} rotation={[Math.PI / 2, 0, 0]}>
+              <torusGeometry args={[0.96, 0.028, 6, 22]} />
+              <meshStandardMaterial color="#6a506d" metalness={0.91} roughness={0.26} envMapIntensity={1.38} />
             </mesh>
             {/* Violet-Tempered Nozzle Exit Stiffening Lip */}
             <mesh position={[0, -0.87, 0]} rotation={[Math.PI / 2, 0, 0]}>
-              <torusGeometry args={[1.05, 0.028, 6, 16]} />
-              <meshStandardMaterial color="#5d4c68" metalness={0.92} roughness={0.24} envMapIntensity={1.35} />
+              <torusGeometry args={[1.05, 0.028, 6, 22]} />
+              <meshStandardMaterial color="#5d4c68" metalness={0.92} roughness={0.24} envMapIntensity={1.4} />
             </mesh>
             {ship.activeEngines >= 4 && ship.throttle > 0.02 && (
               <mesh position={[0, -0.65, 0]} rotation={[Math.PI / 2, 0, 0]}>
-                <circleGeometry args={[0.88, 12]} />
+                <circleGeometry args={[0.88, 16]} />
                 <meshBasicMaterial color={[2.5, 2.2, 3.4]} toneMapped={false} />
               </mesh>
             )}
@@ -1619,46 +1924,50 @@ export const StarshipUpperStage: React.FC<StarshipUpperStageProps> = ({
             rotation={[ship.gimbalRoll, 0, ship.gimbalPitch]}
           >
             <mesh castShadow>
-              <cylinderGeometry args={[0.28, 0.54, 1.15, 12, 1, true]} />
+              <cylinderGeometry args={[0.28, 0.54, 1.15, 16, 1, true]} />
               <meshStandardMaterial
                 color="#55495a"
-                metalness={0.91}
-                roughness={0.26}
-                envMapIntensity={1.35}
+                metalness={0.92}
+                roughness={0.25}
+                envMapIntensity={1.4}
                 side={THREE.DoubleSide}
               />
             </mesh>
-            {/* Upper Turbopump Collar */}
+            {/* Upper Turbopump Collar & TVC Hydraulic Gimbal Strut */}
             <mesh position={[0, 0.5, 0]}>
-              <cylinderGeometry args={[0.33, 0.31, 0.22, 10]} />
-              <meshStandardMaterial color="#3a3846" metalness={0.86} roughness={0.32} />
+              <cylinderGeometry args={[0.34, 0.31, 0.24, 12]} />
+              <meshStandardMaterial color="#383644" metalness={0.88} roughness={0.3} />
+            </mesh>
+            <mesh position={[0.28, 0.42, 0]} rotation={[0, 0, -0.22]}>
+              <cylinderGeometry args={[0.045, 0.045, 0.42, 8]} />
+              <meshStandardMaterial color="#dce4ec" metalness={0.94} roughness={0.14} />
             </mesh>
             {/* Heat-tempered Copper-Bronze Cooling Manifold Collar */}
             <mesh position={[0, 0.3, 0]}>
-              <cylinderGeometry args={[0.32, 0.37, 0.22, 12]} />
+              <cylinderGeometry args={[0.32, 0.37, 0.22, 14]} />
               <meshStandardMaterial
                 color="#cc7d46"
                 metalness={0.92}
                 roughness={0.22}
-                envMapIntensity={1.4}
+                envMapIntensity={1.45}
               />
             </mesh>
-            {/* Heat-Tempered Bronze-Violet Regenerative Cooling Ribs */}
+            {/* Heat-Tempered Bronze-Blue-Violet Regenerative Cooling Ribs */}
             <mesh position={[0, 0.02, 0]} rotation={[Math.PI / 2, 0, 0]}>
-              <torusGeometry args={[0.4, 0.025, 6, 12]} />
-              <meshStandardMaterial color="#a86c4d" metalness={0.9} roughness={0.24} envMapIntensity={1.35} />
+              <torusGeometry args={[0.4, 0.026, 6, 16]} />
+              <meshStandardMaterial color="#a86c4d" metalness={0.9} roughness={0.24} envMapIntensity={1.38} />
             </mesh>
             <mesh position={[0, -0.28, 0]} rotation={[Math.PI / 2, 0, 0]}>
-              <torusGeometry args={[0.47, 0.024, 6, 12]} />
-              <meshStandardMaterial color="#7d5868" metalness={0.9} roughness={0.26} envMapIntensity={1.35} />
+              <torusGeometry args={[0.47, 0.024, 6, 16]} />
+              <meshStandardMaterial color="#5c6c88" metalness={0.91} roughness={0.25} envMapIntensity={1.38} />
             </mesh>
             <mesh position={[0, -0.56, 0]} rotation={[Math.PI / 2, 0, 0]}>
-              <torusGeometry args={[0.54, 0.022, 6, 12]} />
-              <meshStandardMaterial color="#65506c" metalness={0.92} roughness={0.24} envMapIntensity={1.35} />
+              <torusGeometry args={[0.54, 0.024, 6, 16]} />
+              <meshStandardMaterial color="#65506c" metalness={0.92} roughness={0.24} envMapIntensity={1.4} />
             </mesh>
             {ship.activeEngines > 0 && ship.throttle > 0.02 && (
               <mesh position={[0, -0.35, 0]} rotation={[Math.PI / 2, 0, 0]}>
-                <circleGeometry args={[0.42, 10]} />
+                <circleGeometry args={[0.42, 12]} />
                 <meshBasicMaterial color={[2.8, 2.5, 3.2]} toneMapped={false} />
               </mesh>
             )}
