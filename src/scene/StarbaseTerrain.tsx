@@ -30,9 +30,10 @@ interface TerrainLightingPreset {
   waterShallow: [number, number, number];
   waterDeep: [number, number, number];
   nightFactor: number;
+  stormFactor: number;
 }
 
-const TERRAIN_LIGHTING_PRESETS: Record<TimeOfDay, TerrainLightingPreset> = {
+const TERRAIN_LIGHTING_PRESETS: Record<string, TerrainLightingPreset> = {
   // Ban ngày trong lành — Crisp Photographic Coastal Daylight (pure linear HDR -> AgX)
   dawn: {
     horizon: '#cfe7ff',
@@ -45,6 +46,7 @@ const TERRAIN_LIGHTING_PRESETS: Record<TimeOfDay, TerrainLightingPreset> = {
     waterShallow: [0.016, 0.18, 0.23],
     waterDeep: [0.003, 0.028, 0.092],
     nightFactor: 0.0,
+    stormFactor: 0.0,
   },
   // Hoàng hôn rực rỡ — Rich Dramatic Sunset (warm amber sun + deep cool-indigo shadow fill)
   golden: {
@@ -58,6 +60,7 @@ const TERRAIN_LIGHTING_PRESETS: Record<TimeOfDay, TerrainLightingPreset> = {
     waterShallow: [0.018, 0.095, 0.125],
     waterDeep: [0.003, 0.012, 0.042],
     nightFactor: 0.0,
+    stormFactor: 0.0,
   },
   // Ban đêm sáng trăng — Dark Moonlit Coastal Night (linear deep blue fill + dim cool moonlight)
   night: {
@@ -71,6 +74,21 @@ const TERRAIN_LIGHTING_PRESETS: Record<TimeOfDay, TerrainLightingPreset> = {
     waterShallow: [0.003, 0.012, 0.028],
     waterDeep: [0.001, 0.004, 0.012],
     nightFactor: 1.0,
+    stormFactor: 0.0,
+  },
+  // Giông bão ven biển — Rain-Soaked Coastal Storm (seamless #435060 horizon, wet pad & choppy slate Gulf)
+  storm: {
+    horizon: '#435060',
+    skyMid: '#2a3646',
+    skyZenith: '#182230',
+    sunDir: [200, 140, 150],
+    sunLight: [0.34, 0.40, 0.48],
+    skyFill: [0.065, 0.088, 0.125],
+    glint: [0.55, 0.66, 0.80],
+    waterShallow: [0.008, 0.052, 0.062],
+    waterDeep: [0.002, 0.011, 0.024],
+    nightFactor: 0.0,
+    stormFactor: 1.0,
   },
 };
 
@@ -246,7 +264,9 @@ const TERRAIN_FRAGMENT_SHADER = `
   uniform float uTime;
   uniform float uAtmosphere;
   uniform float uScorch;
+  uniform float uFireGlow;
   uniform float uNightFactor;
+  uniform float uStormFactor;
   uniform vec3 uHorizonColor;
   uniform vec3 uSkyMidColor;
   uniform vec3 uSkyZenithColor;
@@ -413,6 +433,41 @@ const TERRAIN_FRAGMENT_SHADER = `
   vec2 hash22(vec2 p) {
     p = vec2(dot(p, vec2(127.1, 311.7)), dot(p, vec2(269.5, 183.3)));
     return fract(sin(p) * 43758.5453);
+  }
+
+  // Fast Zero-NaN dual-layer expanding concentric raindrop ripples on flooded concrete puddles
+  vec2 evalRainRipples(vec2 p, float t) {
+    vec2 grad = vec2(0.0);
+
+    // Grid 1: primary raindrop impacts
+    vec2 uv1 = p * 0.55;
+    vec2 cell1 = floor(uv1);
+    vec2 f1 = fract(uv1);
+    vec2 h1 = hash22(cell1);
+    vec2 c1 = vec2(0.22) + h1 * 0.56;
+    float ph1 = fract(t * 1.15 + h1.x * 1.7 + h1.y * 0.9);
+    vec2 diff1 = f1 - c1;
+    float d1 = length(diff1);
+    vec2 dir1 = d1 > 1e-4 ? diff1 / d1 : vec2(0.0);
+    float env1 = exp(-d1 * 6.5) * (1.0 - ph1) * smoothstep(0.0, 0.08, ph1);
+    float wave1 = sin((d1 - ph1 * 0.72) * 32.0) * smoothstep(0.48, 0.06, d1);
+    grad += dir1 * wave1 * env1;
+
+    // Grid 2: staggered offset layer for organic overlapping raindrop rings
+    vec2 uv2 = p * 0.74 + vec2(0.53, 0.37);
+    vec2 cell2 = floor(uv2);
+    vec2 f2 = fract(uv2);
+    vec2 h2 = hash22(cell2 + vec2(17.3, 31.7));
+    vec2 c2 = vec2(0.22) + h2 * 0.56;
+    float ph2 = fract(t * 1.32 + h2.y * 1.9 + h2.x * 0.7 + 0.41);
+    vec2 diff2 = f2 - c2;
+    float d2 = length(diff2);
+    vec2 dir2 = d2 > 1e-4 ? diff2 / d2 : vec2(0.0);
+    float env2 = exp(-d2 * 6.5) * (1.0 - ph2) * smoothstep(0.0, 0.08, ph2);
+    float wave2 = sin((d2 - ph2 * 0.72) * 32.0) * smoothstep(0.48, 0.06, d2);
+    grad += dir2 * wave2 * env2 * 0.85;
+
+    return grad;
   }
 
   // Cellular Voronoi lacy sea-foam web (0 inside bubbles, 1 along foam filaments)
@@ -667,6 +722,23 @@ const TERRAIN_FRAGMENT_SHADER = `
         roughness = mix(roughness, 0.14, wetSand);
       }
 
+      // Saigon-Drive Storm Wetness: Damp Concrete (roughness 0.34) vs. Flooded Mirror Puddles (roughness 0.04)
+      float wetConcreteMask = clamp(padApronMask + prodSiteMask * 0.85 + roadMask, 0.0, 1.0) * uStormFactor;
+      float puddleMask = 0.0;
+      if (uStormFactor > 0.01) {
+        puddleMask = smoothstep(0.42, 0.56, nMacro.r * 0.55 + nMid.g * 0.45) * wetConcreteMask;
+        // Desaturate & cool-tint coastal marsh/sand slightly to harmonize with overcast slate storm sky
+        float landLuma = dot(albedo, vec3(0.299, 0.587, 0.114));
+        vec3 stormyLandTint = vec3(landLuma) * vec3(0.84, 0.90, 0.98);
+        albedo = mix(albedo, stormyLandTint, uStormFactor * (1.0 - concreteNeed) * 0.44);
+        albedo *= mix(1.0, 0.76, uStormFactor * (1.0 - concreteNeed));
+        albedo *= mix(1.0, 0.68, uStormFactor * concreteNeed);
+        albedo *= mix(1.0, 0.74, puddleMask);
+        roughness = mix(roughness, roughness * 0.68, uStormFactor * (1.0 - concreteNeed));
+        float stormConcreteRough = mix(0.32, 0.04, puddleMask);
+        roughness = mix(roughness, stormConcreteRough, wetConcreteMask);
+      }
+
       // ---- 1D. Combine Macro Dune Relief Slope + Blended Tangent-Space PBR Normal ----
       vec2 gradM = (nMacro.ba * 2.0 - 1.0);
       vec2 gradF = (nMid.ba * 2.0 - 1.0);
@@ -674,7 +746,7 @@ const TERRAIN_FRAGMENT_SHADER = `
       float flatEngineered = clamp(engineeredZone + lagoonMask + wetSand * 0.85, 0.0, 1.0);
       vec2 macroSlope = (gradM * 0.65 + gradF * 0.35) * reliefStrength * (1.0 - flatEngineered * 0.94);
 
-      float pbrBumpStrength = mix(0.88, 0.22, wetSand) * (1.0 - lagoonMask * 0.95);
+      float pbrBumpStrength = mix(0.88, 0.22, wetSand) * (1.0 - lagoonMask * 0.95) * (1.0 - puddleMask * 0.92);
       vec3 finalNormal = safeNorm(vec3(
         -macroSlope.x + texNormal.x * pbrBumpStrength,
         max(texNormal.y, 0.25),
@@ -695,7 +767,7 @@ const TERRAIN_FRAGMENT_SHADER = `
       float wrapNdotL = max((dot(finalNormal, sunDir) + 0.12) / 1.12, 0.0);
       vec3 diffuseLight = uSunLightColor * (NdotL * 0.82 + wrapNdotL * 0.22) * (0.45 + 0.55 * ao);
 
-      vec3 landLinear = albedo * (ambientLight + diffuseLight) + specGGX * mix(0.55, 1.15, wetSand);
+      vec3 landLinear = albedo * (ambientLight + diffuseLight) + specGGX * mix(0.55, 1.15, max(wetSand, puddleMask));
 
       // Warm sodium / industrial LED floodlight pools on Stage 0, Production Site & Highway 4 at Night
       if (uNightFactor > 0.05) {
@@ -710,20 +782,65 @@ const TERRAIN_FRAGMENT_SHADER = `
         landLinear += albedo * floodCol * uNightFactor;
       }
 
-      // Glowing thermal ember core right beneath the OLM blast ring during ignition
+      // Glowing thermal ember core + live 33-Raptor orange firelight bounce across Stage 0 apron
       float emberCore = (1.0 - smoothstep(2.0, 16.5, dist)) * (0.6 + 0.4 * fineNoise) * uScorch;
       landLinear += vec3(1.45, 0.30, 0.04) * emberCore * 0.72;
+      if (uFireGlow > 0.01) {
+        float fireApronR = dist / 52.0;
+        float fireApronPool = exp(-(fireApronR * fireApronR)) * uFireGlow;
+        float wetBoost = 1.0 + wetConcreteMask * 0.75;
+        landLinear += albedo * vec3(2.4, 0.95, 0.26) * fireApronPool * 0.78 * wetBoost;
+      }
 
       // Pure linear HDR output (native AgX tone mapping + sRGB encode applied at fragment end)
       landCol = landLinear;
 
-      // Glossy Wet-Sand Schlick Fresnel Sky Reflection (smooth wet film right along the surf)
-      if (wetSand > 0.005) {
+      // Glossy Wet-Sand & Damp Concrete Film Schlick Fresnel Sky Reflection
+      float dampConcreteMask = wetConcreteMask * (1.0 - puddleMask);
+      float wetFilmMask = clamp(max(wetSand, dampConcreteMask * 0.42), 0.0, 1.0);
+      if (wetFilmMask > 0.005) {
         vec3 wetNormal = safeNorm(mix(vec3(0.0, 1.0, 0.0), finalNormal, 0.32));
         float wetNdotV = max(dot(wetNormal, viewDir), 0.0);
-        float wetFresnel = 0.03 + 0.97 * pow(max(1.0 - wetNdotV, 0.0), 4.6);
+        float wetOneMinus = max(1.0 - wetNdotV, 0.0);
+        float wetFresnel = 0.03 + 0.97 * pow(wetOneMinus, 4.6);
         vec3 wetRefl = sampleSkyReflection(reflect(-viewDir, wetNormal), sunDir);
-        landCol = mix(landCol, wetRefl, wetSand * clamp(wetFresnel * 0.80, 0.0, 0.84));
+        landCol = mix(landCol, wetRefl, wetFilmMask * clamp(wetFresnel * 0.78, 0.0, 0.82));
+      }
+
+      // Saigon-Drive Flooded Concrete Puddles: Live Concentric Raindrop Ripples + Crisp Schlick Fresnel Reflections
+      if (puddleMask > 0.005) {
+        float rippleDistFade = 1.0 - smoothstep(140.0, 280.0, dist);
+        vec2 rippleGrad = rippleDistFade > 0.005 ? evalRainRipples(p, uTime) * 0.16 * rippleDistFade : vec2(0.0);
+        vec3 puddleNormal = safeNorm(vec3(-rippleGrad.x, 1.0, -rippleGrad.y));
+
+        float pNdotV = max(dot(puddleNormal, viewDir), 0.0);
+        float pOm = max(1.0 - pNdotV, 0.0);
+        float pOm2 = pOm * pOm;
+        float puddleFresnel = 0.04 + 0.96 * (pOm2 * pOm2 * pOm);
+
+        vec3 puddleRefl = sampleSkyReflection(reflect(-viewDir, puddleNormal), sunDir);
+        // Specular sparkle catching the expanding raindrop wave crests
+        vec3 rippleSpec = evalGGXSpecular(puddleNormal, viewDir, sunDir, 0.055, vec3(0.04)) * uGlintColor * 0.95;
+        puddleRefl += min(rippleSpec, vec3(2.4));
+
+        // Warm tower floodlight & production site reflections shimmering on wet concrete puddles
+        float s0R = dist / 58.0;
+        float towerLampRefl = exp(-(s0R * s0R)) * (0.62 + 0.38 * clamp(length(rippleGrad) * 6.0, 0.0, 1.0));
+        vec2 prodR = (p - vec2(-165.0, -110.0)) / 56.0;
+        float prodLampRefl = exp(-dot(prodR, prodR)) * 0.55;
+        puddleRefl += vec3(0.95, 0.66, 0.34) * towerLampRefl * 0.40
+          + vec3(0.58, 0.72, 0.92) * prodLampRefl * 0.28;
+
+        // Fiery orange reflection in flooded Stage 0 puddles when 33 Raptor engines ignite
+        float activeFire = max(uScorch * 0.55, uFireGlow);
+        if (activeFire > 0.01) {
+          float fireR = dist / 64.0;
+          float fireReflMask = exp(-(fireR * fireR)) * activeFire;
+          float ripSparkle = 0.75 + 0.55 * clamp(length(rippleGrad) * 6.0, 0.0, 1.0);
+          puddleRefl += vec3(3.1, 0.92, 0.18) * (fireReflMask * 1.15 * ripSparkle + emberCore * 0.95);
+        }
+
+        landCol = mix(landCol, puddleRefl, puddleMask * clamp(0.32 + puddleFresnel * 0.64, 0.0, 0.95));
       }
 
       // Realistic Dark Coastal Olive-Blue Inland Tidal Lagoons (Nyquist-damped ripples + physical Fresnel)
@@ -763,8 +880,10 @@ const TERRAIN_FRAGMENT_SHADER = `
       float shoalAtten = smoothstep(0.0, 28.0, signedShore);
       float distWaveFade = 1.0 - smoothstep(800.0, 5800.0, dist) * 0.68;
 
-      // 2A. 4-Octave Analytic Trochoidal Gerstner Wave Normals (individually Nyquist-filtered)
-      vec3 gerstner = evalGerstnerWaves(p, uTime, 0.35 + 0.65 * shoalAtten, pxFootprint, dist);
+      // 2A. 4-Octave Analytic Trochoidal Gerstner Wave Normals (choppier & faster in coastal storm)
+      float stormWaveSpeed = 1.0 + uStormFactor * 0.42;
+      float stormChopBoost = 1.0 + uStormFactor * 0.58;
+      vec3 gerstner = evalGerstnerWaves(p, uTime * stormWaveSpeed, 0.35 + 0.65 * shoalAtten, pxFootprint, dist);
 
       // 2B. Rotated Mid-Frequency Noise Swell + Nyquist-Filtered Fine Capillary Ripple Normals
       mat2 swellRot = mat2(0.866, -0.500, 0.500, 0.866);
@@ -785,7 +904,7 @@ const TERRAIN_FRAGMENT_SHADER = `
 
       float waveHeight = gerstner.z * 0.52 + w1.r * 0.32 + w2.g * 0.16;
       vec2 noiseGrad = ((w1.ba * 2.0 - 1.0) * 0.55 * nyqW1 + (w2.ba * 2.0 - 1.0) * 0.45 * nyqW2) * 0.38;
-      vec2 totalSlope = (gerstner.xy * 0.85 + noiseGrad) * distWaveFade + capGrad;
+      vec2 totalSlope = (gerstner.xy * 0.85 + noiseGrad) * stormChopBoost * distWaveFade + capGrad;
       vec3 waveNormal = safeNorm(vec3(-totalSlope.x, 1.0, -totalSlope.y));
 
       // 2C. Beer-Lambert Coastal Depth Absorption (Sandy Turquoise-Teal -> Gulf Emerald -> Deep Navy)
@@ -809,11 +928,11 @@ const TERRAIN_FRAGMENT_SHADER = `
       vec3 sssCol = vec3(0.03, 0.28, 0.26) * uSunLightColor * sssDir * crestThin * 0.75;
       waterLinear += sssCol;
 
-      // Subtle offshore wind-blown whitecap foam flecks on steepest Gerstner crests
-      float offshoreCrest = smoothstep(0.76, 0.94, waveHeight) * smoothstep(22.0, 95.0, signedShore) * (1.0 - horizonFade) * nyqW2;
+      // Subtle offshore wind-blown whitecap foam flecks on steepest Gerstner crests (stronger in storm)
+      float offshoreCrest = smoothstep(mix(0.76, 0.66, uStormFactor), 0.94, waveHeight) * smoothstep(22.0, 95.0, signedShore) * (1.0 - horizonFade) * nyqW2;
       float whitecapNoise = smoothstep(0.42, 0.78, w2.r * 0.6 + w1.g * 0.4);
       vec3 foamLitLinear = vec3(0.78, 0.80, 0.82) * (uSkyFillColor * 0.65 + uSunLightColor * 0.68);
-      waterLinear = mix(waterLinear, foamLitLinear, offshoreCrest * whitecapNoise * 0.34);
+      waterLinear = mix(waterLinear, foamLitLinear, offshoreCrest * whitecapNoise * mix(0.34, 0.62, uStormFactor));
 
       // 2D. Schlick Fresnel Sky Reflection in pure linear HDR (grazing angles melt seamlessly into horizon sky!)
       float NdotV = max(dot(waveNormal, viewDir), 0.0);
@@ -909,9 +1028,12 @@ const TERRAIN_FRAGMENT_SHADER = `
     float lowSun = 1.0 - smoothstep(0.18, 0.45, sunDir.y);
     vec3 horizonTarget = uHorizonColor;
     if (uNightFactor < 0.5) {
-      horizonTarget += uGlintColor * 0.14 * pow(azimDot, 3.0) * (0.25 + 0.45 * lowSun);
+      horizonTarget += uGlintColor * 0.14 * pow(azimDot, 3.0) * (0.25 + 0.45 * lowSun) * (1.0 - uStormFactor * 0.85);
     }
-    vec3 dayCol = mix(surfaceCol, horizonTarget, horizonFade);
+    // Soft distant rain-haze blend in Storm mode so wetlands & ocean melt seamlessly into stormy sky
+    float stormHaze = smoothstep(240.0, 1750.0, dist) * 0.88 * uStormFactor;
+    float finalHorizonFade = clamp(max(horizonFade, stormHaze), 0.0, 1.0);
+    vec3 dayCol = mix(surfaceCol, horizonTarget, finalHorizonFade);
 
     vec3 finalCol = clamp(dayCol * uAtmosphere, vec3(0.0), vec3(16.0));
     float alpha = smoothstep(0.06, 0.22, uAtmosphere);
@@ -1339,9 +1461,12 @@ export const StarbaseTerrain: React.FC<StarbaseTerrainProps> = ({
   const scatterMeshRef = useRef<THREE.InstancedMesh>(null);
   const scorchRef = useRef(0);
 
-  const lightingPreset = TERRAIN_LIGHTING_PRESETS[timeOfDay] ?? TERRAIN_LIGHTING_PRESETS.golden;
-  const isNight = timeOfDay === 'night';
-  const isDawn = timeOfDay === 'dawn';
+  const lightingPreset = TERRAIN_LIGHTING_PRESETS[timeOfDay as string] ?? TERRAIN_LIGHTING_PRESETS.golden;
+  const isNight = (timeOfDay as string) === 'night';
+  const isDawn = (timeOfDay as string) === 'dawn';
+  const isStorm = (timeOfDay as string) === 'storm';
+  const isStormRef = useRef(isStorm);
+  isStormRef.current = isStorm;
 
   const terrainDiskGeom = useMemo(() => createCoastalDiskGeometry(11000, 120, 56), []);
 
@@ -1451,7 +1576,9 @@ export const StarbaseTerrain: React.FC<StarbaseTerrainProps> = ({
       uTime: { value: 0 },
       uAtmosphere: { value: 1.0 },
       uScorch: { value: 0.0 },
+      uFireGlow: { value: 0.0 },
       uNightFactor: { value: lightingPreset.nightFactor },
+      uStormFactor: { value: lightingPreset.stormFactor },
       uHorizonColor: { value: new THREE.Color(lightingPreset.horizon) },
       uSkyMidColor: { value: new THREE.Color(lightingPreset.skyMid) },
       uSkyZenithColor: { value: new THREE.Color(lightingPreset.skyZenith) },
@@ -1564,11 +1691,11 @@ export const StarbaseTerrain: React.FC<StarbaseTerrainProps> = ({
       loadedTextures.push(slabArm, detailArm);
       concreteSlabMat.roughnessMap = slabArm;
       concreteSlabMat.aoMap = slabArm;
-      concreteSlabMat.roughness = 1.0;
+      concreteSlabMat.roughness = isStormRef.current ? 0.2 : 1.0;
       concreteSlabMat.needsUpdate = true;
       concreteDetailMat.roughnessMap = detailArm;
       concreteDetailMat.aoMap = detailArm;
-      concreteDetailMat.roughness = 1.0;
+      concreteDetailMat.roughness = isStormRef.current ? 0.2 : 1.0;
       concreteDetailMat.needsUpdate = true;
     });
 
@@ -1719,6 +1846,16 @@ export const StarbaseTerrain: React.FC<StarbaseTerrainProps> = ({
 
   const atm = THREE.MathUtils.clamp(snapshot.atmosphereFactor, 0, 1);
 
+  // Darken & wet-gloss raised Stage 0 OLM concrete slabs in Storm mode to match rain-slicked apron
+  useEffect(() => {
+    concreteSlabMat.color.set(isStorm ? '#6b747e' : '#e5e2da');
+    concreteSlabMat.roughness = isStorm ? 0.20 : concreteSlabMat.roughnessMap ? 1.0 : 0.92;
+    concreteSlabMat.envMapIntensity = isStorm ? 1.35 : 1.0;
+    concreteDetailMat.color.set(isStorm ? '#6b747e' : '#dbd8cf');
+    concreteDetailMat.roughness = isStorm ? 0.20 : concreteDetailMat.roughnessMap ? 1.0 : 0.9;
+    concreteDetailMat.envMapIntensity = isStorm ? 1.35 : 1.0;
+  }, [isStorm, concreteSlabMat, concreteDetailMat]);
+
   useFrame(({ clock }, delta) => {
     const t = clock.getElapsedTime();
     const dt = Math.min(delta, 0.05);
@@ -1747,7 +1884,9 @@ export const StarbaseTerrain: React.FC<StarbaseTerrainProps> = ({
       u.uTime.value = t;
       u.uAtmosphere.value = atm;
       u.uScorch.value = scorchRef.current;
+      u.uFireGlow.value = snapshot.hasLaunched ? THREE.MathUtils.clamp(padHeatInput * 1.15, 0, 1.2) : 0.0;
       u.uNightFactor.value = lightingPreset.nightFactor;
+      u.uStormFactor.value = lightingPreset.stormFactor;
       u.uHorizonColor.value.set(lightingPreset.horizon);
       u.uSkyMidColor.value.set(lightingPreset.skyMid);
       u.uSkyZenithColor.value.set(lightingPreset.skyZenith);
@@ -1814,8 +1953,8 @@ export const StarbaseTerrain: React.FC<StarbaseTerrainProps> = ({
   rayleighFrontMat.uniforms.uOpacity.value = earthOpacity;
   rayleighBackMat.uniforms.uOpacity.value = earthOpacity;
 
-  const megaBayGlow = isNight ? 2.6 : isDawn ? 0.08 : 0.55;
-  const towerLampGlow = isNight ? 3.4 : isDawn ? 0.10 : 0.85;
+  const megaBayGlow = isNight ? 2.6 : isStorm ? 1.15 : isDawn ? 0.08 : 0.55;
+  const towerLampGlow = isNight ? 3.4 : isStorm ? 1.45 : isDawn ? 0.10 : 0.85;
 
   return (
     <group>

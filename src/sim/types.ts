@@ -25,7 +25,9 @@ export interface FailureInjection {
 
 export type ActiveFocusVehicle = 'STACK' | 'BOOSTER' | 'SHIP';
 
-export type TimeOfDay = 'dawn' | 'golden' | 'night';
+export type TimeOfDay = 'dawn' | 'golden' | 'night' | 'storm';
+
+export type StormLaunchOutcome = 'auto' | 'ascent_explosion' | 'off_nominal_orbit';
 
 export type CameraMode =
   | 'overview'
@@ -93,6 +95,8 @@ export interface SimParams {
   manualGimbalZ: number;
   manualArmClamp: number;
   failures: FailureInjection;
+  stormWeather: boolean;
+  stormLaunchOutcome: StormLaunchOutcome;
 }
 
 export interface VisualOptions {
@@ -136,6 +140,9 @@ export interface StarlinkSatState {
   pos: Vec3;
   vel: Vec3;
   panelOpen: number; // 0..1 solar array deployment
+  slideProgress: number; // 0 = inside Pez bay at x=-2.35, 1 = cleared Pez slot at x=-4.70
+  ionThrust: number; // 0 = off, 1 = Hall-effect Argon ion thruster fully active
+  deployAge: number; // seconds since this satellite began sliding out of the Pez bay
 }
 
 export interface VehicleKinematics {
@@ -158,6 +165,7 @@ export interface VehicleKinematics {
 export interface SimSnapshot {
   time: number;
   phase: MissionPhase;
+  phaseTime?: number;
   phaseProgress: number; // 0..1 within current phase
   focusVehicle: ActiveFocusVehicle;
   isRunning: boolean;
@@ -167,7 +175,7 @@ export interface SimSnapshot {
   displayAltitudeKm: number;
   displaySpeedKmh: number;
   machNumber: number;
-  countdownSec: number; // -15..0 during PAD_IGNITION
+  countdownSec: number; // -6..0 during PAD_IGNITION
   gForce: number; // felt acceleration in Gs
   atmosphereFactor: number; // 1 = sea level Boca Chica, 0 = deep space
 
@@ -194,6 +202,11 @@ export interface SimSnapshot {
   restackStage: RestackStage;
   rcsVentIntensity: number; // 0..1 white cold-gas vent puffs after catch
   carriageY: number;
+  chopsticksYawRad: number;
+  spmt1Pos: Vec3;
+  spmt1Visible: boolean;
+  spmt2Pos: Vec3;
+  spmt2Visible: boolean;
   armGapZ: number;
   clampProgress: number; // 0..1
   shockCompressionY: number;
@@ -222,6 +235,8 @@ export interface SimSnapshot {
   offshoreImpactTime: number;
   boosterCaught: boolean;
   shipCaught: boolean;
+  stormOrbitHold: boolean;
+  stormOutcomeActive: 'none' | 'ascent_explosion' | 'off_nominal_orbit';
 
   // History
   trajectory: Vec3[];
@@ -242,7 +257,7 @@ export const MISSION_PHASES: PhaseMeta[] = [
   {
     id: 'PAD_IGNITION',
     order: 1,
-    shortLabel: 'Đếm ngược T-15s',
+    shortLabel: 'Đếm ngược T-6s',
     title: 'Phun nước Deluge, rút cần QD và đánh lửa 33 động cơ',
     subtitle: 'Bệ phóng Starbase Texas',
     startTime: 0,
@@ -373,6 +388,8 @@ export const DEFAULT_PARAMS: SimParams = {
     crosswind80: false,
     stuckGridFin: false,
   },
+  stormWeather: false,
+  stormLaunchOutcome: 'auto',
 };
 
 export const SCENARIO_PRESETS: Record<

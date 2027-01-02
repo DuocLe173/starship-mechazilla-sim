@@ -13,9 +13,12 @@ import {
   Html,
   OrbitControls,
 } from '@react-three/drei';
-import { EffectComposer, Bloom } from '@react-three/postprocessing';
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import {
+  getRealPBRTextures,
+  getSolarArrayTextures,
+} from '../scene/pbrTextures';
 import {
   X,
   RotateCw,
@@ -59,6 +62,17 @@ export interface ComponentInspectorModalProps {
 }
 
 type RenderMode = 'solid' | 'xray' | 'wireframe';
+type PartCategory = 'booster' | 'ship' | 'stage0';
+
+const PART_CATEGORIES: Array<{
+  id: 'all' | PartCategory;
+  label: string;
+}> = [
+  { id: 'all', label: 'Tất cả (16)' },
+  { id: 'booster', label: 'Tầng đẩy' },
+  { id: 'ship', label: 'Tàu Starship' },
+  { id: 'stage0', label: 'Tháp Stage 0' },
+];
 
 interface HotspotItem {
   id: string;
@@ -70,6 +84,7 @@ interface HotspotItem {
 
 interface PartSpec {
   id: InspectablePartId;
+  category: PartCategory;
   name: string;
   shortTag: string;
   icon: React.FC<{ className?: string }>;
@@ -84,6 +99,7 @@ interface PartSpec {
 const PART_SPECS: PartSpec[] = [
   {
     id: 'raptor33',
+    category: 'booster',
     name: 'Cụm 33 động cơ Raptor',
     shortTag: 'Tầng đẩy Super Heavy',
     icon: Flame,
@@ -128,6 +144,7 @@ const PART_SPECS: PartSpec[] = [
   },
   {
     id: 'holddown20',
+    category: 'stage0',
     name: 'Bệ phóng và 20 ngàm kẹp',
     shortTag: 'Bệ phóng Starbase',
     icon: Anchor,
@@ -172,6 +189,7 @@ const PART_SPECS: PartSpec[] = [
   },
   {
     id: 'hotstage',
+    category: 'booster',
     name: 'Vành thoát lửa tách tầng nóng',
     shortTag: 'Khớp nối liên tầng',
     icon: Layers,
@@ -215,6 +233,7 @@ const PART_SPECS: PartSpec[] = [
   },
   {
     id: 'gridfins',
+    category: 'booster',
     name: '4 cánh lưới thép không gỉ',
     shortTag: 'Khí động tầng đẩy',
     icon: Grid,
@@ -259,6 +278,7 @@ const PART_SPECS: PartSpec[] = [
   },
   {
     id: 'fueltanks',
+    category: 'booster',
     name: 'Bồn nhiên liệu LOX và Methane',
     shortTag: 'Kết cấu thân thép',
     icon: Cylinder,
@@ -303,6 +323,7 @@ const PART_SPECS: PartSpec[] = [
   },
   {
     id: 'chopsticks',
+    category: 'stage0',
     name: 'Cánh tay gắp và chốt đỡ',
     shortTag: 'Tháp Mechazilla 146 m',
     icon: Crosshair,
@@ -347,52 +368,56 @@ const PART_SPECS: PartSpec[] = [
   },
   {
     id: 'pez_starlink',
-    name: 'Khoang thả vệ tinh Starlink',
+    category: 'ship',
+    name: 'Khoang thả vệ tinh Starlink V3',
     shortTag: 'Khoang tải trọng Starship',
     icon: Satellite,
-    mechLabel: 'Mở cửa khoang và đẩy vệ tinh',
+    mechLabel: 'Mở cửa khoang, đẩy vệ tinh và bung cánh pin 3 đoạn',
     formatMechReadout: (v) =>
-      v < 0.35
-        ? `Mở cửa ${Math.round((v / 0.35) * 100)}%`
-        : `Đẩy vệ tinh · Mở cánh pin ${Math.round(((v - 0.35) / 0.65) * 100)}%`,
-    role: 'Chứa và triển khai chuỗi vệ tinh Starlink xếp phẳng lên quỹ đạo Trái Đất tầm thấp mà không cần tách bỏ vỏ mũi khí động.',
+      v < 0.3
+        ? `Mở cửa ${Math.round((v / 0.3) * 100)}%`
+        : v < 0.55
+          ? `Trượt đẩy vệ tinh ${Math.round(((v - 0.3) / 0.25) * 100)}%`
+          : `Bung 2 cánh pin 3 đoạn ${Math.round(((v - 0.48) / 0.52) * 100)}%`,
+    role: 'Chứa và triển khai chuỗi vệ tinh Starlink V3 xếp phẳng lên quỹ đạo Trái Đất tầm thấp qua khe trượt cơ khí mà không cần tách bỏ vỏ mũi khí động.',
     specs: [
-      { label: 'Cơ chế cửa khoang', value: 'Khe trượt hẹp giữ độ cứng thân tàu' },
-      { label: 'Cách xếp vệ tinh', value: 'Xếp chồng dạng tấm phẳng' },
-      { label: 'Truyền dữ liệu quỹ đạo', value: 'Liên kết laser giữa các vệ tinh' },
-      { label: 'Tái sử dụng thân vỏ', value: 'Đóng kín cửa trước khi tái nhập' },
+      { label: 'Cơ chế cửa khoang', value: 'Khe trượt Pez giữ độ cứng vỏ' },
+      { label: 'Cấu hình cánh pin', value: '2 cánh gấp 3 đoạn tế bào silicon' },
+      { label: 'Truyền dữ liệu quang', value: '2 đầu liên kết laser vỏ vàng' },
+      { label: 'Đẩy quỹ đạo', value: 'Động cơ ion Argon hiệu ứng Hall' },
     ],
     principle:
-      'Cửa trượt mở khe ngang vừa khít tiết diện vệ tinh để giữ nguyên độ cứng kết cấu mũi tàu khi tái nhập. Cơ cấu đẩy triển khai tuần tự từng vệ tinh trước khi cánh pin mặt trời tự bung mở.',
+      'Cửa trượt mở khe ngang vừa khít tiết diện vệ tinh để giữ nguyên độ cứng kết cấu mũi tàu khi tái nhập. Cụm trượt dẫn hướng đẩy tuần tự từng vệ tinh Starlink V3 ra ngoài trước khi 2 cánh pin mặt trời 3 đoạn tự bung mở.',
     hotspots: [
       {
         id: 'pz-1',
         num: 1,
         position: [1.35, 1.05, 0.45],
-        title: 'Cửa trượt khe hẹp',
+        title: 'Cửa trượt khe hẹp và ray dẫn hướng',
         detail:
-          'Mở khe ngang vừa tiết diện vệ tinh để giữ nguyên độ cứng kết cấu mũi tàu khi tái nhập.',
+          'Mở khe ngang vừa tiết diện vệ tinh kết hợp cặp ray thép dẫn hướng con trượt đẩy ra ngoài.',
       },
       {
         id: 'pz-2',
         num: 2,
-        position: [-0.5, -0.45, 0.95],
-        title: 'Chồng vệ tinh dạng phẳng',
+        position: [-0.55, -0.35, 0.95],
+        title: 'Khung chứa và chồng vệ tinh V3',
         detail:
-          'Tối ưu mật độ thể tích khoang tải trọng cho các lô vệ tinh Starlink thế hệ mới.',
+          'Tối ưu mật độ thể tích khoang tải trọng cho các lô vệ tinh Starlink V3 dạng tấm phẳng.',
       },
       {
         id: 'pz-3',
         num: 3,
-        position: [1.5, 0.65, 1.2],
-        title: 'Cánh pin mặt trời tự bung',
+        position: [1.55, 0.62, 1.25],
+        title: 'Cánh pin 3 đoạn và cụm laser quang',
         detail:
-          'Triển khai sau khi tách khỏi tàu để cấp nguồn cho hệ thống thu phát và liên kết laser.',
+          'Hai cánh pin silicon đơn tinh thể bung đối xứng cấp nguồn cho mảng pha và liên kết laser.',
       },
     ],
   },
   {
     id: 'heatshield',
+    category: 'ship',
     name: '18.000 gạch chắn nhiệt lục giác',
     shortTag: 'Bảo vệ tái nhập khí quyển',
     icon: Shield,
@@ -437,6 +462,7 @@ const PART_SPECS: PartSpec[] = [
   },
   {
     id: 'flaps4',
+    category: 'ship',
     name: '4 cánh tà khí động Starship',
     shortTag: 'Lượn bụng và lật hạ cánh',
     icon: Wind,
@@ -481,6 +507,7 @@ const PART_SPECS: PartSpec[] = [
   },
   {
     id: 'raptor_vac',
+    category: 'ship',
     name: 'Cụm 6 động cơ tàu Starship',
     shortTag: '3 chân không và 3 khí quyển',
     icon: Sparkles,
@@ -525,6 +552,7 @@ const PART_SPECS: PartSpec[] = [
   },
   {
     id: 'header_tanks',
+    category: 'ship',
     name: 'Bình nhiên liệu đỉnh mũi',
     shortTag: 'Khoang mũi Starship',
     icon: Gauge,
@@ -569,6 +597,7 @@ const PART_SPECS: PartSpec[] = [
   },
   {
     id: 'deluge_plate',
+    category: 'stage0',
     name: 'Tấm thép phun nước chống sốc âm',
     shortTag: 'Bệ phóng Starbase',
     icon: Droplets,
@@ -613,6 +642,7 @@ const PART_SPECS: PartSpec[] = [
   },
   {
     id: 'qd_arm',
+    category: 'stage0',
     name: 'Cánh tay tiếp nhiên liệu nhanh',
     shortTag: 'Tháp Mechazilla 146 m',
     icon: Cable,
@@ -657,6 +687,7 @@ const PART_SPECS: PartSpec[] = [
   },
   {
     id: 'drawworks',
+    category: 'stage0',
     name: 'Hệ thống tời cáp và ròng rọc',
     shortTag: 'Tháp Mechazilla 146 m',
     icon: Cog,
@@ -701,6 +732,7 @@ const PART_SPECS: PartSpec[] = [
   },
   {
     id: 'flap_actuators',
+    category: 'ship',
     name: 'Truyền động điện cánh lướt',
     shortTag: 'Khí động tàu Starship',
     icon: Cpu,
@@ -745,6 +777,7 @@ const PART_SPECS: PartSpec[] = [
   },
   {
     id: 'avionics_starlink',
+    category: 'ship',
     name: 'Khoang điện tử bay và ăng-ten',
     shortTag: 'Hệ thống điều khiển bay',
     icon: Radio,
@@ -994,41 +1027,128 @@ const CadGuideLine: React.FC<{
 
 type OrbitControlsHandle = React.ComponentRef<typeof OrbitControls>;
 
-const CameraResetRig: React.FC<{
+const InspectorCameraRig: React.FC<{
   resetNonce: number;
   explode: number;
+  focusTarget: [number, number, number] | null;
   controlsRef: React.RefObject<OrbitControlsHandle | null>;
-}> = ({ resetNonce, explode, controlsRef }) => {
+}> = ({ resetNonce, explode, focusTarget, controlsRef }) => {
   const { camera } = useThree();
   const prevExplodeRef = useRef(explode);
+  const hadFocusRef = useRef(false);
 
+  const glideRef = useRef<{
+    active: boolean;
+    elapsed: number;
+    duration: number;
+    startPos: THREE.Vector3;
+    endPos: THREE.Vector3;
+    startTarget: THREE.Vector3;
+    endTarget: THREE.Vector3;
+  }>({
+    active: false,
+    elapsed: 0,
+    duration: 0.65,
+    startPos: new THREE.Vector3(),
+    endPos: new THREE.Vector3(),
+    startTarget: new THREE.Vector3(),
+    endTarget: new THREE.Vector3(),
+  });
+
+  // Cancel any active camera glide immediately when the user drags or zooms manually
+  useEffect(() => {
+    const controls = controlsRef.current;
+    if (!controls) return;
+    const cancelGlide = () => {
+      glideRef.current.active = false;
+    };
+    controls.addEventListener('start', cancelGlide);
+    return () => {
+      controls.removeEventListener('start', cancelGlide);
+    };
+  }, [controlsRef]);
+
+  const startGlide = (endPos: THREE.Vector3, endTarget: THREE.Vector3) => {
+    const currentTarget = controlsRef.current?.target ?? DEFAULT_CAM_TARGET;
+    const g = glideRef.current;
+    g.startPos.copy(camera.position);
+    g.endPos.copy(endPos);
+    g.startTarget.copy(currentTarget);
+    g.endTarget.copy(endTarget);
+    g.elapsed = 0;
+    g.duration = 0.65;
+    g.active = true;
+  };
+
+  // Smoothly glide camera to focus tightly on clicked hotspot, or glide back out when deselected
+  useEffect(() => {
+    if (focusTarget) {
+      hadFocusRef.current = true;
+      const targetVec = new THREE.Vector3(...focusTarget);
+      const viewDir = camera.position.clone().sub(targetVec);
+      if (viewDir.lengthSq() < 0.04) {
+        viewDir.copy(DEFAULT_CAM_POS);
+      }
+      viewDir.normalize();
+      if (viewDir.y < 0.18) {
+        viewDir.y = 0.24;
+        viewDir.normalize();
+      }
+      const focusDist = 4.15 + explode * 1.4;
+      const nextPos = targetVec.clone().add(viewDir.multiplyScalar(focusDist));
+      startGlide(nextPos, targetVec);
+    } else if (hadFocusRef.current) {
+      hadFocusRef.current = false;
+      const baseDir = DEFAULT_CAM_POS.clone().normalize();
+      const baseDist = DEFAULT_CAM_POS.length() * (1 + explode * 0.72);
+      startGlide(baseDir.multiplyScalar(baseDist), DEFAULT_CAM_TARGET.clone());
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focusTarget]);
+
+  // Smoothly reset to default studio framing on reset button click
   useEffect(() => {
     if (resetNonce === 0) return;
+    hadFocusRef.current = false;
     const baseDir = DEFAULT_CAM_POS.clone().normalize();
     const baseDist = DEFAULT_CAM_POS.length() * (1 + explode * 0.72);
-    camera.position.copy(baseDir.multiplyScalar(baseDist));
-    if (controlsRef.current) {
-      controlsRef.current.target.copy(DEFAULT_CAM_TARGET);
-      controlsRef.current.update();
-    }
-  }, [resetNonce, camera, controlsRef, explode]);
+    startGlide(baseDir.multiplyScalar(baseDist), DEFAULT_CAM_TARGET.clone());
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [resetNonce]);
 
   // Smoothly zoom out camera as explode increases so wide assemblies always fit cleanly
   useEffect(() => {
     const prevExplode = prevExplodeRef.current;
     prevExplodeRef.current = explode;
     if (Math.abs(explode - prevExplode) < 1e-4) return;
+    glideRef.current.active = false;
     const target = controlsRef.current?.target ?? DEFAULT_CAM_TARGET;
     const offset = camera.position.clone().sub(target);
     const currentDist = offset.length();
     if (currentDist > 0.1) {
       const ratio = (1 + explode * 0.72) / (1 + prevExplode * 0.72);
-      const nextDist = THREE.MathUtils.clamp(currentDist * ratio, 4.2, 26.5);
+      const nextDist = THREE.MathUtils.clamp(currentDist * ratio, 3.6, 26.5);
       offset.normalize().multiplyScalar(nextDist);
       camera.position.copy(target).add(offset);
       controlsRef.current?.update();
     }
   }, [explode, camera, controlsRef]);
+
+  useFrame((_, delta) => {
+    const g = glideRef.current;
+    if (!g.active) return;
+    g.elapsed += Math.min(delta, 0.05);
+    const t = Math.min(1, g.elapsed / g.duration);
+    const ease = 1 - Math.pow(1 - t, 3);
+    camera.position.lerpVectors(g.startPos, g.endPos, ease);
+    if (controlsRef.current) {
+      controlsRef.current.target.lerpVectors(g.startTarget, g.endTarget, ease);
+      controlsRef.current.update();
+    }
+    if (t >= 1) {
+      g.active = false;
+    }
+  });
 
   return null;
 };
@@ -1154,23 +1274,25 @@ const RenderModeWrapper: React.FC<{
 /* Interactive 3D Hotspot Pins Layer                                          */
 /* -------------------------------------------------------------------------- */
 
+const MAX_HOTSPOT_SLOTS = 4;
+
 const HotspotPinsLayer: React.FC<{
   hotspots: HotspotItem[];
   activeHotspotId: string | null;
   onToggleHotspot: (id: string) => void;
 }> = ({ hotspots, activeHotspotId, onToggleHotspot }) => (
   <group>
-    {hotspots.map((pin) => {
-      const open = activeHotspotId === pin.id;
+    {Array.from({ length: MAX_HOTSPOT_SLOTS }, (_, idx) => {
+      const pin = hotspots[idx] ?? null;
+      const open = pin !== null && activeHotspotId === pin.id;
       return (
         <Html
-          key={pin.id}
-          position={pin.position}
+          key={`hotspot-slot-${idx}`}
+          position={pin ? pin.position : [0, -100, 0]}
           center
-          distanceFactor={10}
           zIndexRange={[20, 0]}
         >
-          <div className="relative flex items-center select-none">
+          {pin ? (
             <button
               type="button"
               onClick={(e) => {
@@ -1179,39 +1301,15 @@ const HotspotPinsLayer: React.FC<{
               }}
               aria-expanded={open}
               aria-label={`Điểm ghim ${pin.num}: ${pin.title}`}
-              className={`font-mono-tech flex h-6 w-6 items-center justify-center rounded-full border text-[11px] font-semibold backdrop-blur-2xl transition-all duration-200 ease-out active:scale-[0.95] ${
+              className={`font-mono-tech flex h-[26px] w-[26px] items-center justify-center rounded-full border text-[11px] font-semibold backdrop-blur-2xl select-none transition-all duration-200 ease-out active:scale-[0.95] ${
                 open
-                  ? 'scale-110 border-white bg-white text-neutral-950 shadow-[0_0_20px_rgba(255,255,255,0.5)]'
-                  : 'border-white/45 bg-slate-950/55 text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.35),0_4px_14px_rgba(0,0,0,0.45)] hover:scale-110 hover:border-white hover:bg-white/25'
+                  ? 'scale-110 border-white bg-white text-neutral-950 shadow-[0_0_20px_rgba(255,255,255,0.55)]'
+                  : 'border-white/50 bg-slate-950/65 text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.35),0_4px_14px_rgba(0,0,0,0.5)] hover:scale-110 hover:border-white hover:bg-white/25'
               }`}
             >
               {pin.num}
             </button>
-
-            {open && (
-              <div
-                onClick={(e) => e.stopPropagation()}
-                className="absolute top-1/2 left-8 z-30 w-56 -translate-y-1/2 rounded-2xl border border-white/18 bg-gradient-to-b from-white/[0.12] to-slate-950/75 p-3 text-left shadow-[inset_0_1px_0_rgba(255,255,255,0.28),0_14px_36px_rgba(0,0,0,0.55)] backdrop-blur-2xl"
-              >
-                <div className="flex items-start justify-between gap-2">
-                  <span className="text-[11px] leading-snug font-semibold text-white">
-                    {pin.title}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => onToggleHotspot(pin.id)}
-                    aria-label="Đóng chú thích"
-                    className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-neutral-400 hover:bg-white/12 hover:text-white"
-                  >
-                    <X className="h-3 w-3" />
-                  </button>
-                </div>
-                <p className="mt-1 text-[10.5px] leading-relaxed text-neutral-300">
-                  {pin.detail}
-                </p>
-              </div>
-            )}
-          </div>
+          ) : null}
         </Html>
       );
     })}
@@ -2121,13 +2219,25 @@ const ChopsticksModel: React.FC<SubModelProps> = ({ mechValue, explode }) => {
 };
 
 const PezStarlinkModel: React.FC<SubModelProps> = ({ mechValue, explode }) => {
-  const doorOpen = Math.min(1, mechValue / 0.35);
-  const ejectT = Math.max(0, Math.min(1, (mechValue - 0.25) / 0.45));
-  const wingOpen = Math.max(0, (mechValue - 0.55) / 0.45);
+  const solarTex = useMemo(() => getSolarArrayTextures(), []);
+  const metalPbr = useMemo(() => getRealPBRTextures('metal_plate_02', 2, 2), []);
+
+  const doorOpen = Math.min(1, mechValue / 0.3);
+  const ejectT = Math.max(0, Math.min(1, (mechValue - 0.18) / 0.44));
+  const wingOpen = Math.max(0, Math.min(1, (mechValue - 0.48) / 0.52));
+
+  const satX = ejectT * 2.55 + explode * 4.2;
+  const satY = 0.68 * (1 - explode) - 0.15 * explode;
+  const sledX = -0.92 + ejectT * 1.68;
+  const segLen = 0.54;
+  const segGap = explode * 0.18;
+  const fold1 = (1 - wingOpen) * (Math.PI * 0.48);
+  const fold2 = -(1 - wingOpen) * (Math.PI * 0.92);
+  const fold3 = (1 - wingOpen) * (Math.PI * 0.92);
 
   return (
-    <group position={[-0.6, 0, 0]}>
-      {/* CAD vertical, hull, door & satellite ejection axis guides */}
+    <group position={[-0.65, 0, 0]}>
+      {/* CAD vertical, hull, door, bay frame & Starlink V3 ejection axis guides */}
       <CadGuideLine
         start={[0, 1.9 + explode * 2.8, 0]}
         end={[0, -1.9 - explode * 2.6, 0]}
@@ -2135,21 +2245,21 @@ const PezStarlinkModel: React.FC<SubModelProps> = ({ mechValue, explode }) => {
       />
       <CadGuideLine
         start={[-explode * 2.8, 0, 0]}
-        end={[explode * 0.5, 0, 0]}
+        end={[explode * 0.45, 0, 0]}
         explode={explode}
       />
       <CadGuideLine
-        start={[1.82, 0.65 + doorOpen * 0.72, 0]}
-        end={[1.82 + explode * 1.4, 0.65 + doorOpen * 0.72 + explode * 1.5, 0]}
+        start={[1.82, 0.68 + doorOpen * 0.78, 0]}
+        end={[1.82 + explode * 1.4, 0.68 + doorOpen * 0.78 + explode * 1.5, 0]}
         explode={explode}
       />
       <CadGuideLine
-        start={[0, 0.65, 0]}
-        end={[ejectT * 2.6 + explode * 4.4, 0.65 * (1 - explode) - 0.3 * explode, 0]}
+        start={[0, 0.68, 0]}
+        end={[satX, satY, 0]}
         explode={explode}
       />
 
-      {/* Curved payload bay steel hull pushed FAR LEFT */}
+      {/* Curved payload bay stainless hull pushed FAR LEFT */}
       <mesh position={[-explode * 2.8, 0, 0]}>
         <cylinderGeometry
           args={[1.85, 1.85, 3.8, 40, 1, true, Math.PI * 0.35, Math.PI * 1.55]}
@@ -2157,69 +2267,363 @@ const PezStarlinkModel: React.FC<SubModelProps> = ({ mechValue, explode }) => {
         <meshStandardMaterial
           color="#cbd5e1"
           metalness={0.88}
-          roughness={0.22}
+          roughness={0.24}
           side={THREE.DoubleSide}
         />
       </mesh>
-      {/* Top & bottom bulkheads pushed HIGH UP & LOW DOWN */}
+
+      {/* Top & bottom structural bulkheads pushed HIGH UP & LOW DOWN */}
       <mesh position={[0, 1.9 + explode * 2.8, 0]}>
         <cylinderGeometry args={[1.85, 1.85, 0.12, 40]} />
-        <meshStandardMaterial color="#475569" metalness={0.8} roughness={0.38} />
+        <meshStandardMaterial color="#475569" metalness={0.82} roughness={0.36} />
       </mesh>
       <mesh position={[0, -1.9 - explode * 2.6, 0]}>
         <cylinderGeometry args={[1.85, 1.85, 0.12, 40]} />
-        <meshStandardMaterial color="#475569" metalness={0.8} roughness={0.38} />
+        <meshStandardMaterial color="#475569" metalness={0.82} roughness={0.36} />
       </mesh>
 
-      {/* Narrow sliding Pez dispenser door pushed FAR RIGHT-UP */}
-      <mesh position={[1.82 + explode * 1.4, 0.65 + doorOpen * 0.72 + explode * 1.5, 0]}>
+      {/* Mechanical Pez Bay Frame: brushed steel cage + twin guide rails + neutral white LED strip + pusher sled */}
+      <group position={[-explode * 0.95, 0, 0]}>
+        {/* 4 vertical brushed steel corner columns */}
+        {[
+          [-1.08, -0.78],
+          [-1.08, 0.78],
+          [1.08, -0.78],
+          [1.08, 0.78],
+        ].map(([cx, cz], idx) => (
+          <mesh key={`col-${idx}`} position={[cx, -0.15, cz]}>
+            <boxGeometry args={[0.09, 2.95, 0.09]} />
+            <meshStandardMaterial color="#94a3b8" metalness={0.86} roughness={0.3} />
+          </mesh>
+        ))}
+
+        {/* Upper & lower perimeter crossbars */}
+        {[-1.58, 1.32].map((cy, idx) => (
+          <group key={`brace-${idx}`} position={[0, cy, 0]}>
+            {[-0.78, 0.78].map((cz) => (
+              <mesh key={`bx-${cz}`} position={[0, 0, cz]}>
+                <boxGeometry args={[2.24, 0.08, 0.08]} />
+                <meshStandardMaterial color="#64748b" metalness={0.84} roughness={0.32} />
+              </mesh>
+            ))}
+            {[-1.08, 1.08].map((cx) => (
+              <mesh key={`bz-${cx}`} position={[cx, 0, 0]}>
+                <boxGeometry args={[0.08, 0.08, 1.64]} />
+                <meshStandardMaterial color="#64748b" metalness={0.84} roughness={0.32} />
+              </mesh>
+            ))}
+          </group>
+        ))}
+
+        {/* Twin machined steel guide rails along the +X ejection deck */}
+        {[-0.72, 0.72].map((rz) => (
+          <group key={`rail-${rz}`} position={[0.22, 0.64, rz]}>
+            <mesh>
+              <boxGeometry args={[2.75, 0.09, 0.09]} />
+              <meshStandardMaterial color="#e2e8f0" metalness={0.92} roughness={0.18} />
+            </mesh>
+            <mesh position={[0, 0.065, 0]}>
+              <boxGeometry args={[2.72, 0.03, 0.04]} />
+              <meshStandardMaterial color="#334155" metalness={0.82} roughness={0.36} />
+            </mesh>
+          </group>
+        ))}
+
+        {/* Neutral white interior LED inspection strip along upper Pez bay roof */}
+        <group position={[0.1, 1.24, 0]}>
+          <mesh>
+            <boxGeometry args={[2.0, 0.045, 0.14]} />
+            <meshStandardMaterial color="#334155" metalness={0.8} roughness={0.38} />
+          </mesh>
+          <mesh position={[0, -0.028, 0]}>
+            <boxGeometry args={[1.92, 0.022, 0.085]} />
+            <meshStandardMaterial
+              color="#f8fafc"
+              emissive="#eef2f6"
+              emissiveIntensity={0.85}
+              roughness={0.2}
+            />
+          </mesh>
+        </group>
+
+        {/* Mechanical pusher sled & twin actuator drive rods */}
+        <group position={[sledX, 0.68, 0]}>
+          <mesh>
+            <boxGeometry args={[0.12, 0.16, 1.38]} />
+            <meshStandardMaterial color="#cbd5e1" metalness={0.88} roughness={0.24} />
+          </mesh>
+          {[-0.58, 0.58].map((sz) => (
+            <mesh key={`pad-${sz}`} position={[0.08, 0, sz]}>
+              <boxGeometry args={[0.06, 0.12, 0.16]} />
+              <meshStandardMaterial color="#d4a024" metalness={0.86} roughness={0.28} />
+            </mesh>
+          ))}
+        </group>
+        {[-0.48, 0.48].map((rz) => (
+          <mesh
+            key={`rod-${rz}`}
+            position={[-1.02 + (sledX + 1.02) * 0.5, 0.68, rz]}
+            rotation={[0, 0, Math.PI / 2]}
+          >
+            <cylinderGeometry
+              args={[0.026, 0.026, Math.max(0.14, sledX + 1.05), 10]}
+            />
+            <meshStandardMaterial color="#e2e8f0" metalness={0.94} roughness={0.16} />
+          </mesh>
+        ))}
+      </group>
+
+      {/* Narrow sliding Pez dispenser door pushed RIGHT-UP */}
+      <mesh position={[1.82 + explode * 1.4, 0.68 + doorOpen * 0.78 + explode * 1.5, 0]}>
         <boxGeometry args={[0.1, 0.72, 1.85]} />
         <meshStandardMaterial color="#f8fafc" metalness={0.9} roughness={0.2} />
       </mesh>
 
-      {/* 6 stacked flat Starlink V3 wafers fanned out cleanly in open air */}
+      {/* 6 stacked slim Starlink V3 wafers fanned out cleanly vertically */}
       {[0, 1, 2, 3, 4, 5].map((idx) => (
-        <mesh
-          key={idx}
+        <group
+          key={`wafer-${idx}`}
           position={[
-            explode * 0.5 + (idx - 2.5) * explode * 0.08,
-            -1.25 + idx * (0.28 + explode * 0.55) - explode * 0.65,
+            explode * 0.45 + (idx - 2.5) * explode * 0.06,
+            -1.32 + idx * (0.24 + explode * 0.42) - explode * 0.55,
             0,
           ]}
         >
-          <boxGeometry args={[1.95, 0.12, 1.35]} />
-          <meshStandardMaterial color="#334155" metalness={0.76} roughness={0.34} />
-        </mesh>
+          <mesh>
+            <boxGeometry args={[1.68, 0.075, 1.18]} />
+            <meshStandardMaterial
+              color="#94a3b8"
+              map={metalPbr?.map}
+              normalMap={metalPbr?.normalMap}
+              roughnessMap={metalPbr?.roughnessMap}
+              metalness={0.82}
+              roughness={0.34}
+            />
+          </mesh>
+          {/* Stowed dark silicon top laminate on each wafer */}
+          <mesh position={[0, 0.044, 0]}>
+            <boxGeometry args={[1.56, 0.016, 1.06]} />
+            <meshStandardMaterial color="#0f1f3a" metalness={0.35} roughness={0.26} />
+          </mesh>
+        </group>
       ))}
 
-      {/* Active ejecting deployed Starlink satellite pushed FAR RIGHT */}
-      <group
-        position={[
-          ejectT * 2.6 + explode * 4.4,
-          0.65 * (1 - explode) - 0.3 * explode,
-          0,
-        ]}
-      >
+      {/* Sculpted Starlink V3 Satellite pushed FAR RIGHT */}
+      <group position={[satX, satY, 0]}>
+        {/* Internal satellite CAD explosion guides */}
+        <CadGuideLine
+          start={[0, -0.05, 0]}
+          end={[0, -0.1 - explode * 1.12, 0]}
+          explode={explode}
+        />
+        <CadGuideLine
+          start={[0, 0, -(0.48 + explode * 0.85)]}
+          end={[0, 0, 0.48 + explode * 0.85]}
+          explode={explode}
+        />
+
+        {/* Machined alloy bus chassis (metal_plate_02 PBR) */}
         <mesh>
-          <boxGeometry args={[1.3, 0.1, 0.88]} />
-          <meshStandardMaterial color="#e2e8f0" metalness={0.86} roughness={0.24} />
+          <boxGeometry args={[1.44, 0.11, 0.96]} />
+          <meshStandardMaterial
+            color="#cbd5e1"
+            map={metalPbr?.map}
+            normalMap={metalPbr?.normalMap}
+            roughnessMap={metalPbr?.roughnessMap}
+            aoMap={metalPbr?.aoMap}
+            metalness={0.84}
+            roughness={0.34}
+          />
         </mesh>
-        {[-1, 1].map((side) => (
-          <group
-            key={side}
-            position={[0, 0, side * (0.44 + explode * 0.75)]}
-            rotation={[(1 - wingOpen) * side * (Math.PI * 0.48), 0, 0]}
-          >
-            <mesh position={[0, 0, side * (0.65 * (0.2 + 0.8 * wingOpen))]}>
-              <boxGeometry args={[1.22, 0.04, 1.25 * (0.2 + 0.8 * wingOpen)]} />
-              <meshStandardMaterial
-                color="#2563eb"
-                emissive="#3b82f6"
-                emissiveIntensity={0.45}
-                metalness={0.62}
-                roughness={0.2}
+        {/* Dorsal avionics spine & structural side rails */}
+        <mesh position={[0.04, 0.072, 0]}>
+          <boxGeometry args={[1.18, 0.038, 0.56]} />
+          <meshStandardMaterial color="#64748b" metalness={0.86} roughness={0.28} />
+        </mesh>
+        {[-0.46, 0.46].map((rz) => (
+          <mesh key={`bus-rail-${rz}`} position={[0, 0.01, rz]}>
+            <boxGeometry args={[1.46, 0.125, 0.05]} />
+            <meshStandardMaterial color="#94a3b8" metalness={0.9} roughness={0.22} />
+          </mesh>
+        ))}
+
+        {/* 2 Gold-ringed optical laser terminal pods */}
+        {[-0.28, 0.28].map((lz, idx) => (
+          <group key={`laser-${idx}`} position={[0.52, 0.095, lz]}>
+            {/* Anodized turret housing */}
+            <mesh>
+              <cylinderGeometry args={[0.085, 0.1, 0.09, 20]} />
+              <meshStandardMaterial color="#334155" metalness={0.86} roughness={0.28} />
+            </mesh>
+            {/* Gold anodized precision collar ring */}
+            <mesh position={[0, 0.036, 0]} rotation={[Math.PI / 2, 0, 0]}>
+              <torusGeometry args={[0.086, 0.018, 10, 24]} />
+              <meshStandardMaterial color="#d4af37" metalness={0.92} roughness={0.22} />
+            </mesh>
+            {/* Deep sapphire optical transceiver lens */}
+            <mesh position={[0, 0.05, 0]}>
+              <cylinderGeometry args={[0.062, 0.062, 0.02, 18]} />
+              <meshPhysicalMaterial
+                color="#0f172a"
+                metalness={0.2}
+                roughness={0.08}
+                clearcoat={1}
+                clearcoatRoughness={0.06}
               />
             </mesh>
+          </group>
+        ))}
+
+        {/* Gold Kapton MLI hinge collars at both wing roots */}
+        {[-1, 1].map((side) => (
+          <group key={`kapton-${side}`} position={[0, 0, side * 0.49]}>
+            {[-0.36, 0.36].map((hx, idx) => (
+              <mesh key={`kh-${idx}`} position={[hx, 0, 0]} rotation={[0, 0, Math.PI / 2]}>
+                <cylinderGeometry args={[0.048, 0.048, 0.24, 14]} />
+                <meshStandardMaterial color="#d4a024" metalness={0.88} roughness={0.28} />
+              </mesh>
+            ))}
+          </group>
+        ))}
+
+        {/* Aft Argon Hall-effect ion thruster nozzle with subtle blue-violet plasma glow */}
+        <group position={[-0.78, 0, 0]} rotation={[0, 0, Math.PI / 2]}>
+          <mesh>
+            <cylinderGeometry args={[0.11, 0.145, 0.16, 22]} />
+            <meshStandardMaterial color="#334155" metalness={0.88} roughness={0.26} />
+          </mesh>
+          {/* Ceramic discharge channel ring */}
+          <mesh position={[0, 0.075, 0]} rotation={[Math.PI / 2, 0, 0]}>
+            <torusGeometry args={[0.082, 0.018, 10, 24]} />
+            <meshStandardMaterial
+              color="#c4b5fd"
+              emissive="#6366f1"
+              emissiveIntensity={0.5 + ejectT * 0.75}
+              roughness={0.25}
+            />
+          </mesh>
+          {/* Subtle blue-violet Argon ion exhaust plume */}
+          {ejectT > 0.12 && (
+            <mesh position={[0, 0.26 + ejectT * 0.12, 0]}>
+              <coneGeometry args={[0.085, 0.36 + ejectT * 0.22, 18, 1, true]} />
+              <meshBasicMaterial
+                color="#818cf8"
+                transparent
+                opacity={0.18 + ejectT * 0.28}
+                side={THREE.DoubleSide}
+                depthWrite={false}
+              />
+            </mesh>
+          )}
+        </group>
+
+        {/* Nadir phased-array antenna deck (4 ceramic-grey tiles, separates DOWN in Exploded View) */}
+        <group position={[0, -0.072 - explode * 1.12, 0]}>
+          <mesh>
+            <boxGeometry args={[1.34, 0.032, 0.86]} />
+            <meshStandardMaterial color="#1e293b" metalness={0.78} roughness={0.42} />
+          </mesh>
+          {[
+            [-0.32, -0.2],
+            [0.32, -0.2],
+            [-0.32, 0.2],
+            [0.32, 0.2],
+          ].map(([tx, tz], idx) => (
+            <mesh key={`tile-${idx}`} position={[tx, -0.022, tz]}>
+              <boxGeometry args={[0.58, 0.026, 0.36]} />
+              <meshStandardMaterial color="#cbd5e1" metalness={0.22} roughness={0.52} />
+            </mesh>
+          ))}
+        </group>
+
+        {/* 2 Symmetric 3-Segment Accordion Solar Array Wings (1024px Photovoltaic PBR) */}
+        {[-1, 1].map((side) => (
+          <group
+            key={`wing-${side}`}
+            position={[0, 0, side * (0.5 + explode * 0.85)]}
+            rotation={[side * fold1, 0, 0]}
+          >
+            {/* Segment 1 (Root panel) */}
+            <group position={[0, 0, side * (segLen * 0.5)]}>
+              <mesh>
+                <boxGeometry args={[1.36, 0.026, segLen]} />
+                <meshStandardMaterial color="#1e293b" metalness={0.74} roughness={0.38} />
+              </mesh>
+              <mesh position={[0, 0.016, 0]} rotation={[-Math.PI / 2, 0, 0]}>
+                <planeGeometry args={[1.3, segLen - 0.04]} />
+                <meshStandardMaterial
+                  color="#ffffff"
+                  map={solarTex?.map}
+                  normalMap={solarTex?.normalMap}
+                  roughnessMap={solarTex?.roughnessMap}
+                  bumpMap={solarTex?.bumpMap}
+                  bumpScale={0.012}
+                  metalness={0.26}
+                  roughness={0.22}
+                />
+              </mesh>
+            </group>
+
+            {/* Segment 2 (Mid accordion panel) */}
+            <group
+              position={[0, 0, side * (segLen + segGap)]}
+              rotation={[side * fold2, 0, 0]}
+            >
+              {/* Gold Kapton inter-panel hinge pin */}
+              <mesh rotation={[0, 0, Math.PI / 2]}>
+                <cylinderGeometry args={[0.022, 0.022, 1.24, 10]} />
+                <meshStandardMaterial color="#d4a024" metalness={0.88} roughness={0.26} />
+              </mesh>
+              <group position={[0, 0, side * (segLen * 0.5)]}>
+                <mesh>
+                  <boxGeometry args={[1.36, 0.026, segLen]} />
+                  <meshStandardMaterial color="#1e293b" metalness={0.74} roughness={0.38} />
+                </mesh>
+                <mesh position={[0, 0.016, 0]} rotation={[-Math.PI / 2, 0, 0]}>
+                  <planeGeometry args={[1.3, segLen - 0.04]} />
+                  <meshStandardMaterial
+                    color="#ffffff"
+                    map={solarTex?.map}
+                    normalMap={solarTex?.normalMap}
+                    roughnessMap={solarTex?.roughnessMap}
+                    bumpMap={solarTex?.bumpMap}
+                    bumpScale={0.012}
+                    metalness={0.26}
+                    roughness={0.22}
+                  />
+                </mesh>
+              </group>
+
+              {/* Segment 3 (Tip accordion panel) */}
+              <group
+                position={[0, 0, side * (segLen + segGap)]}
+                rotation={[side * fold3, 0, 0]}
+              >
+                <mesh rotation={[0, 0, Math.PI / 2]}>
+                  <cylinderGeometry args={[0.022, 0.022, 1.24, 10]} />
+                  <meshStandardMaterial color="#d4a024" metalness={0.88} roughness={0.26} />
+                </mesh>
+                <group position={[0, 0, side * (segLen * 0.5)]}>
+                  <mesh>
+                    <boxGeometry args={[1.36, 0.026, segLen]} />
+                    <meshStandardMaterial color="#1e293b" metalness={0.74} roughness={0.38} />
+                  </mesh>
+                  <mesh position={[0, 0.016, 0]} rotation={[-Math.PI / 2, 0, 0]}>
+                    <planeGeometry args={[1.3, segLen - 0.04]} />
+                    <meshStandardMaterial
+                      color="#ffffff"
+                      map={solarTex?.map}
+                      normalMap={solarTex?.normalMap}
+                      roughnessMap={solarTex?.roughnessMap}
+                      bumpMap={solarTex?.bumpMap}
+                      bumpScale={0.012}
+                      metalness={0.26}
+                      roughness={0.22}
+                    />
+                  </mesh>
+                </group>
+              </group>
+            </group>
           </group>
         ))}
       </group>
@@ -3193,6 +3597,7 @@ export const ComponentInspectorModal: React.FC<ComponentInspectorModalProps> = (
   const [mechValue, setMechValue] = useState(0.5);
   const [explode, setExplode] = useState(0);
   const [renderMode, setRenderMode] = useState<RenderMode>('solid');
+  const [partCategory, setPartCategory] = useState<'all' | PartCategory>('all');
   const [showHotspots, setShowHotspots] = useState(true);
   const [activeHotspotId, setActiveHotspotId] = useState<string | null>(null);
   const [autoRotate, setAutoRotate] = useState(true);
@@ -3280,6 +3685,15 @@ export const ComponentInspectorModal: React.FC<ComponentInspectorModalProps> = (
   if (!partId) return null;
 
   const activeSpec = PART_SPECS.find((p) => p.id === partId) ?? PART_SPECS[0];
+  const filteredParts =
+    partCategory === 'all'
+      ? PART_SPECS
+      : PART_SPECS.filter((p) => p.category === partCategory);
+  const activeHotspot =
+    !customModel && showHotspots && activeHotspotId
+      ? (activeSpec.hotspots.find((h) => h.id === activeHotspotId) ?? null)
+      : null;
+  const activeHotspotPos = activeHotspot?.position ?? null;
   const syncKey = `${customModel ? customModel.url : activeSpec.id}-${mechValue.toFixed(2)}-${explode.toFixed(2)}`;
 
   const studioShell = (
@@ -3416,34 +3830,56 @@ export const ComponentInspectorModal: React.FC<ComponentInspectorModalProps> = (
         </div>
       </div>
 
-      {/* Split-Screen Horizontal Scrollable 10-Part Liquid Glass Pill Strip */}
+      {/* Split-Screen Category Filter + Horizontal Scrollable Part Strip */}
       {isSplitMode && (
-        <div className="flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-white/18 bg-white/[0.06] px-3 py-2 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)] backdrop-blur-2xl">
-          {PART_SPECS.map((part, index) => {
-            const Icon = part.icon;
-            const selected = !customModel && part.id === activeSpec.id;
-            return (
-              <button
-                key={part.id}
-                type="button"
-                onClick={() => {
-                  if (customModel) handleReturnToStarship();
-                  onSelectPart(part.id);
-                }}
-                className={`flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-1.5 text-left text-[11px] font-medium transition-all duration-200 ease-out active:scale-[0.95] ${
-                  selected
-                    ? 'border-white/90 bg-white/95 text-neutral-950 shadow-[inset_0_1px_0_rgba(255,255,255,0.95),0_4px_16px_rgba(255,255,255,0.22)]'
-                    : 'border-white/18 bg-white/[0.06] text-neutral-100 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)] hover:border-white/35 hover:bg-white/[0.12]'
-                }`}
-              >
-                <Icon className="h-3 w-3 shrink-0" />
-                <span className="font-mono-tech text-[10px] opacity-70">
-                  {String(index + 1).padStart(2, '0')}
-                </span>
-                <span className="whitespace-nowrap">{part.name}</span>
-              </button>
-            );
-          })}
+        <div className="flex shrink-0 flex-col gap-1.5 border-b border-white/18 bg-white/[0.06] px-3 py-2 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)] backdrop-blur-2xl">
+          <div className="flex items-center gap-1 overflow-x-auto">
+            {PART_CATEGORIES.map((cat) => {
+              const active = partCategory === cat.id;
+              return (
+                <button
+                  key={cat.id}
+                  type="button"
+                  onClick={() => setPartCategory(cat.id)}
+                  className={`shrink-0 rounded-full border px-2.5 py-0.5 text-[10px] font-semibold transition-all duration-150 ${
+                    active
+                      ? 'border-white/90 bg-white text-neutral-950'
+                      : 'border-white/16 bg-white/[0.05] text-neutral-300 hover:border-white/30 hover:bg-white/[0.12] hover:text-white'
+                  }`}
+                >
+                  {cat.label}
+                </button>
+              );
+            })}
+          </div>
+          <div className="flex items-center gap-1.5 overflow-x-auto">
+            {filteredParts.map((part) => {
+              const Icon = part.icon;
+              const selected = !customModel && part.id === activeSpec.id;
+              const globalIdx = PART_SPECS.findIndex((p) => p.id === part.id) + 1;
+              return (
+                <button
+                  key={part.id}
+                  type="button"
+                  onClick={() => {
+                    if (customModel) handleReturnToStarship();
+                    onSelectPart(part.id);
+                  }}
+                  className={`flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-1.5 text-left text-[11px] font-medium transition-all duration-200 ease-out active:scale-[0.95] ${
+                    selected
+                      ? 'border-white/90 bg-white/95 text-neutral-950 shadow-[inset_0_1px_0_rgba(255,255,255,0.95),0_4px_16px_rgba(255,255,255,0.22)]'
+                      : 'border-white/18 bg-white/[0.06] text-neutral-100 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)] hover:border-white/35 hover:bg-white/[0.12]'
+                  }`}
+                >
+                  <Icon className="h-3 w-3 shrink-0" />
+                  <span className="font-mono-tech text-[10px] opacity-70">
+                    {String(globalIdx).padStart(2, '0')}
+                  </span>
+                  <span className="whitespace-nowrap">{part.name}</span>
+                </button>
+              );
+            })}
+          </div>
         </div>
       )}
 
@@ -3455,55 +3891,78 @@ export const ComponentInspectorModal: React.FC<ComponentInspectorModalProps> = (
             : 'flex min-h-0 flex-1 flex-col md:flex-row'
         }
       >
-        {/* Full-Screen Left Liquid Glass V5 Sidebar */}
+        {/* Full-Screen Left Liquid Glass V5 Sidebar with 3-Category Filter Pills */}
         {!isSplitMode && (
-          <aside className="flex shrink-0 flex-row gap-1.5 overflow-x-auto border-b border-white/18 bg-white/[0.055] p-3 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)] backdrop-blur-2xl md:w-64 md:flex-col md:overflow-y-auto md:border-r md:border-b-0">
-            {PART_SPECS.map((part, index) => {
-              const Icon = part.icon;
-              const selected = !customModel && part.id === activeSpec.id;
-              return (
-                <button
-                  key={part.id}
-                  type="button"
-                  onClick={() => {
-                    if (customModel) {
-                      handleReturnToStarship();
-                    }
-                    onSelectPart(part.id);
-                  }}
-                  className={`flex shrink-0 items-center gap-2.5 rounded-2xl border px-3 py-2 text-left transition-all duration-200 ease-out active:scale-[0.95] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-white/60 md:w-full ${
-                    selected
-                      ? 'border-white/85 bg-white/95 text-neutral-950 shadow-[inset_0_1px_0_rgba(255,255,255,0.95),0_6px_24px_rgba(255,255,255,0.2)]'
-                      : 'border-white/18 bg-white/[0.06] text-neutral-100 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)] backdrop-blur-xl hover:-translate-y-[0.5px] hover:border-white/32 hover:bg-white/[0.11]'
-                  }`}
-                >
-                  <span
-                    className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full ${
-                      selected
-                        ? 'bg-neutral-950 text-white'
-                        : 'border border-white/14 bg-white/[0.07] text-neutral-300'
+          <aside className="flex shrink-0 flex-col border-b border-white/18 bg-white/[0.055] shadow-[inset_0_1px_0_rgba(255,255,255,0.22)] backdrop-blur-2xl md:w-64 md:border-r md:border-b-0">
+            <div className="flex flex-wrap items-center gap-1 border-b border-white/14 px-3 py-2.5">
+              {PART_CATEGORIES.map((cat) => {
+                const active = partCategory === cat.id;
+                return (
+                  <button
+                    key={cat.id}
+                    type="button"
+                    onClick={() => setPartCategory(cat.id)}
+                    className={`rounded-full border px-2.5 py-1 text-[10px] font-semibold transition-all duration-150 active:scale-[0.96] ${
+                      active
+                        ? 'border-white/90 bg-white text-neutral-950 shadow-[0_2px_10px_rgba(255,255,255,0.2)]'
+                        : 'border-white/16 bg-white/[0.05] text-neutral-300 hover:border-white/32 hover:bg-white/[0.12] hover:text-white'
                     }`}
                   >
-                    <Icon className="h-3.5 w-3.5" />
-                  </span>
-                  <div className="min-w-0 flex-1">
-                    <div className="truncate text-xs leading-snug font-semibold">
-                      {part.name}
-                    </div>
-                    <div
-                      className={`mt-0.5 flex items-center gap-1.5 text-[10px] ${
-                        selected ? 'text-neutral-600' : 'text-neutral-400'
+                    {cat.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="flex flex-row gap-1.5 overflow-x-auto p-3 md:flex-1 md:flex-col md:overflow-y-auto">
+              {filteredParts.map((part) => {
+                const Icon = part.icon;
+                const selected = !customModel && part.id === activeSpec.id;
+                const globalIdx = PART_SPECS.findIndex((p) => p.id === part.id) + 1;
+                return (
+                  <button
+                    key={part.id}
+                    type="button"
+                    onClick={() => {
+                      if (customModel) {
+                        handleReturnToStarship();
+                      }
+                      onSelectPart(part.id);
+                    }}
+                    className={`flex shrink-0 items-center gap-2.5 rounded-2xl border px-3 py-2 text-left transition-all duration-200 ease-out active:scale-[0.95] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-white/60 md:w-full ${
+                      selected
+                        ? 'border-white/85 bg-white/95 text-neutral-950 shadow-[inset_0_1px_0_rgba(255,255,255,0.95),0_6px_24px_rgba(255,255,255,0.2)]'
+                        : 'border-white/18 bg-white/[0.06] text-neutral-100 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)] backdrop-blur-xl hover:-translate-y-[0.5px] hover:border-white/32 hover:bg-white/[0.11]'
+                    }`}
+                  >
+                    <span
+                      className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full ${
+                        selected
+                          ? 'bg-neutral-950 text-white'
+                          : 'border border-white/14 bg-white/[0.07] text-neutral-300'
                       }`}
                     >
-                      <span className="font-mono-tech opacity-75">
-                        {String(index + 1).padStart(2, '0')}
-                      </span>
-                      <span className="truncate">{part.shortTag}</span>
+                      <Icon className="h-3.5 w-3.5" />
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate text-xs leading-snug font-semibold">
+                        {part.name}
+                      </div>
+                      <div
+                        className={`mt-0.5 flex items-center gap-1.5 text-[10px] ${
+                          selected ? 'text-neutral-600' : 'text-neutral-400'
+                        }`}
+                      >
+                        <span className="font-mono-tech opacity-75">
+                          {String(globalIdx).padStart(2, '0')}
+                        </span>
+                        <span className="truncate">{part.shortTag}</span>
+                      </div>
                     </div>
-                  </div>
-                </button>
-              );
-            })}
+                  </button>
+                );
+              })}
+            </div>
           </aside>
         )}
 
@@ -3523,6 +3982,36 @@ export const ComponentInspectorModal: React.FC<ComponentInspectorModalProps> = (
                 'radial-gradient(ellipse at 50% 0%, rgba(147,197,253,0.16) 0%, transparent 72%)',
             }}
           />
+
+          {/* Fixed Liquid Glass Hotspot Detail Card (never clips or scales with camera zoom) */}
+          {activeHotspot && (
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="absolute top-3 left-1/2 z-20 w-[min(420px,calc(100%-24px))] -translate-x-1/2 rounded-2xl border border-white/24 bg-gradient-to-b from-slate-900/82 via-slate-900/76 to-slate-950/88 px-4 py-3 text-left shadow-[inset_0_1px_0_rgba(255,255,255,0.3),0_16px_42px_rgba(0,0,0,0.58)] backdrop-blur-2xl"
+            >
+              <div className="flex items-start gap-2.5">
+                <span className="font-mono-tech mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-white text-[11px] font-bold text-neutral-950 shadow-[0_0_14px_rgba(255,255,255,0.35)]">
+                  {activeHotspot.num}
+                </span>
+                <div className="min-w-0 flex-1">
+                  <div className="text-xs leading-snug font-semibold text-white">
+                    {activeHotspot.title}
+                  </div>
+                  <p className="mt-1 text-[11.5px] leading-relaxed text-neutral-200">
+                    {activeHotspot.detail}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setActiveHotspotId(null)}
+                  aria-label="Đóng chú thích điểm ghim"
+                  className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-white/15 bg-white/[0.06] text-neutral-300 transition hover:bg-white/18 hover:text-white active:scale-95"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+          )}
 
           {/* Loading / Error Overlays for Custom .glb */}
           {customLoading && (
@@ -3553,65 +4042,68 @@ export const ComponentInspectorModal: React.FC<ComponentInspectorModalProps> = (
             <Canvas
               shadows
               camera={{ fov: 38, position: [6.8, 4.1, 9.0] }}
-              dpr={[1, 2]}
-              gl={{ alpha: true, antialias: true }}
+              dpr={[1, 1.25]}
+              gl={{
+                alpha: true,
+                antialias: true,
+                powerPreference: 'high-performance',
+                toneMapping: THREE.AgXToneMapping,
+                toneMappingExposure: 1.06,
+              }}
               onPointerMissed={() => setActiveHotspotId(null)}
             >
-              {/* Balanced Studio HDRI Environment (zero floor glare blowout) */}
+              {/* Balanced Studio HDRI Environment */}
               <Suspense fallback={null}>
                 <Environment
                   files="/assets/texas_golden_hour.hdr"
                   resolution={128}
-                  environmentIntensity={0.78}
+                  environmentIntensity={0.82}
                 />
               </Suspense>
 
-              {/* Sculpted 3-Point Aerospace Studio Rim & Key Lighting */}
-              <ambientLight intensity={0.28} />
-              <hemisphereLight args={['#e2e8f0', '#0c1528', 0.56]} />
+              {/* Clean 3-Point Aerospace Studio Lighting (Warm-White Key, Cool-Sky Fill, Crisp Rim) */}
+              <hemisphereLight args={['#e2e8f0', '#0c1528', 0.52]} />
               <directionalLight
                 position={[8, 12, 7]}
-                intensity={1.35}
-                color="#fff8f0"
+                intensity={1.6}
+                color="#fff6eb"
                 castShadow
               />
               <directionalLight
-                position={[-9, 7, -8]}
-                intensity={1.15}
-                color="#7dd3fc"
+                position={[-9, 7, 5]}
+                intensity={0.92}
+                color="#bae6fd"
               />
               <directionalLight
-                position={[5, 4, -10]}
-                intensity={0.85}
-                color="#c4b5fd"
-              />
-              <directionalLight
-                position={[0, -4, 6]}
-                intensity={0.38}
-                color="#cbd5e1"
+                position={[2, 5, -10]}
+                intensity={1.05}
+                color="#e0e7ff"
               />
 
               <OrbitControls
                 ref={controlsRef}
                 enableDamping
                 dampingFactor={0.07}
-                autoRotate={autoRotate}
-                autoRotateSpeed={1.2}
-                minDistance={3.4}
+                autoRotate={autoRotate && !activeHotspotId}
+                autoRotateSpeed={1.15}
+                minDistance={3.0}
                 maxDistance={28}
               />
 
-              <CameraResetRig
+              <InspectorCameraRig
                 resetNonce={resetNonce}
                 explode={explode}
+                focusTarget={activeHotspotPos}
                 controlsRef={controlsRef}
               />
 
               <StudioTurntable />
 
               <ContactShadows
+                key={customModel ? customModel.url : activeSpec.id}
+                frames={1}
                 position={[0, -2.51, 0]}
-                opacity={0.65}
+                opacity={0.62}
                 scale={13}
                 blur={2.2}
                 far={6.5}
@@ -3689,10 +4181,6 @@ export const ComponentInspectorModal: React.FC<ComponentInspectorModalProps> = (
                   }
                 />
               )}
-
-              <EffectComposer multisampling={4}>
-                <Bloom mipmapBlur luminanceThreshold={1.22} intensity={0.35} />
-              </EffectComposer>
             </Canvas>
           </div>
 
@@ -3761,7 +4249,10 @@ export const ComponentInspectorModal: React.FC<ComponentInspectorModalProps> = (
 
                   <button
                     type="button"
-                    onClick={() => setResetNonce((n) => n + 1)}
+                    onClick={() => {
+                      setActiveHotspotId(null);
+                      setResetNonce((n) => n + 1);
+                    }}
                     title="Đặt lại góc nhìn mặc định"
                     className="pill-btn h-7 px-3 text-[11px] font-medium transition-all duration-200 active:scale-[0.95]"
                   >
@@ -3933,8 +4424,14 @@ export const PartMiniPreviewCanvas: React.FC<{
     <div className="h-full w-full">
       <Canvas
         camera={{ fov: 40, position: [6.4, 3.6, 8.2] }}
-        dpr={[1, 1.5]}
-        gl={{ alpha: true, antialias: true }}
+        dpr={[1, 1.25]}
+        gl={{
+          alpha: true,
+          antialias: true,
+          powerPreference: 'high-performance',
+          toneMapping: THREE.AgXToneMapping,
+          toneMappingExposure: 1.06,
+        }}
       >
         <Suspense fallback={null}>
           <Environment

@@ -25,6 +25,7 @@ let cachedSteel304L: PBRTextureSet | null = null;
 let cachedTPSTiles: PBRTextureSet | null = null;
 let cachedGalvanizedSteel: PBRTextureSet | null = null;
 let cachedConcreteFormwork: PBRTextureSet | null = null;
+let cachedSolarArray: PBRTextureSet | null = null;
 
 const baseTextureCache = new Map<string, THREE.Texture>();
 const baseTextureLoaded = new Set<string>();
@@ -867,4 +868,190 @@ export function getConcreteFormworkTextures(): PBRTextureSet | null {
     bumpMap: configureTexture(bumpCanvas, 2, 2, false, 4),
   };
   return cachedConcreteFormwork;
+}
+
+/**
+ * Lazily-initialized, cached 1024x1024 aerospace monocrystalline photovoltaic solar-array PBR texture set:
+ * - Albedo: Deep monocrystalline silicon cells (#0b1f44 / #102a58) with subtle per-cell tint variation,
+ *   crisp silver horizontal micro-fingers & vertical busbar collector lines (#b8c8dc), dark carbon-graphite
+ *   cell perimeter seams (#060c18), and subtle gold-copper interconnect tabs at cell corners.
+ * - Roughness: Glossy anti-reflective cover-glass cells (rgb 34..46) vs satin-matte silver busbars &
+ *   dark aluminum module dividers (rgb 135..160).
+ * - Normal (Sobel from height map) + Bump: Crisp recessed cell grid grooves & raised silver busbars.
+ */
+export function getSolarArrayTextures(): PBRTextureSet | null {
+  if (cachedSolarArray) return cachedSolarArray;
+  if (typeof document === 'undefined') return null;
+
+  const size = 1024;
+  const cols = 8;
+  const rows = 12;
+  const cellW = size / cols;
+  const cellH = size / rows;
+
+  const colCanvas = document.createElement('canvas');
+  colCanvas.width = size;
+  colCanvas.height = size;
+  const colCtx = colCanvas.getContext('2d');
+
+  const roughCanvas = document.createElement('canvas');
+  roughCanvas.width = size;
+  roughCanvas.height = size;
+  const roughCtx = roughCanvas.getContext('2d');
+
+  const bumpCanvas = document.createElement('canvas');
+  bumpCanvas.width = size;
+  bumpCanvas.height = size;
+  const bumpCtx = bumpCanvas.getContext('2d');
+
+  if (!colCtx || !roughCtx || !bumpCtx) return null;
+
+  // Base dark carbon-graphite backing substrate
+  colCtx.fillStyle = '#060c18';
+  colCtx.fillRect(0, 0, size, size);
+
+  roughCtx.fillStyle = 'rgb(148, 148, 148)';
+  roughCtx.fillRect(0, 0, size, size);
+
+  bumpCtx.fillStyle = 'rgb(62, 62, 62)';
+  bumpCtx.fillRect(0, 0, size, size);
+
+  const seamPad = 3.2;
+
+  for (let r = 0; r < rows; r++) {
+    const y0 = r * cellH;
+    for (let c = 0; c < cols; c++) {
+      const x0 = c * cellW;
+      const cx = x0 + seamPad;
+      const cy = y0 + seamPad;
+      const cw = cellW - seamPad * 2;
+      const ch = cellH - seamPad * 2;
+
+      // Subtle per-cell monocrystalline silicon reflectance tint variation (#0b1f44 .. #102a58)
+      const h1 = hash2(c + 13.7, r + 29.3);
+      const h2 = hash2(c + 41.1, r + 7.9);
+      const cr = Math.round(11 + h1 * 6);
+      const cg = Math.round(31 + h1 * 12 + (h2 - 0.5) * 4);
+      const cb = Math.round(68 + h1 * 20 + (h2 - 0.5) * 6);
+
+      // Slight anti-reflective diagonal sheen gradient inside each silicon wafer
+      const cellGrad = colCtx.createLinearGradient(cx, cy, cx + cw, cy + ch);
+      cellGrad.addColorStop(0.0, `rgb(${cr + 2}, ${cg + 4}, ${cb + 7})`);
+      cellGrad.addColorStop(0.55, `rgb(${cr}, ${cg}, ${cb})`);
+      cellGrad.addColorStop(1.0, `rgb(${Math.max(7, cr - 2)}, ${Math.max(22, cg - 3)}, ${Math.max(54, cb - 6)})`);
+      colCtx.fillStyle = cellGrad;
+      colCtx.fillRect(cx, cy, cw, ch);
+
+      // Glossy anti-reflective cover-glass roughness in rgb(34..46)
+      const cellRough = Math.round(34 + h2 * 12);
+      roughCtx.fillStyle = `rgb(${cellRough}, ${cellRough}, ${cellRough})`;
+      roughCtx.fillRect(cx, cy, cw, ch);
+
+      // Raised smooth silicon wafer cover-glass surface in height map
+      const cellHeight = Math.round(140 + (h1 - 0.5) * 8);
+      bumpCtx.fillStyle = `rgb(${cellHeight}, ${cellHeight}, ${cellHeight})`;
+      bumpCtx.fillRect(cx, cy, cw, ch);
+
+      // Subtle chamfered corner notches characteristic of monocrystalline silicon ingots
+      const notch = 4.5;
+      colCtx.fillStyle = '#060c18';
+      roughCtx.fillStyle = 'rgb(152, 152, 152)';
+      bumpCtx.fillStyle = 'rgb(58, 58, 58)';
+      const corners: Array<[number, number, number, number]> = [
+        [cx, cy, 1, 1],
+        [cx + cw, cy, -1, 1],
+        [cx, cy + ch, 1, -1],
+        [cx + cw, cy + ch, -1, -1],
+      ];
+      for (const [kx, ky, sx, sy] of corners) {
+        colCtx.beginPath();
+        colCtx.moveTo(kx, ky);
+        colCtx.lineTo(kx + sx * notch, ky);
+        colCtx.lineTo(kx, ky + sy * notch);
+        colCtx.closePath();
+        colCtx.fill();
+
+        bumpCtx.beginPath();
+        bumpCtx.moveTo(kx, ky);
+        bumpCtx.lineTo(kx + sx * notch, ky);
+        bumpCtx.lineTo(kx, ky + sy * notch);
+        bumpCtx.closePath();
+        bumpCtx.fill();
+      }
+
+      // Crisp thin metallic silver horizontal micro-fingers across cell
+      const fingerCount = 9;
+      colCtx.fillStyle = 'rgba(184, 200, 220, 0.36)';
+      roughCtx.fillStyle = 'rgba(138, 138, 138, 0.55)';
+      bumpCtx.fillStyle = 'rgb(152, 152, 152)';
+      for (let f = 1; f <= fingerCount; f++) {
+        const fy = cy + (f / (fingerCount + 1)) * ch;
+        colCtx.fillRect(cx + 2, fy, cw - 4, 1.0);
+        roughCtx.fillRect(cx + 2, fy, cw - 4, 1.0);
+        bumpCtx.fillRect(cx + 2, fy, cw - 4, 1.0);
+      }
+
+      // 3 crisp vertical metallic silver busbar collector lines per cell (#b8c8dc)
+      const busbarFracs = [0.22, 0.5, 0.78];
+      for (const bf of busbarFracs) {
+        const bx = cx + cw * bf - 1.1;
+        colCtx.fillStyle = 'rgba(184, 200, 220, 0.82)';
+        colCtx.fillRect(bx, cy, 2.2, ch);
+
+        roughCtx.fillStyle = 'rgb(142, 142, 142)';
+        roughCtx.fillRect(bx, cy, 2.2, ch);
+
+        bumpCtx.fillStyle = 'rgb(168, 168, 168)';
+        bumpCtx.fillRect(bx, cy, 2.2, ch);
+
+        // Subtle gold-copper interconnect tabs at cell top/bottom busbar ends
+        colCtx.fillStyle = '#c99738';
+        colCtx.fillRect(bx - 0.8, cy - 1.5, 3.8, 3.6);
+        colCtx.fillRect(bx - 0.8, cy + ch - 2.1, 3.8, 3.6);
+
+        roughCtx.fillStyle = 'rgb(136, 136, 136)';
+        roughCtx.fillRect(bx - 0.8, cy - 1.5, 3.8, 3.6);
+        roughCtx.fillRect(bx - 0.8, cy + ch - 2.1, 3.8, 3.6);
+
+        bumpCtx.fillStyle = 'rgb(176, 176, 176)';
+        bumpCtx.fillRect(bx - 0.8, cy - 1.5, 3.8, 3.6);
+        bumpCtx.fillRect(bx - 0.8, cy + ch - 2.1, 3.8, 3.6);
+      }
+
+      // Subtle gold-copper corner interconnect dots
+      colCtx.fillStyle = 'rgba(210, 164, 68, 0.78)';
+      colCtx.fillRect(cx + 2.5, cy + 2.5, 2.6, 2.6);
+      colCtx.fillRect(cx + cw - 5.1, cy + ch - 5.1, 2.6, 2.6);
+    }
+  }
+
+  // Dark aluminum module sub-frame dividers (every 4 cols & every 4 rows) for structural crispness
+  for (let c = 0; c <= cols; c += 4) {
+    const x = c === cols ? size - 4 : Math.max(0, c * cellW - 3);
+    colCtx.fillStyle = '#070d18';
+    colCtx.fillRect(x, 0, 6, size);
+    roughCtx.fillStyle = 'rgb(156, 156, 156)';
+    roughCtx.fillRect(x, 0, 6, size);
+    bumpCtx.fillStyle = 'rgb(40, 40, 40)';
+    bumpCtx.fillRect(x, 0, 6, size);
+  }
+  for (let r = 0; r <= rows; r += 4) {
+    const y = r === rows ? size - 4 : Math.max(0, r * cellH - 3);
+    colCtx.fillStyle = '#070d18';
+    colCtx.fillRect(0, y, size, 6);
+    roughCtx.fillStyle = 'rgb(156, 156, 156)';
+    roughCtx.fillRect(0, y, size, 6);
+    bumpCtx.fillStyle = 'rgb(40, 40, 40)';
+    bumpCtx.fillRect(0, y, size, 6);
+  }
+
+  const normalCanvas = buildNormalCanvasFromBump(bumpCanvas, 2.35);
+
+  cachedSolarArray = {
+    map: configureTexture(colCanvas, 1, 1, true, 4),
+    roughnessMap: configureTexture(roughCanvas, 1, 1, false, 4),
+    bumpMap: configureTexture(bumpCanvas, 1, 1, false, 4),
+    normalMap: configureTexture(normalCanvas, 1, 1, false, 4),
+  };
+  return cachedSolarArray;
 }

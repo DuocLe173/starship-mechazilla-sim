@@ -1,6 +1,5 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
-import { Line } from '@react-three/drei';
 import * as THREE from 'three';
 import {
   SIM_CONSTANTS,
@@ -10,7 +9,12 @@ import {
 } from '../sim/types';
 import { getLiveSnapshot } from '../store/useSimStore';
 import { ShipExhaustFX } from './ExhaustFX';
-import { getRealPBRTextures, getSteel304LTextures, getTPSTileTextures } from './pbrTextures';
+import {
+  getRealPBRTextures,
+  getSolarArrayTextures,
+  getSteel304LTextures,
+  getTPSTileTextures,
+} from './pbrTextures';
 import { usePartHighlight } from './usePartHighlight';
 
 export interface StarshipUpperStageProps {
@@ -377,6 +381,133 @@ interface SparkSeed {
   colorGain: number;
 }
 
+const STARLINK_ION_PLUME_VERTEX = /* glsl */ `
+#include <common>
+#include <logdepthbuf_pars_vertex>
+varying vec2 vUv;
+varying vec3 vNormalView;
+varying vec3 vViewDir;
+
+void main() {
+  vUv = uv;
+  vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
+  vNormalView = normalMatrix * normal;
+  vViewDir = -mvPosition.xyz;
+  gl_Position = projectionMatrix * mvPosition;
+  #include <logdepthbuf_vertex>
+}
+`;
+
+// Soft Fresnel-faded Argon Hall-Effect Ion Thruster Plume (#5ec8ff core -> #7c5cff outer halo, zero hard cone edges)
+const STARLINK_ION_PLUME_FRAGMENT = /* glsl */ `
+#include <common>
+#include <logdepthbuf_pars_fragment>
+uniform float uTime;
+uniform float uThrust;
+
+varying vec2 vUv;
+varying vec3 vNormalView;
+varying vec3 vViewDir;
+
+vec3 safeNorm(vec3 v) {
+  float l = length(v);
+  return l > 1e-5 ? v / l : vec3(0.0, 0.0, 1.0);
+}
+
+void main() {
+  if (uThrust < 0.01) discard;
+  // Cylinder top (uv.y = 1) is at nozzle exit, bottom (uv.y = 0) is plume tail
+  float axial = clamp(1.0 - vUv.y, 0.0, 1.0);
+  vec3 N = safeNorm(vNormalView);
+  vec3 V = safeNorm(vViewDir);
+  float ndotv = abs(dot(N, V));
+  float edgeSoft = ndotv * ndotv;
+  float coreSoft = edgeSoft * edgeSoft;
+
+  float nozzleIn = smoothstep(0.0, 0.08, axial);
+  float tailOut = exp(-axial * 3.1) * (1.0 - smoothstep(0.72, 1.0, axial));
+  float shimmer = 0.88 + 0.12 * sin(axial * 22.0 - uTime * 28.0 + vUv.x * 6.2831853);
+
+  vec3 outerHalo = vec3(0.49, 0.36, 1.0);  // #7c5cff electric blue-violet outer halo
+  vec3 innerCore = vec3(0.37, 0.78, 1.0);  // #5ec8ff Argon plasma core
+  vec3 hotNozzle = vec3(0.84, 0.96, 1.0);
+
+  vec3 col = mix(outerHalo, innerCore, clamp(coreSoft * 0.85 + (1.0 - axial) * 0.35, 0.0, 1.0));
+  col = mix(col, hotNozzle, smoothstep(0.18, 0.0, axial) * coreSoft * 0.75);
+  col = clamp(col * (0.75 + 0.65 * coreSoft) * shimmer, vec3(0.0), vec3(1.8));
+
+  float alpha = nozzleIn * tailOut * (edgeSoft * 0.58 + coreSoft * 0.52) * uThrust;
+  if (alpha < 0.004) discard;
+
+  gl_FragColor = vec4(col, alpha);
+  #include <logdepthbuf_fragment>
+}
+`;
+
+const STARLINK_LASER_VERTEX = /* glsl */ `
+#include <common>
+#include <logdepthbuf_pars_vertex>
+varying vec2 vUv;
+varying vec3 vNormalView;
+varying vec3 vViewDir;
+
+void main() {
+  vUv = uv;
+  vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
+  vNormalView = normalMatrix * normal;
+  vViewDir = -mvPosition.xyz;
+  gl_Position = projectionMatrix * mvPosition;
+  #include <logdepthbuf_vertex>
+}
+`;
+
+// Coherent cyan-white optical inter-satellite laser beam with animated streaming light-packet pulses
+const STARLINK_LASER_FRAGMENT = /* glsl */ `
+#include <common>
+#include <logdepthbuf_pars_fragment>
+uniform float uTime;
+
+varying vec2 vUv;
+varying vec3 vNormalView;
+varying vec3 vViewDir;
+
+vec3 safeNorm(vec3 v) {
+  float l = length(v);
+  return l > 1e-5 ? v / l : vec3(0.0, 0.0, 1.0);
+}
+
+void main() {
+  vec3 N = safeNorm(vNormalView);
+  vec3 V = safeNorm(vViewDir);
+  float ndotv = abs(dot(N, V));
+  float core = ndotv * ndotv;
+
+  float endFade = smoothstep(0.0, 0.04, vUv.y) * smoothstep(1.0, 0.96, vUv.y);
+
+  // Dual animated optical data light-packet pulses streaming cleanly along beam
+  float p1 = fract(vUv.y * 2.5 - uTime * 1.35) - 0.5;
+  float d1 = p1 * 9.5;
+  float pulse1 = exp(-(d1 * d1));
+
+  float p2 = fract(vUv.y * 4.5 - uTime * 2.15 + 0.37) - 0.5;
+  float d2 = p2 * 13.0;
+  float pulse2 = exp(-(d2 * d2)) * 0.65;
+
+  float packet = clamp(pulse1 + pulse2, 0.0, 1.35);
+
+  vec3 carrierCol = vec3(0.26, 0.84, 1.0);
+  vec3 packetCol = vec3(0.92, 0.98, 1.0);
+  vec3 col = mix(carrierCol, packetCol, clamp(core * 0.5 + packet * 0.65, 0.0, 1.0));
+  col = clamp(col * (0.65 + packet * 0.95), vec3(0.0), vec3(1.8));
+
+  float alpha = endFade * (core * 0.42 + core * packet * 0.56);
+  if (alpha < 0.004) discard;
+
+  gl_FragColor = vec4(col, alpha);
+  #include <logdepthbuf_fragment>
+}
+`;
+
 export const StarshipUpperStage: React.FC<StarshipUpperStageProps> = ({
   snapshot,
   visuals,
@@ -423,10 +554,182 @@ export const StarshipUpperStage: React.FC<StarshipUpperStageProps> = ({
   const sparkColorTmp = useMemo(() => new THREE.Color(), []);
   const steelTex = useMemo(() => getSteel304LTextures(), []);
   const tpsTex = useMemo(() => getTPSTileTextures(), []);
+  const solarTex = useMemo(() => getSolarArrayTextures(), []);
   const metalPlateTex = useMemo(() => getRealPBRTextures('metal_plate_02', 2, 2), []);
   const steelNormalScale = useMemo(() => new THREE.Vector2(0.42, 0.42), []);
   const tpsNormalScale = useMemo(() => new THREE.Vector2(0.78, 0.78), []);
+  const solarNormalScale = useMemo(() => new THREE.Vector2(0.85, 0.85), []);
   const metalNormalScale = useMemo(() => new THREE.Vector2(0.6, 0.6), []);
+
+  // Shared mechanical geometries & PBR materials for Pez Dispenser + all 8 Starlink V3 satellites
+  const starlinkAssets = useMemo(() => {
+    const waferGeo = new THREE.BoxGeometry(1.25, 0.15, 3.25);
+    const guideRailGeo = new THREE.BoxGeometry(0.96, 0.065, 0.075);
+    const pusherBarGeo = new THREE.BoxGeometry(0.11, 0.30, 3.32);
+    const pusherRodGeo = new THREE.CylinderGeometry(0.032, 0.032, 0.92, 8);
+    const chassisGeo = new THREE.BoxGeometry(2.35, 0.22, 3.35);
+    const chassisFrameGeo = new THREE.BoxGeometry(2.41, 0.15, 3.41);
+    const nadirPlateGeo = new THREE.BoxGeometry(2.14, 0.025, 3.06);
+    const antennaTileGeo = new THREE.BoxGeometry(0.92, 0.042, 1.28);
+    const laserPodGeo = new THREE.CylinderGeometry(0.125, 0.145, 0.18, 12);
+    const laserApertureGeo = new THREE.TorusGeometry(0.082, 0.02, 8, 16);
+    const starTrackerGeo = new THREE.CylinderGeometry(0.135, 0.075, 0.22, 10);
+    const radiatorGeo = new THREE.BoxGeometry(1.12, 0.042, 1.62);
+    const kaptonCollarGeo = new THREE.BoxGeometry(1.74, 0.135, 0.15);
+    const ionNozzleGeo = new THREE.CylinderGeometry(0.155, 0.185, 0.18, 16);
+    const ionRingGeo = new THREE.TorusGeometry(0.105, 0.025, 8, 16);
+    const ionPlumeGeo = new THREE.CylinderGeometry(0.085, 0.36, 1.75, 18, 1, true);
+    const solarSegGeo = new THREE.BoxGeometry(1.78, 0.036, 1.402);
+    const laserBeamGeo = new THREE.CylinderGeometry(0.055, 0.055, 1.0, 8, 1, true);
+
+    const chassisMat = new THREE.MeshStandardMaterial({
+      color: '#cfd8e3',
+      map: metalPlateTex?.map ?? null,
+      normalMap: metalPlateTex?.normalMap ?? null,
+      normalScale: metalNormalScale,
+      roughnessMap: metalPlateTex?.roughnessMap ?? null,
+      metalness: 0.82,
+      roughness: 0.28,
+      envMapIntensity: 1.2,
+    });
+    const anodizedFrameMat = new THREE.MeshStandardMaterial({
+      color: '#1e2632',
+      metalness: 0.78,
+      roughness: 0.35,
+    });
+    const nadirTrimMat = new THREE.MeshStandardMaterial({
+      color: '#2d3744',
+      metalness: 0.72,
+      roughness: 0.38,
+    });
+    const antennaTileMat = new THREE.MeshStandardMaterial({
+      color: '#5e6978',
+      metalness: 0.32,
+      roughness: 0.44,
+    });
+    const laserPodMat = new THREE.MeshStandardMaterial({
+      color: '#141922',
+      metalness: 0.68,
+      roughness: 0.32,
+    });
+    const goldOpticMat = new THREE.MeshStandardMaterial({
+      color: '#d4a64a',
+      metalness: 0.9,
+      roughness: 0.2,
+    });
+    const radiatorMat = new THREE.MeshStandardMaterial({
+      color: '#dde5ef',
+      metalness: 0.22,
+      roughness: 0.38,
+    });
+    const kaptonMat = new THREE.MeshStandardMaterial({
+      color: '#c9972e',
+      metalness: 0.88,
+      roughness: 0.32,
+    });
+    const ionNozzleMat = new THREE.MeshStandardMaterial({
+      color: '#2b3340',
+      metalness: 0.86,
+      roughness: 0.3,
+    });
+    const ionChannelMat = new THREE.MeshStandardMaterial({
+      color: '#5ec8ff',
+      emissive: '#5ec8ff',
+      emissiveIntensity: 0.95,
+      roughness: 0.25,
+    });
+    const railMat = new THREE.MeshStandardMaterial({
+      color: '#9aa6b5',
+      metalness: 0.9,
+      roughness: 0.22,
+    });
+    const solarFaceMat = new THREE.MeshStandardMaterial({
+      color: '#c8d8f0',
+      map: solarTex?.map ?? null,
+      normalMap: solarTex?.normalMap ?? null,
+      normalScale: solarNormalScale,
+      roughnessMap: solarTex?.roughnessMap ?? null,
+      bumpMap: solarTex?.bumpMap ?? null,
+      bumpScale: 0.014,
+      metalness: 0.42,
+      roughness: 0.22,
+      envMapIntensity: 1.5,
+    });
+    // 6-face material array: dark anodized edges on ±X/±Z, 1024px photovoltaic PBR on ±Y (1 draw call/segment)
+    const solarSegMaterials: THREE.Material[] = [
+      anodizedFrameMat,
+      anodizedFrameMat,
+      solarFaceMat,
+      solarFaceMat,
+      anodizedFrameMat,
+      anodizedFrameMat,
+    ];
+
+    const laserBeamMat = new THREE.ShaderMaterial({
+      vertexShader: STARLINK_LASER_VERTEX,
+      fragmentShader: STARLINK_LASER_FRAGMENT,
+      uniforms: { uTime: { value: 0 } },
+      transparent: true,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      toneMapped: false,
+    });
+
+    const ionPlumeMats = Array.from(
+      { length: 8 },
+      () =>
+        new THREE.ShaderMaterial({
+          vertexShader: STARLINK_ION_PLUME_VERTEX,
+          fragmentShader: STARLINK_ION_PLUME_FRAGMENT,
+          uniforms: {
+            uTime: { value: 0 },
+            uThrust: { value: 0 },
+          },
+          transparent: true,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+          side: THREE.DoubleSide,
+          toneMapped: false,
+        }),
+    );
+
+    return {
+      waferGeo,
+      guideRailGeo,
+      pusherBarGeo,
+      pusherRodGeo,
+      chassisGeo,
+      chassisFrameGeo,
+      nadirPlateGeo,
+      antennaTileGeo,
+      laserPodGeo,
+      laserApertureGeo,
+      starTrackerGeo,
+      radiatorGeo,
+      kaptonCollarGeo,
+      ionNozzleGeo,
+      ionRingGeo,
+      ionPlumeGeo,
+      solarSegGeo,
+      laserBeamGeo,
+      chassisMat,
+      anodizedFrameMat,
+      nadirTrimMat,
+      antennaTileMat,
+      laserPodMat,
+      goldOpticMat,
+      radiatorMat,
+      kaptonMat,
+      ionNozzleMat,
+      ionChannelMat,
+      railMat,
+      solarFaceMat,
+      solarSegMaterials,
+      laserBeamMat,
+      ionPlumeMats,
+    };
+  }, [metalPlateTex, metalNormalScale, solarTex, solarNormalScale]);
 
   const noseGeo = useMemo(() => {
     const pts = buildOgivePoints(R, NOSE_H, 28);
@@ -624,6 +927,38 @@ export const StarshipUpperStage: React.FC<StarshipUpperStageProps> = ({
       plasmaTailOuterMat.dispose();
       plasmaTailCoreMat.dispose();
       seamScorchMat.dispose();
+      starlinkAssets.waferGeo.dispose();
+      starlinkAssets.guideRailGeo.dispose();
+      starlinkAssets.pusherBarGeo.dispose();
+      starlinkAssets.pusherRodGeo.dispose();
+      starlinkAssets.chassisGeo.dispose();
+      starlinkAssets.chassisFrameGeo.dispose();
+      starlinkAssets.nadirPlateGeo.dispose();
+      starlinkAssets.antennaTileGeo.dispose();
+      starlinkAssets.laserPodGeo.dispose();
+      starlinkAssets.laserApertureGeo.dispose();
+      starlinkAssets.starTrackerGeo.dispose();
+      starlinkAssets.radiatorGeo.dispose();
+      starlinkAssets.kaptonCollarGeo.dispose();
+      starlinkAssets.ionNozzleGeo.dispose();
+      starlinkAssets.ionRingGeo.dispose();
+      starlinkAssets.ionPlumeGeo.dispose();
+      starlinkAssets.solarSegGeo.dispose();
+      starlinkAssets.laserBeamGeo.dispose();
+      starlinkAssets.chassisMat.dispose();
+      starlinkAssets.anodizedFrameMat.dispose();
+      starlinkAssets.nadirTrimMat.dispose();
+      starlinkAssets.antennaTileMat.dispose();
+      starlinkAssets.laserPodMat.dispose();
+      starlinkAssets.goldOpticMat.dispose();
+      starlinkAssets.radiatorMat.dispose();
+      starlinkAssets.kaptonMat.dispose();
+      starlinkAssets.ionNozzleMat.dispose();
+      starlinkAssets.ionChannelMat.dispose();
+      starlinkAssets.railMat.dispose();
+      starlinkAssets.solarFaceMat.dispose();
+      starlinkAssets.laserBeamMat.dispose();
+      starlinkAssets.ionPlumeMats.forEach((m) => m.dispose());
     };
   }, [
     noseGeo,
@@ -639,6 +974,7 @@ export const StarshipUpperStage: React.FC<StarshipUpperStageProps> = ({
     plasmaTailOuterMat,
     plasmaTailCoreMat,
     seamScorchMat,
+    starlinkAssets,
   ]);
 
   const rVacEngines = useMemo(() => {
@@ -778,6 +1114,29 @@ export const StarshipUpperStage: React.FC<StarshipUpperStageProps> = ({
       shipRcsRef.current.scale.set(pulse, 1, 0.92 + Math.cos(t * 20) * 0.1);
     }
 
+    // Animate Starlink V3 optical laser packet pulses & Argon Hall-effect ion thruster plumes
+    if (liveSnap.phase === 'ORBIT_STARLINK') {
+      starlinkAssets.laserBeamMat.uniforms.uTime.value = t;
+      const liveSats = liveSnap.ship.starlinks;
+      for (let i = 0; i < starlinkAssets.ionPlumeMats.length; i++) {
+        const sat = liveSats[i];
+        const plumeMat = starlinkAssets.ionPlumeMats[i];
+        if (!plumeMat) continue;
+        if (sat && sat.deployed) {
+          const open = THREE.MathUtils.clamp(sat.panelOpen, 0, 1);
+          const rawIon = (sat as unknown as { ionThrust?: number }).ionThrust;
+          const thrust =
+            typeof rawIon === 'number'
+              ? THREE.MathUtils.clamp(rawIon, 0, 1)
+              : THREE.MathUtils.clamp((open - 0.82) / 0.18, 0, 1);
+          plumeMat.uniforms.uTime.value = t + i * 0.73;
+          plumeMat.uniforms.uThrust.value = thrust;
+        } else {
+          plumeMat.uniforms.uThrust.value = 0;
+        }
+      }
+    }
+
     // Dynamic Re-entry Thermal Soot / Heat Discoloration (SHIP_REENTRY -> SHIP_BELLYFLOP_FLIP -> SHIP_CATCH, clean reset on PAD_IGNITION)
     let sootTarget = 0;
     if (liveSnap.phase === 'SHIP_REENTRY') {
@@ -797,14 +1156,22 @@ export const StarshipUpperStage: React.FC<StarshipUpperStageProps> = ({
     }
 
     const soot = sootLevelRef.current;
+    const isWet = (visuals.timeOfDay as string) === 'storm' && liveAtmo > 0.5;
+    const baseSteelRough = isWet ? 0.13 : 0.18;
+    const wetClearcoat = isWet ? 0.42 : 0.04;
+    const wetClearcoatRough = isWet ? 0.08 : 0.28;
     if (aftHullMatRef.current) {
       aftHullMatRef.current.color.copy(cleanSteelColor).lerp(aftSootColor, soot);
-      aftHullMatRef.current.roughness = THREE.MathUtils.lerp(0.18, 0.44, soot);
+      aftHullMatRef.current.roughness = THREE.MathUtils.lerp(baseSteelRough, 0.44, soot);
       aftHullMatRef.current.metalness = THREE.MathUtils.lerp(0.95, 0.78, soot);
+      aftHullMatRef.current.clearcoat = wetClearcoat;
+      aftHullMatRef.current.clearcoatRoughness = wetClearcoatRough;
     }
     if (upperHullMatRef.current) {
       upperHullMatRef.current.color.copy(cleanSteelColor).lerp(upperSootColor, soot * 0.7);
-      upperHullMatRef.current.roughness = THREE.MathUtils.lerp(0.18, 0.34, soot);
+      upperHullMatRef.current.roughness = THREE.MathUtils.lerp(baseSteelRough, 0.34, soot);
+      upperHullMatRef.current.clearcoat = wetClearcoat;
+      upperHullMatRef.current.clearcoatRoughness = wetClearcoatRough;
     }
     seamScorchMat.opacity = visuals.showXRay ? 0 : soot * 0.58;
 
@@ -905,6 +1272,10 @@ export const StarshipUpperStage: React.FC<StarshipUpperStageProps> = ({
 
   const pezOpen = THREE.MathUtils.clamp(ship.pezDoorOpen, 0, 1);
   const showXRay = visuals.showXRay;
+  const isWetSteel = (visuals.timeOfDay as string) === 'storm' && snapshot.atmosphereFactor > 0.5;
+  const steelRoughness = isWetSteel ? 0.13 : 0.18;
+  const steelClearcoat = isWetSteel ? 0.42 : 0.04;
+  const steelClearcoatRoughness = isWetSteel ? 0.08 : 0.28;
   const shipFuelFrac = THREE.MathUtils.clamp(ship.fuelPct / 100, 0.03, 1);
   const shipLoxH = 10.2 * shipFuelFrac;
   const shipCh4H = 9.0 * shipFuelFrac;
@@ -920,19 +1291,53 @@ export const StarshipUpperStage: React.FC<StarshipUpperStageProps> = ({
       ? THREE.MathUtils.smoothstep(snapshot.atmosphereFactor, 0.56, 0.94) * shipFuelFrac
       : 0;
 
-  // Consecutive deployed Starlinks with panelOpen > 0.55 for Inter-Satellite Laser Links
-  const laserLinkPairs: Array<[[number, number, number], [number, number, number]]> = [];
+  // Consecutive deployed Starlinks with panelOpen > 0.65 for Animated Optical Inter-Satellite Laser Links
+  const laserLinkTransforms: Array<{
+    midpoint: [number, number, number];
+    length: number;
+    quaternion: THREE.Quaternion;
+  }> = [];
   if (snapshot.phase === 'ORBIT_STARLINK') {
     const linkedSats = ship.starlinks
-      .filter((s) => s.deployed && s.panelOpen > 0.55)
+      .filter((s) => s.deployed && s.panelOpen > 0.65)
       .sort((a, b) => a.id - b.id);
+    const upAxis = new THREE.Vector3(0, 1, 0);
     for (let i = 0; i < linkedSats.length - 1; i++) {
       const a = linkedSats[i];
       const b = linkedSats[i + 1];
-      laserLinkPairs.push([
-        [a.pos.x, a.pos.y, a.pos.z],
-        [b.pos.x, b.pos.y, b.pos.z],
-      ]);
+      // Connect optical laser terminal pods cleanly (slight +0.16 Y dorsal pod elevation)
+      const vA = new THREE.Vector3(a.pos.x, a.pos.y + 0.16, a.pos.z);
+      const vB = new THREE.Vector3(b.pos.x, b.pos.y + 0.16, b.pos.z);
+      const delta = vB.clone().sub(vA);
+      const len = delta.length();
+      if (len > 0.2) {
+        const quat = new THREE.Quaternion().setFromUnitVectors(upAxis, delta.normalize());
+        laserLinkTransforms.push({
+          midpoint: [(vA.x + vB.x) * 0.5, (vA.y + vB.y) * 0.5, (vA.z + vB.z) * 0.5],
+          length: len,
+          quaternion: quat,
+        });
+      }
+    }
+  }
+
+  // Pez Dispenser internal wafer stack & mechanical pusher bar stroke synced with active sliding satellite
+  const bayWaferCount = Math.max(0, 8 - ship.deployedStarlinkCount);
+  let pusherStroke = 0;
+  for (let i = 0; i < ship.starlinks.length; i++) {
+    const s = ship.starlinks[i];
+    if (!s.deployed) continue;
+    const sp = (s as unknown as { slideProgress?: number }).slideProgress;
+    if (typeof sp === 'number') {
+      if (sp > 0 && sp < 1) {
+        pusherStroke = Math.max(pusherStroke, Math.sin(sp * Math.PI));
+      }
+    } else {
+      const d = Math.hypot(s.pos.x - -4.7, s.pos.y - 30.0, s.pos.z);
+      if (d < 3.2) {
+        const raw = THREE.MathUtils.clamp(d / 3.2, 0, 1);
+        pusherStroke = Math.max(pusherStroke, Math.sin(raw * Math.PI));
+      }
     }
   }
 
@@ -952,9 +1357,9 @@ export const StarshipUpperStage: React.FC<StarshipUpperStageProps> = ({
           bumpMap={steelTex?.bumpMap}
           bumpScale={0.018}
           metalness={0.95}
-          roughness={0.18}
-          clearcoat={0.04}
-          clearcoatRoughness={0.28}
+          roughness={steelRoughness}
+          clearcoat={steelClearcoat}
+          clearcoatRoughness={steelClearcoatRoughness}
           anisotropy={0.55}
           envMapIntensity={1.15}
           transparent={showXRay}
@@ -976,9 +1381,9 @@ export const StarshipUpperStage: React.FC<StarshipUpperStageProps> = ({
           bumpMap={steelTex?.bumpMap}
           bumpScale={0.018}
           metalness={0.95}
-          roughness={0.18}
-          clearcoat={0.04}
-          clearcoatRoughness={0.28}
+          roughness={steelRoughness}
+          clearcoat={steelClearcoat}
+          clearcoatRoughness={steelClearcoatRoughness}
           anisotropy={0.55}
           envMapIntensity={1.15}
           transparent={showXRay}
@@ -1223,9 +1628,9 @@ export const StarshipUpperStage: React.FC<StarshipUpperStageProps> = ({
           bumpMap={steelTex?.bumpMap}
           bumpScale={0.018}
           metalness={0.95}
-          roughness={0.18}
-          clearcoat={0.04}
-          clearcoatRoughness={0.28}
+          roughness={steelRoughness}
+          clearcoat={steelClearcoat}
+          clearcoatRoughness={steelClearcoatRoughness}
           anisotropy={0.55}
           envMapIntensity={1.15}
           transparent={showXRay}
@@ -1702,16 +2107,58 @@ export const StarshipUpperStage: React.FC<StarshipUpperStageProps> = ({
               <meshStandardMaterial color="#181e26" metalness={0.7} roughness={0.42} />
             </mesh>
           ))}
-          {/* Recessed dark Pez Dispenser slot interior facing -X */}
-          <mesh position={[0.22, 0, 0]}>
-            <boxGeometry args={[0.58, 1.95, 4.35]} />
+          {/* Recessed dark thermal baffle cavity facing -X (zero artificial neon-blue glow) */}
+          <mesh position={[0.38, 0, 0]}>
+            <boxGeometry args={[0.92, 1.96, 4.36]} />
+            <meshStandardMaterial color="#0a0e15" roughness={0.85} metalness={0.25} />
+          </mesh>
+          {/* Neutral cool-white overhead LED inspection bar inside bay ceiling */}
+          <mesh position={[0.04, 0.89, 0]}>
+            <boxGeometry args={[0.16, 0.055, 3.82]} />
             <meshStandardMaterial
-              color="#0b1019"
-              emissive="#3b82f6"
-              emissiveIntensity={pezOpen * 0.85}
-              roughness={0.8}
+              color="#e2eeff"
+              emissive="#e2eeff"
+              emissiveIntensity={pezOpen * 1.15}
+              roughness={0.24}
             />
           </mesh>
+          {/* Twin horizontal stainless-steel deployment guide rails */}
+          {([-1.72, 1.72] as const).map((gz) => (
+            <mesh
+              key={`pez-guide-${gz}`}
+              position={[0.14, -0.82, gz]}
+              geometry={starlinkAssets.guideRailGeo}
+              material={starlinkAssets.railMat}
+            />
+          ))}
+          {/* Internal stacked Starlink V3 wafer magazine stepping down as satellites deploy */}
+          {pezOpen > 0.05 &&
+            Array.from({ length: bayWaferCount }, (_, wIdx) => (
+              <mesh
+                key={`bay-wafer-${wIdx}`}
+                position={[0.32, -0.7 + wIdx * 0.19, 0]}
+                geometry={starlinkAssets.waferGeo}
+                material={starlinkAssets.chassisMat}
+              />
+            ))}
+          {/* Animated mechanical pusher bar + twin linear push rods stroking outward along -X */}
+          {pezOpen > 0.05 && (
+            <group position={[0.42 - pusherStroke * 0.72, -0.64, 0]}>
+              <mesh
+                geometry={starlinkAssets.pusherBarGeo}
+                material={starlinkAssets.railMat}
+              />
+              {([-1.24, 1.24] as const).map((rz) => (
+                <mesh
+                  key={`pusher-rod-${rz}`}
+                  position={[0.46, 0, rz]}
+                  rotation={[0, 0, Math.PI / 2]}
+                  geometry={starlinkAssets.pusherRodGeo}
+                  material={starlinkAssets.anodizedFrameMat}
+                />
+              ))}
+            </group>
+          )}
           {/* Animated sliding stainless-steel Pez Dispenser door */}
           <mesh position={[-0.08, pezOpen * 2.15, 0]} castShadow>
             <boxGeometry args={[0.14, 2.02, 4.42]} />
@@ -1730,18 +2177,28 @@ export const StarshipUpperStage: React.FC<StarshipUpperStageProps> = ({
           </mesh>
         </group>
 
-        {/* STARLINK V3 SATELLITES IN SHIP LOCAL FRAME (PEZ DISPENSER ALIGNED) */}
-        {ship.starlinks.map((sat) => {
+        {/* SCULPTED STARLINK V3 SATELLITES IN SHIP LOCAL FRAME (PEZ DISPENSER ALIGNED) */}
+        {ship.starlinks.map((sat, satIdx) => {
           if (!sat.deployed) return null;
           const open = THREE.MathUtils.clamp(sat.panelOpen, 0, 1);
-          const wingLen = 0.05 + open * 4.2;
-          const wingFoldAngle = (1 - open) * (Math.PI * 0.48);
+          const rawIon = (sat as unknown as { ionThrust?: number }).ionThrust;
+          const ionThrust =
+            typeof rawIon === 'number'
+              ? THREE.MathUtils.clamp(rawIon, 0, 1)
+              : THREE.MathUtils.clamp((open - 0.82) / 0.18, 0, 1);
+
+          // 3-segment Z-fold accordion solar wing unfolding stages (tightly stacked at open=0, coplanar 11.87m span at open=1)
+          const SEG_LEN = 1.42;
+          const p1 = THREE.MathUtils.smoothstep(open, 0.0, 0.5);
+          const p2 = THREE.MathUtils.smoothstep(open, 0.2, 0.78);
+          const p3 = THREE.MathUtils.smoothstep(open, 0.45, 1.0);
+          const ionPlumeMat = starlinkAssets.ionPlumeMats[satIdx % starlinkAssets.ionPlumeMats.length];
 
           return (
             <group
               key={sat.id}
               position={[sat.pos.x, sat.pos.y, sat.pos.z]}
-              rotation={[0.06 * open * ((sat.id % 3) - 1), 0, 0]}
+              rotation={[0.04 * open * ((sat.id % 3) - 1), 0, 0]}
               onClick={(e) => {
                 e.stopPropagation();
                 onSelectPart?.('pez_starlink');
@@ -1754,36 +2211,139 @@ export const StarshipUpperStage: React.FC<StarshipUpperStageProps> = ({
                 document.body.style.cursor = 'auto';
               }}
             >
-              {/* Silver-white flat-pack Starlink V3 Bus Chassis aligned cleanly with -X Pez slot */}
-              <mesh castShadow>
-                <boxGeometry args={[2.2, 0.22, 3.2]} />
-                <meshStandardMaterial color="#e8eef4" metalness={0.72} roughness={0.24} />
-              </mesh>
-              <mesh position={[0, -0.13, 0]}>
-                <boxGeometry args={[1.95, 0.07, 2.9]} />
-                <meshStandardMaterial color="#475569" metalness={0.55} roughness={0.38} />
-              </mesh>
+              {/* Machined Aerospace Alloy Flat-Pack Bus Chassis (2.35 x 0.22 x 3.35 m) */}
+              <mesh
+                castShadow
+                geometry={starlinkAssets.chassisGeo}
+                material={starlinkAssets.chassisMat}
+              />
+              {/* Dark Anodized Structural Perimeter Edge Frame */}
+              <mesh
+                geometry={starlinkAssets.chassisFrameGeo}
+                material={starlinkAssets.anodizedFrameMat}
+              />
 
-              {/* Symmetrical Unfolding Deep-Blue Solar Array Wings (flat-packed until panelOpen > 0) */}
-              {open > 0.01 &&
-                ([-1, 1] as const).map((side) => (
+              {/* Nadir (-Y) Earth-Facing Metallic Trim & 4 Ceramic-Grey Ka/Ku/E-Band Phased-Array Tiles */}
+              <mesh
+                position={[0, -0.112, 0]}
+                geometry={starlinkAssets.nadirPlateGeo}
+                material={starlinkAssets.nadirTrimMat}
+              />
+              {([-0.54, 0.54] as const).map((ax) =>
+                ([-0.78, 0.78] as const).map((az) => (
+                  <mesh
+                    key={`ant-${ax}-${az}`}
+                    position={[ax, -0.128, az]}
+                    geometry={starlinkAssets.antennaTileGeo}
+                    material={starlinkAssets.antennaTileMat}
+                  />
+                )),
+              )}
+
+              {/* Dorsal (+Y) Thermal Radiator Panel & Angled Star-Tracker Optical Baffle */}
+              <mesh
+                position={[-0.18, 0.132, 0]}
+                geometry={starlinkAssets.radiatorGeo}
+                material={starlinkAssets.radiatorMat}
+              />
+              <mesh
+                position={[0.62, 0.19, 0.85]}
+                rotation={[0.25, 0, -0.3]}
+                geometry={starlinkAssets.starTrackerGeo}
+                material={starlinkAssets.laserPodMat}
+              />
+
+              {/* 2 Optical Inter-Satellite Laser Terminal Pods with Gold Optical Aperture Rings (±Z Edges) */}
+              {([-1, 1] as const).map((endSign) => (
+                <group key={`laser-pod-${endSign}`} position={[0, 0.165, endSign * 1.52]}>
+                  <mesh
+                    geometry={starlinkAssets.laserPodGeo}
+                    material={starlinkAssets.laserPodMat}
+                  />
+                  <mesh
+                    position={[0, 0.01, endSign * 0.11]}
+                    geometry={starlinkAssets.laserApertureGeo}
+                    material={starlinkAssets.goldOpticMat}
+                  />
+                </group>
+              ))}
+
+              {/* Gold Kapton MLI Thermal Foil Wing Hinge Collars (±Z) */}
+              {([-1, 1] as const).map((side) => (
+                <mesh
+                  key={`kapton-${side}`}
+                  position={[0, 0.03, side * 1.68]}
+                  geometry={starlinkAssets.kaptonCollarGeo}
+                  material={starlinkAssets.kaptonMat}
+                />
+              ))}
+
+              {/* Argon Hall-Effect Ion Thruster Nozzle (+X Aft Edge) + Soft Fresnel Blue-Violet Plasma Plume */}
+              <group position={[1.22, 0, 0]}>
+                <mesh
+                  rotation={[0, 0, Math.PI / 2]}
+                  geometry={starlinkAssets.ionNozzleGeo}
+                  material={starlinkAssets.ionNozzleMat}
+                />
+                <mesh
+                  position={[0.09, 0, 0]}
+                  rotation={[0, Math.PI / 2, 0]}
+                  geometry={starlinkAssets.ionRingGeo}
+                  material={starlinkAssets.ionChannelMat}
+                />
+                {ionThrust > 0.02 && (
+                  <mesh
+                    position={[0.96, 0, 0]}
+                    rotation={[0, 0, Math.PI / 2]}
+                    scale={[0.55 + ionThrust * 0.45, 0.45 + ionThrust * 0.55, 0.55 + ionThrust * 0.45]}
+                    geometry={starlinkAssets.ionPlumeGeo}
+                    material={ionPlumeMat}
+                  />
+                )}
+              </group>
+
+              {/* 3-Segment Accordion Folding Solar Array Wings (Both ±Z Sides, Total Unfolded Span ~11.87 m) */}
+              {([-1, 1] as const).map((side) => {
+                const rot1 = -side * Math.PI * (1 - p1);
+                const rot2 = side * Math.PI * (1 - p2);
+                const rot3 = -side * Math.PI * (1 - p3);
+                return (
                   <group
-                    key={side}
-                    position={[0, 0.04, side * 1.6]}
-                    rotation={[side * wingFoldAngle, 0, 0]}
+                    key={`wing-${side}`}
+                    position={[0, 0.13, side * 1.68]}
+                    rotation={[rot1, 0, 0]}
                   >
-                    <mesh position={[0, 0, side * (wingLen / 2)]}>
-                      <boxGeometry args={[1.65, 0.05, wingLen]} />
-                      <meshStandardMaterial
-                        color="#1d4ed8"
-                        emissive="#3b82f6"
-                        emissiveIntensity={0.45 + open * 0.6}
-                        metalness={0.64}
-                        roughness={0.2}
+                    {/* Segment 1 (Root Panel) */}
+                    <mesh
+                      position={[0, 0, side * (SEG_LEN * 0.5)]}
+                      geometry={starlinkAssets.solarSegGeo}
+                      material={starlinkAssets.solarSegMaterials}
+                    />
+                    {/* Segment 2 (Mid Accordion Panel) */}
+                    <group
+                      position={[0, -0.044 * (1 - p2), side * SEG_LEN]}
+                      rotation={[rot2, 0, 0]}
+                    >
+                      <mesh
+                        position={[0, 0, side * (SEG_LEN * 0.5)]}
+                        geometry={starlinkAssets.solarSegGeo}
+                        material={starlinkAssets.solarSegMaterials}
                       />
-                    </mesh>
+                      {/* Segment 3 (Outer Tip Accordion Panel) */}
+                      <group
+                        position={[0, 0.044 * (1 - p3), side * SEG_LEN]}
+                        rotation={[rot3, 0, 0]}
+                      >
+                        <mesh
+                          position={[0, 0, side * (SEG_LEN * 0.5)]}
+                          geometry={starlinkAssets.solarSegGeo}
+                          material={starlinkAssets.solarSegMaterials}
+                        />
+                      </group>
+                    </group>
                   </group>
-                ))}
+                );
+              })}
             </group>
           );
         })}
@@ -2125,26 +2685,17 @@ export const StarshipUpperStage: React.FC<StarshipUpperStageProps> = ({
         visible={visuals.showExhaustFX}
       />
 
-      {/* ===================== INTER-SATELLITE LASER LINKS (ORBIT_STARLINK) ===================== */}
-      {laserLinkPairs.map(([pA, pB], idx) => (
-        <group key={`laser-link-${idx}`}>
-          <Line
-            points={[pA, pB]}
-            color="#e0f9ff"
-            lineWidth={1.6}
-            transparent
-            opacity={0.92}
-            toneMapped={false}
-          />
-          <Line
-            points={[pA, pB]}
-            color="#38bdf8"
-            lineWidth={3.4}
-            transparent
-            opacity={0.38}
-            toneMapped={false}
-          />
-        </group>
+      {/* ===================== ANIMATED OPTICAL INTER-SATELLITE LASER LINKS (ORBIT_STARLINK) ===================== */}
+      {laserLinkTransforms.map((link, idx) => (
+        <mesh
+          key={`laser-link-${idx}`}
+          position={link.midpoint}
+          quaternion={link.quaternion}
+          scale={[1, link.length, 1]}
+          geometry={starlinkAssets.laserBeamGeo}
+          material={starlinkAssets.laserBeamMat}
+          renderOrder={3}
+        />
       ))}
     </group>
   );

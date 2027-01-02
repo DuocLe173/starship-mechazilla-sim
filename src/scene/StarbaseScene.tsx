@@ -1,5 +1,5 @@
 import React, { Suspense, useEffect, useMemo, useRef } from 'react';
-import { Canvas, useFrame } from '@react-three/fiber';
+import { Canvas, useFrame, useThree } from '@react-three/fiber';
 import { Environment, Stars } from '@react-three/drei';
 import * as THREE from 'three';
 import type {
@@ -24,6 +24,8 @@ import { TelemetryOverlay3D } from './TelemetryOverlay3D';
 import { CameraRig } from './CameraRig';
 import { SceneAnnotations } from './SceneAnnotations';
 import { getSeamlessNoiseTexture } from './noiseTexture';
+import { getLiveSnapshot } from '../store/useSimStore';
+import { rocketAudio } from '../audio/rocketAudio';
 
 export interface StarbaseSceneProps {
   snapshot: SimSnapshot;
@@ -71,6 +73,66 @@ const SimTicker: React.FC<SimTickerProps> = ({ onTick }) => {
   return null;
 };
 
+const AdaptiveDprController: React.FC = () => {
+  const gl = useThree((s) => s.gl);
+  const samplesRef = useRef<Float32Array>(new Float32Array(30));
+  const indexRef = useRef(0);
+  const countRef = useRef(0);
+  const sumMsRef = useRef(0);
+  const lastStepSecRef = useRef(0);
+  const currentDprRef = useRef<number>(
+    Math.min(typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1, 1.25),
+  );
+
+  useEffect(() => {
+    currentDprRef.current = gl.getPixelRatio();
+  }, [gl]);
+
+  useFrame((state, delta) => {
+    const frameMs = Math.min(delta, 0.1) * 1000;
+    const samples = samplesRef.current;
+    const idx = indexRef.current;
+
+    if (countRef.current < 30) {
+      samples[idx] = frameMs;
+      sumMsRef.current += frameMs;
+      countRef.current += 1;
+    } else {
+      sumMsRef.current += frameMs - samples[idx];
+      samples[idx] = frameMs;
+    }
+    indexRef.current = (idx + 1) % 30;
+
+    if (countRef.current < 30) return;
+
+    const avgMs = sumMsRef.current / 30;
+    const nowSec = state.clock.elapsedTime;
+    const maxDpr = Math.min(
+      typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1,
+      1.25,
+    );
+    const minDpr = 0.85;
+
+    if (avgMs > 22 && nowSec - lastStepSecRef.current >= 1.0 && currentDprRef.current > minDpr) {
+      const nextDpr = Math.max(minDpr, +(currentDprRef.current - 0.1).toFixed(2));
+      gl.setPixelRatio(nextDpr);
+      currentDprRef.current = nextDpr;
+      lastStepSecRef.current = nowSec;
+    } else if (
+      avgMs < 14 &&
+      nowSec - lastStepSecRef.current >= 2.0 &&
+      currentDprRef.current < maxDpr
+    ) {
+      const nextDpr = Math.min(maxDpr, +(currentDprRef.current + 0.08).toFixed(2));
+      gl.setPixelRatio(nextDpr);
+      currentDprRef.current = nextDpr;
+      lastStepSecRef.current = nowSec;
+    }
+  });
+
+  return null;
+};
+
 interface TimeOfDayConfig {
   hdrFile: string;
   bg: string;
@@ -93,9 +155,12 @@ interface TimeOfDayConfig {
   cloudRim: [number, number, number];
   fogDensity: number;
   nightFactor: number;
+  cloudCoverage: number;
 }
 
-const TIME_OF_DAY_CONFIGS: Record<TimeOfDay, TimeOfDayConfig> = {
+const stormFlashState = { value: 0 };
+
+const TIME_OF_DAY_CONFIGS: Record<string, TimeOfDayConfig> = {
   // Ban ngày trong lành — Fresh Bright Coastal Daylight
   dawn: {
     hdrFile: '/assets/day_sky.hdr',
@@ -119,6 +184,7 @@ const TIME_OF_DAY_CONFIGS: Record<TimeOfDay, TimeOfDayConfig> = {
     cloudRim: [1.0, 1.0, 1.0],
     fogDensity: 0.00011,
     nightFactor: 0.0,
+    cloudCoverage: 0.0,
   },
   // Hoàng hôn rực rỡ — Rich Dramatic Coastal Sunset (harmonized fog & horizon for zero seam)
   golden: {
@@ -143,6 +209,7 @@ const TIME_OF_DAY_CONFIGS: Record<TimeOfDay, TimeOfDayConfig> = {
     cloudRim: [1.0, 0.78, 0.52],
     fogDensity: 0.000145,
     nightFactor: 0.0,
+    cloudCoverage: 0.0,
   },
   // Ban đêm sáng trăng — Luminous Moonlit Coastal Night (NEVER pitch black)
   night: {
@@ -167,6 +234,32 @@ const TIME_OF_DAY_CONFIGS: Record<TimeOfDay, TimeOfDayConfig> = {
     cloudRim: [0.48, 0.62, 0.80],
     fogDensity: 0.000155,
     nightFactor: 1.0,
+    cloudCoverage: 0.0,
+  },
+  // Giông bão ven biển — Moody Coastal Thunderstorm (dense overcast clouds + rain + lightning)
+  storm: {
+    hdrFile: '/assets/day_sky.hdr',
+    bg: '#2a3646',
+    fog: '#435060',
+    zenith: '#182230',
+    mid: '#2a3646',
+    horizon: '#435060',
+    sunPos: [200, 140, 150],
+    sunColor: '#9cb0c8',
+    sunIntensity: 1.05,
+    hemiSky: '#526478',
+    hemiGround: '#1e2834',
+    hemiIntensity: 0.92,
+    rimColor: '#7a92ac',
+    rimIntensity: 0.55,
+    envIntensity: 0.48,
+    sunScatter: [0.06, 0.08, 0.11],
+    sunCorona: [0.12, 0.15, 0.20],
+    cloudShadow: [0.09, 0.13, 0.19],
+    cloudRim: [0.34, 0.41, 0.50],
+    fogDensity: 0.00028,
+    nightFactor: 0.0,
+    cloudCoverage: 1.0,
   },
 };
 
@@ -199,6 +292,8 @@ const SKY_FRAGMENT_SHADER = `
   uniform vec3 uCloudShadowColor;
   uniform vec3 uCloudRimColor;
   uniform float uNightFactor;
+  uniform float uCloudCoverage;
+  uniform float uLightningFlash;
   uniform float uAtmosphere;
   uniform float uTime;
   uniform sampler2D uNoiseTex;
@@ -251,10 +346,10 @@ const SKY_FRAGMENT_SHADER = `
         skyCol += vec3(1.15, 0.54, 0.18) * solarPillar * 0.72 * aboveHorizon * uAtmosphere;
       }
 
-      // Crisp glowing Sun Disc
+      // Crisp glowing Sun Disc (suppressed under heavy overcast storm cloud deck)
       float discEdgeInner = mix(0.99935, 0.99895, lowSunFactor);
       float discEdgeOuter = mix(0.99875, 0.99815, lowSunFactor);
-      float sunDisc = smoothstep(discEdgeOuter, discEdgeInner, sunDot) * aboveHorizon;
+      float sunDisc = smoothstep(discEdgeOuter, discEdgeInner, sunDot) * aboveHorizon * (1.0 - uCloudCoverage * 0.95);
       vec3 sunDiscCol = mix(vec3(2.35, 2.25, 1.92), vec3(2.45, 1.48, 0.62), lowSunFactor);
       skyCol += sunDiscCol * sunDisc * uAtmosphere;
     } else {
@@ -279,7 +374,9 @@ const SKY_FRAGMENT_SHADER = `
       float cirrusMask = smoothstep(0.55, 0.80, cirrusSample.r * 0.7 + cirrusSample.g * 0.3) * 0.38;
 
       float cumVal = n1.r * 0.68 + n2.g * 0.32;
-      float cumDensity = smoothstep(0.49, 0.78, cumVal);
+      float cumLo = mix(0.49, 0.16, uCloudCoverage);
+      float cumHi = mix(0.78, 0.60, uCloudCoverage);
+      float cumDensity = smoothstep(cumLo, cumHi, cumVal);
 
       vec2 baseCloudCoord = cloudUv * 0.14 + windDrift;
       float tapNear = texture2D(uNoiseTex, baseCloudCoord + sunStepDir * 0.026).r;
@@ -306,13 +403,18 @@ const SKY_FRAGMENT_SHADER = `
       float silverLining = hgBoost * beerTrans * (0.45 + 0.75 * edgeMask) * (0.55 + 0.45 * powder);
       cumCol += uSunCoronaColor * mix(1.25, 0.85, uNightFactor) * silverLining;
 
+      // Internal sheet-lightning illumination glowing through brooding storm clouds
+      cumCol += vec3(0.55, 0.72, 1.0) * uLightningFlash * (0.35 + 0.65 * (1.0 - cumDensity * 0.4));
+
       vec3 cirrusBase = mix(vec3(0.84, 0.88, 0.94), vec3(0.18, 0.27, 0.42), uNightFactor);
       vec3 cirrusCol = mix(cirrusBase, uCloudRimColor, 0.55 + 0.45 * pow(sunDot, 1.8));
       cirrusCol += uSunScatterColor * 0.65 * pow(sunDot, 5.0) + uSunCoronaColor * hgBoost * 0.20;
 
       float cloudVisibility = mix(1.0, 0.68, uNightFactor);
+      float cumOpacity = mix(0.84, 0.96, uCloudCoverage);
       skyCol = mix(skyCol, cirrusCol, cirrusMask * horizonCloudFade * 0.68 * cloudVisibility);
-      skyCol = mix(skyCol, cumCol, cumDensity * horizonCloudFade * 0.84 * cloudVisibility);
+      skyCol = mix(skyCol, cumCol, cumDensity * horizonCloudFade * cumOpacity * cloudVisibility);
+      skyCol += vec3(0.28, 0.38, 0.56) * uLightningFlash * horizonCloudFade * 0.42;
     }
 
     // Clamp right at & below horizon cleanly to linear uHorizonColor so ocean edge has zero seam
@@ -798,10 +900,17 @@ const STARLINK_GLINT_FRAGMENT = `
 const StarlinkSolarGlints: React.FC<{ starlinks: StarlinkSatState[] }> = ({ starlinks }) => {
   const meshRefs = useRef<Array<THREE.Mesh | null>>([]);
   const matRefs = useRef<Array<THREE.ShaderMaterial | null>>([]);
+  const tmpLocal = useMemo(() => new THREE.Vector3(), []);
+  const tmpEuler = useMemo(() => new THREE.Euler(0, 0, 0, 'XYZ'), []);
+  const glintGeo = useMemo(() => new THREE.PlaneGeometry(3.2, 3.2), []);
+
+  // 2 glints per satellite (one at each ±Z 3-segment photovoltaic wing center)
+  const totalSlots = starlinks.length * 2;
 
   const materials = useMemo(
     () =>
-      starlinks.map(
+      Array.from(
+        { length: totalSlots },
         () =>
           new THREE.ShaderMaterial({
             vertexShader: STARLINK_GLINT_VERTEX,
@@ -814,56 +923,90 @@ const StarlinkSolarGlints: React.FC<{ starlinks: StarlinkSatState[] }> = ({ star
             toneMapped: false,
           }),
       ),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [starlinks.length],
+    [totalSlots],
   );
 
   useEffect(() => {
     return () => {
+      glintGeo.dispose();
       materials.forEach((m) => m.dispose());
     };
-  }, [materials]);
+  }, [glintGeo, materials]);
 
   useFrame(({ clock, camera }) => {
     const t = clock.getElapsedTime();
-    for (let i = 0; i < starlinks.length; i++) {
-      const sat = starlinks[i];
-      const mesh = meshRefs.current[i];
-      const mat = matRefs.current[i];
-      if (!mesh || !mat) continue;
+    const liveSnap = getLiveSnapshot();
+    const liveShip = liveSnap.ship;
+    const liveSats = liveShip.starlinks;
+    const SHIP_COM_Y = 20;
+    tmpEuler.set(liveShip.roll, 0, liveShip.pitch);
 
-      if (sat.deployed && sat.panelOpen > 0.15) {
-        mesh.visible = true;
-        mesh.position.set(sat.pos.x, sat.pos.y + 0.35, sat.pos.z);
-        mesh.quaternion.copy(camera.quaternion);
-        // Sharp intermittent solar-cell specular flash as satellite rotates into sun angle
-        const wave = Math.max(0, Math.sin(t * 2.4 + sat.id * 1.73));
-        const glint = 0.18 + Math.pow(wave, 5.0) * 0.95;
-        mat.uniforms.uStrength.value = glint * sat.panelOpen;
-      } else {
-        mesh.visible = false;
-        mat.uniforms.uStrength.value = 0;
+    for (let i = 0; i < starlinks.length; i++) {
+      const sat = liveSats[i] ?? starlinks[i];
+      const open = sat ? THREE.MathUtils.clamp(sat.panelOpen, 0, 1) : 0;
+      const visible = Boolean(sat && sat.deployed && open > 0.15);
+
+      for (let w = 0; w < 2; w++) {
+        const slotIdx = i * 2 + w;
+        const mesh = meshRefs.current[slotIdx];
+        const mat = matRefs.current[slotIdx];
+        if (!mesh || !mat) continue;
+
+        if (visible && sat) {
+          const side = w === 0 ? -1 : 1;
+          // Unfolded 3-segment Starlink V3 photovoltaic wing centers (z ≈ ±3.6 m scaled by panelOpen)
+          const zWingOffset = side * (1.68 + 1.92 * open);
+          const yWingOffset = 0.18 + (1 - open) * 0.24;
+
+          tmpLocal.set(
+            sat.pos.x,
+            sat.pos.y + yWingOffset - SHIP_COM_Y,
+            sat.pos.z + zWingOffset,
+          );
+          tmpLocal.applyEuler(tmpEuler);
+
+          mesh.visible = true;
+          mesh.position.set(
+            liveShip.pos.x + tmpLocal.x,
+            liveShip.pos.y + SHIP_COM_Y + tmpLocal.y,
+            liveShip.pos.z + tmpLocal.z,
+          );
+          mesh.quaternion.copy(camera.quaternion);
+
+          // Crisp intermittent solar-cell specular shimmer as 3-segment wings unfold into sunlight
+          const wave = Math.max(0, Math.sin(t * 2.25 + sat.id * 1.73 + side * 0.85));
+          const wave2 = wave * wave;
+          const glint = 0.16 + wave2 * wave2 * wave * 0.92;
+          mat.uniforms.uStrength.value = glint * THREE.MathUtils.smoothstep(open, 0.15, 0.92);
+        } else {
+          mesh.visible = false;
+          mat.uniforms.uStrength.value = 0;
+        }
       }
     }
   });
 
   return (
     <group>
-      {starlinks.map((sat, idx) => (
-        <mesh
-          key={`sl-glint-${sat.id}`}
-          ref={(el) => {
-            meshRefs.current[idx] = el;
-            matRefs.current[idx] = materials[idx];
-          }}
-          material={materials[idx]}
-          visible={false}
-          frustumCulled={false}
-          renderOrder={4}
-        >
-          <planeGeometry args={[3.4, 3.4]} />
-        </mesh>
-      ))}
+      {starlinks.flatMap((sat, idx) =>
+        ([-1, 1] as const).map((side, w) => {
+          const slotIdx = idx * 2 + w;
+          return (
+            <mesh
+              key={`sl-glint-${sat.id}-${side}`}
+              ref={(el) => {
+                meshRefs.current[slotIdx] = el;
+                matRefs.current[slotIdx] = materials[slotIdx];
+              }}
+              geometry={glintGeo}
+              material={materials[slotIdx]}
+              visible={false}
+              frustumCulled={false}
+              renderOrder={4}
+            />
+          );
+        }),
+      )}
     </group>
   );
 };
@@ -1285,6 +1428,215 @@ const ShootingStars: React.FC = () => {
   );
 };
 
+/* ============================================================================
+ * STORM WEATHER FX: FINE SHORT SLANTED RAIN STREAKS + SHEET LIGHTNING
+ * Single InstancedMesh (1,400 delicate short rain streaks, 1 draw call, zero spirals)
+ * Zero per-frame allocations, 60 FPS on Intel Direct3D11 GPU
+ * ========================================================================== */
+
+const RAIN_STREAK_COUNT = 1400;
+const RAIN_BOX_X = 42;
+const RAIN_BOX_Y = 28;
+const RAIN_BOX_Z = 42;
+const RAIN_SLANT_RAD = (16 * Math.PI) / 180; // 16° natural crosswind slant
+const RAIN_WIND_SLOPE_X = Math.tan(RAIN_SLANT_RAD);
+
+const StormWeatherFX: React.FC<{ active: boolean }> = ({ active }) => {
+  const rainMeshRef = useRef<THREE.InstancedMesh>(null);
+  const flashLightRef = useRef<THREE.DirectionalLight>(null);
+
+  // Lightning double-strike scheduler state (zero allocations in useFrame)
+  const lightningStateRef = useRef({
+    nextStrikeIn: 2.8,
+    strikeElapsed: -1,
+  });
+
+  // Pre-allocated streak seeds + scratch transform & camera direction vectors
+  const rainData = useMemo(() => {
+    const baseX = new Float32Array(RAIN_STREAK_COUNT);
+    const baseY = new Float32Array(RAIN_STREAK_COUNT);
+    const baseZ = new Float32Array(RAIN_STREAK_COUNT);
+    const speed = new Float32Array(RAIN_STREAK_COUNT);
+    const scaleY = new Float32Array(RAIN_STREAK_COUNT);
+
+    let seed = 42019;
+    const rand = () => {
+      seed = (seed * 16807) % 2147483647;
+      return (seed - 1) / 2147483646;
+    };
+
+    for (let i = 0; i < RAIN_STREAK_COUNT; i++) {
+      baseX[i] = (rand() - 0.5) * RAIN_BOX_X;
+      baseY[i] = (rand() - 0.5) * RAIN_BOX_Y;
+      baseZ[i] = (rand() - 0.5) * RAIN_BOX_Z;
+      const v = 30 + rand() * 9;
+      speed[i] = v;
+      // Subtle velocity-tapered length (0.75..1.15x of 0.42m = 0.31..0.48m short realistic drops)
+      scaleY[i] = 0.75 + ((v - 30) / 9) * 0.40;
+    }
+
+    return {
+      baseX,
+      baseY,
+      baseZ,
+      speed,
+      scaleY,
+      dummy: new THREE.Object3D(),
+      camDir: new THREE.Vector3(),
+    };
+  }, []);
+
+  useEffect(() => {
+    rocketAudio.setStormWeather(active);
+    if (!active) {
+      stormFlashState.value = 0;
+      if (flashLightRef.current) {
+        flashLightRef.current.intensity = 0;
+      }
+    }
+    return () => {
+      rocketAudio.setStormWeather(false);
+      stormFlashState.value = 0;
+    };
+  }, [active]);
+
+  useFrame(({ camera, clock }, delta) => {
+    if (!active) {
+      stormFlashState.value = 0;
+      if (flashLightRef.current) flashLightRef.current.intensity = 0;
+      return;
+    }
+
+    const dt = Math.min(delta, 0.05);
+    const t = clock.getElapsedTime();
+    const camX = camera.position.x;
+    const camY = camera.position.y;
+    const camZ = camera.position.z;
+    const { dummy, camDir } = rainData;
+
+    // Fade streaks gently when looking steeply straight down so top-down views stay clean
+    camera.getWorldDirection(camDir);
+    const absPitchY = Math.abs(camDir.y);
+    const topDownFade =
+      absPitchY > 0.72
+        ? Math.max(0.22, 1.0 - ((absPitchY - 0.72) / 0.28) * 0.78)
+        : 1.0;
+
+    // 1. Update 1,400 camera-wrapped fine short rain streaks (1 draw call, zero GC)
+    const mesh = rainMeshRef.current;
+    if (mesh) {
+      const halfX = RAIN_BOX_X * 0.5;
+      const halfY = RAIN_BOX_Y * 0.5;
+      const halfZ = RAIN_BOX_Z * 0.5;
+      const { baseX, baseY, baseZ, speed, scaleY } = rainData;
+
+      for (let i = 0; i < RAIN_STREAK_COUNT; i++) {
+        const fall = t * speed[i];
+        const driftX = fall * RAIN_WIND_SLOPE_X;
+
+        const wx =
+          ((((baseX[i] + driftX - camX + halfX) % RAIN_BOX_X) + RAIN_BOX_X) % RAIN_BOX_X) -
+          halfX +
+          camX;
+        const wy =
+          ((((baseY[i] - fall - camY + halfY) % RAIN_BOX_Y) + RAIN_BOX_Y) % RAIN_BOX_Y) -
+          halfY +
+          camY;
+        const wz =
+          ((((baseZ[i] - camZ + halfZ) % RAIN_BOX_Z) + RAIN_BOX_Z) % RAIN_BOX_Z) -
+          halfZ +
+          camZ;
+
+        const dx = wx - camX;
+        const dy = wy - camY;
+        const dz = wz - camZ;
+        const distSq = dx * dx + dy * dy + dz * dz;
+
+        // Clip inside 4.5 m of camera so giant white needles NEVER cross the lens
+        if (wy < 0.8 || distSq < 20.25) {
+          dummy.scale.set(0, 0, 0);
+        } else {
+          const nearFade = distSq < 64.0 ? (Math.sqrt(distSq) - 4.5) / 3.5 : 1.0;
+          const s = nearFade * topDownFade;
+          dummy.position.set(wx, wy, wz);
+          const yaw = Math.atan2(camX - wx, camZ - wz);
+          dummy.rotation.set(0, yaw, -RAIN_SLANT_RAD);
+          dummy.scale.set(s, scaleY[i] * s, s);
+        }
+        dummy.updateMatrix();
+        mesh.setMatrixAt(i, dummy.matrix);
+      }
+      mesh.instanceMatrix.needsUpdate = true;
+    }
+
+    // 2. Realistic Double-Strike Sheet Lightning (every 4.5..8.5s: 80ms peak -> 90ms dip -> 140ms secondary)
+    const ls = lightningStateRef.current;
+    let flashLevel = 0;
+    if (ls.strikeElapsed >= 0) {
+      ls.strikeElapsed += dt;
+      const e = ls.strikeElapsed;
+      if (e < 0.08) {
+        // Primary 80ms strike peak
+        flashLevel = Math.sin((e / 0.08) * Math.PI * 0.5);
+      } else if (e < 0.17) {
+        // 90ms dip between return strokes
+        const u = (e - 0.08) / 0.09;
+        flashLevel = 1.0 - 0.82 * Math.sin(u * Math.PI);
+      } else if (e < 0.31) {
+        // 140ms secondary flash decaying cleanly to 0
+        const u = (e - 0.17) / 0.14;
+        flashLevel = (1.0 - u) * (1.0 - u) * 0.88;
+      } else {
+        ls.strikeElapsed = -1;
+        ls.nextStrikeIn = 4.5 + Math.random() * 4.0;
+        flashLevel = 0;
+      }
+    } else {
+      ls.nextStrikeIn -= dt;
+      if (ls.nextStrikeIn <= 0) {
+        ls.strikeElapsed = 0;
+        flashLevel = 0.25;
+        rocketAudio.triggerThunderRumble(0.95, 0.7 + Math.random() * 0.55);
+      }
+    }
+
+    stormFlashState.value = flashLevel;
+    if (flashLightRef.current) {
+      flashLightRef.current.intensity = flashLevel * 4.2;
+    }
+  });
+
+  if (!active) return null;
+
+  return (
+    <group>
+      {/* 1,400 Fine Short Slanted Rain Streaks (0.009m x 0.42m, near-lens clipped > 4.5m) */}
+      <instancedMesh
+        ref={rainMeshRef}
+        args={[undefined, undefined, RAIN_STREAK_COUNT]}
+        frustumCulled={false}
+        renderOrder={7}
+      >
+        <planeGeometry args={[0.009, 0.42]} />
+        <meshBasicMaterial
+          color="#cfe2f5"
+          transparent
+          opacity={0.24}
+          depthWrite={false}
+          side={THREE.DoubleSide}
+        />
+      </instancedMesh>
+
+      <directionalLight
+        ref={flashLightRef}
+        position={[120, 260, -80]}
+        color="#c8e0ff"
+        intensity={0}
+      />
+    </group>
+  );
+};
+
 interface DynamicAtmosphereProps {
   atmosphereFactor: number;
   isReentry: boolean;
@@ -1326,6 +1678,8 @@ const DynamicAtmosphere: React.FC<DynamicAtmosphereProps> = ({
       uCloudShadowColor: { value: new THREE.Vector3(...preset.cloudShadow) },
       uCloudRimColor: { value: new THREE.Vector3(...preset.cloudRim) },
       uNightFactor: { value: preset.nightFactor },
+      uCloudCoverage: { value: preset.cloudCoverage },
+      uLightningFlash: { value: 0 },
       uAtmosphere: { value: atm },
       uTime: { value: 0 },
       uNoiseTex: { value: getSeamlessNoiseTexture() },
@@ -1411,6 +1765,8 @@ const DynamicAtmosphere: React.FC<DynamicAtmosphereProps> = ({
       u.uCloudShadowColor.value.set(preset.cloudShadow[0], preset.cloudShadow[1], preset.cloudShadow[2]);
       u.uCloudRimColor.value.set(preset.cloudRim[0], preset.cloudRim[1], preset.cloudRim[2]);
       u.uNightFactor.value = preset.nightFactor;
+      u.uCloudCoverage.value = preset.cloudCoverage;
+      u.uLightningFlash.value = stormFlashState.value;
       u.uAtmosphere.value = isSpaceWorld ? 0 : atm;
       u.uTime.value = t;
     }
@@ -1605,7 +1961,8 @@ export const StarbaseScene: React.FC<StarbaseSceneProps> = ({
   onBackgroundClick,
 }) => {
   const timeOfDay = visuals.timeOfDay ?? 'golden';
-  const todConfig = TIME_OF_DAY_CONFIGS[timeOfDay] ?? TIME_OF_DAY_CONFIGS.golden;
+  const isStorm = (timeOfDay as string) === 'storm';
+  const todConfig = TIME_OF_DAY_CONFIGS[timeOfDay as string] ?? TIME_OF_DAY_CONFIGS.golden;
   const isSpaceWorld = snapshot.atmosphereFactor < 0.35;
   const hdrFile = todConfig.hdrFile;
   // Keep metallic & Starlink solar-cell reflections crisp in orbit regardless of ground timeOfDay
@@ -1636,6 +1993,7 @@ export const StarbaseScene: React.FC<StarbaseSceneProps> = ({
       onPointerMissed={() => onBackgroundClick?.()}
     >
       <SimTicker onTick={onTick} />
+      <AdaptiveDprController />
 
       <Suspense fallback={null}>
         <Environment
@@ -1652,6 +2010,9 @@ export const StarbaseScene: React.FC<StarbaseSceneProps> = ({
         isReentry={snapshot.phase === 'SHIP_REENTRY'}
         timeOfDay={timeOfDay}
       />
+
+      {/* Storm Weather VFX: Camera-Wrapped Slanted Rain Streaks + Double-Flash Sheet Lightning */}
+      <StormWeatherFX active={isStorm && !isSpaceWorld} />
 
       <StarbaseTerrain
         snapshot={snapshot}

@@ -1,45 +1,40 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   X,
   Wind,
   ShieldAlert,
   SlidersHorizontal,
-  Gamepad2,
-  Compass,
-  Keyboard,
   ScanEye,
   Tag,
   MoveUpRight,
   Route,
-  Box,
-  Flame,
   StepForward,
-  Sun,
-  Sunset,
-  MoonStar,
-  Clapperboard,
   AlertTriangle,
   RotateCcw,
+  Activity,
+  BookOpen,
+  CloudLightning,
 } from 'lucide-react';
 import {
   DEFAULT_PARAMS,
-  SCENARIO_PRESETS,
+  SIM_CONSTANTS,
   type FailureInjection,
   type ScenarioId,
   type SimParams,
   type SimSnapshot,
-  type TimeOfDay,
+  type TelemetryPoint,
   type VisualOptions,
 } from '../sim/types';
 
-const TIME_OF_DAY_ITEMS: Array<{
-  id: TimeOfDay;
+type StormLaunchOutcome = 'auto' | 'ascent_explosion' | 'off_nominal_orbit';
+
+const STORM_OUTCOME_OPTIONS: Array<{
+  id: StormLaunchOutcome;
   label: string;
-  icon: React.FC<{ className?: string }>;
 }> = [
-  { id: 'dawn', label: 'Ban ngày', icon: Sun },
-  { id: 'golden', label: 'Hoàng hôn', icon: Sunset },
-  { id: 'night', label: 'Ban đêm', icon: MoonStar },
+  { id: 'auto', label: 'Ngẫu nhiên' },
+  { id: 'ascent_explosion', label: 'Gió giật rớt nổ' },
+  { id: 'off_nominal_orbit', label: 'Lệch quỹ đạo chờ thu hồi' },
 ];
 
 export interface ControlLabPanelProps {
@@ -48,36 +43,251 @@ export interface ControlLabPanelProps {
   params: SimParams;
   visuals: VisualOptions;
   snapshot: SimSnapshot;
-  activeScenario: ScenarioId;
+  activeScenario?: ScenarioId;
   onUpdateParams: (patch: Partial<SimParams>) => void;
   onUpdateVisuals: (patch: Partial<VisualOptions>) => void;
-  onApplyScenario: (id: ScenarioId) => void;
+  onApplyScenario?: (id: ScenarioId) => void;
   onTriggerGust: () => void;
   onTriggerAbort: () => void;
+  onOpenPrinciples: () => void;
   onStepOnce?: () => void;
 }
 
-type ControlTab = 'scenarios' | 'pid' | 'manual';
+type DrawerMode = 'control' | 'telemetry';
+type ControlTab = 'incidents' | 'pid';
+
+function setupTelemetryCanvas(canvas: HTMLCanvasElement): {
+  ctx: CanvasRenderingContext2D;
+  w: number;
+  h: number;
+} | null {
+  const rect = canvas.getBoundingClientRect();
+  if (rect.width < 10 || rect.height < 10) return null;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const targetW = Math.round(rect.width * dpr);
+  const targetH = Math.round(rect.height * dpr);
+  if (canvas.width !== targetW || canvas.height !== targetH) {
+    canvas.width = targetW;
+    canvas.height = targetH;
+  }
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  return { ctx, w: rect.width, h: rect.height };
+}
+
+function drawInlineTrajectory2D(canvas: HTMLCanvasElement, snapshot: SimSnapshot) {
+  const setup = setupTelemetryCanvas(canvas);
+  if (!setup) return;
+  const { ctx, w, h } = setup;
+
+  ctx.clearRect(0, 0, w, h);
+
+  const padL = 28;
+  const padR = 10;
+  const padT = 10;
+  const padB = 18;
+  const plotW = w - padL - padR;
+  const plotH = h - padT - padB;
+
+  const minX = -45;
+  const maxX = 55;
+  const minY = 0;
+  const maxY = 260;
+
+  const mapX = (x: number) => padL + ((x - minX) / (maxX - minX)) * plotW;
+  const mapY = (y: number) => padT + plotH - ((y - minY) / (maxY - minY)) * plotH;
+
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.08)';
+  ctx.lineWidth = 1;
+  for (const gy of [0, 80, 160, 240]) {
+    const py = mapY(gy);
+    ctx.beginPath();
+    ctx.moveTo(padL, py);
+    ctx.lineTo(w - padR, py);
+    ctx.stroke();
+
+    ctx.fillStyle = 'rgba(212, 212, 212, 0.55)';
+    ctx.font = '9px "JetBrains Mono", monospace';
+    ctx.textAlign = 'right';
+    ctx.fillText(`${gy}`, padL - 4, py + 3);
+  }
+
+  const zeroX = mapX(0);
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.16)';
+  ctx.setLineDash([2, 3]);
+  ctx.beginPath();
+  ctx.moveTo(zeroX, padT);
+  ctx.lineTo(zeroX, padT + plotH);
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  const towerX = mapX(SIM_CONSTANTS.TOWER_X);
+  const towerTopY = mapY(SIM_CONSTANTS.TOWER_HEIGHT);
+  const groundY = mapY(0);
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.22)';
+  ctx.fillRect(towerX - 4, towerTopY, 8, groundY - towerTopY);
+
+  const armY = mapY(snapshot.carriageY);
+  ctx.strokeStyle = '#ffffff';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(towerX + 4, armY);
+  ctx.lineTo(mapX(4), armY);
+  ctx.stroke();
+
+  const envLeft = mapX(-9);
+  const envRight = mapX(9);
+  const envTop = mapY(SIM_CONSTANTS.CATCH_TARGET_Y + 14);
+  const envBottom = mapY(SIM_CONSTANTS.CATCH_TARGET_Y - 14);
+  ctx.strokeStyle = 'rgba(52, 211, 153, 0.5)';
+  ctx.lineWidth = 1;
+  ctx.strokeRect(envLeft, envTop, envRight - envLeft, envBottom - envTop);
+
+  const pts = snapshot.trajectory;
+  if (pts.length > 1) {
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    for (let i = 0; i < pts.length; i++) {
+      const px = mapX(Math.max(minX, Math.min(maxX, pts[i].x)));
+      const py = mapY(Math.max(minY, Math.min(maxY, pts[i].y)));
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.stroke();
+  }
+
+  const activeVeh =
+    snapshot.focusVehicle === 'SHIP' ? snapshot.ship : snapshot.booster;
+  const vx = mapX(Math.max(minX, Math.min(maxX, activeVeh.pos.x)));
+  const vy = mapY(Math.max(minY, Math.min(maxY, activeVeh.pos.y)));
+  ctx.fillStyle = snapshot.phase === 'ABORT_DIVERT' ? '#fb7185' : '#ffffff';
+  ctx.beginPath();
+  ctx.arc(vx, vy, 3.5, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.fillStyle = 'rgba(212, 212, 212, 0.55)';
+  ctx.font = '9px "JetBrains Mono", monospace';
+  ctx.textAlign = 'center';
+  for (const gx of [-20, 0, 20, 40]) {
+    ctx.fillText(`${gx}m`, mapX(gx), h - 4);
+  }
+}
+
+function drawInlineDualSeries(
+  canvas: HTMLCanvasElement,
+  data: TelemetryPoint[],
+  getA: (p: TelemetryPoint) => number,
+  getB: (p: TelemetryPoint) => number,
+  colorA: string,
+  colorB: string,
+) {
+  const setup = setupTelemetryCanvas(canvas);
+  if (!setup) return;
+  const { ctx, w, h } = setup;
+
+  ctx.clearRect(0, 0, w, h);
+
+  const padL = 30;
+  const padR = 8;
+  const padT = 8;
+  const padB = 12;
+  const plotW = w - padL - padR;
+  const plotH = h - padT - padB;
+
+  const slice = data.slice(-140);
+
+  let minV = Infinity;
+  let maxV = -Infinity;
+
+  for (const pt of slice) {
+    const a = getA(pt);
+    const b = getB(pt);
+    if (a < minV) minV = a;
+    if (a > maxV) maxV = a;
+    if (b < minV) minV = b;
+    if (b > maxV) maxV = b;
+  }
+  if (!Number.isFinite(minV) || !Number.isFinite(maxV)) {
+    minV = -1;
+    maxV = 1;
+  } else if (Math.abs(maxV - minV) < 0.5) {
+    minV -= 1;
+    maxV += 1;
+  } else {
+    const margin = (maxV - minV) * 0.14;
+    minV -= margin;
+    maxV += margin;
+  }
+
+  const mapY = (v: number) =>
+    padT +
+    plotH -
+    ((Math.max(minV, Math.min(maxV, v)) - minV) / (maxV - minV)) * plotH;
+
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.08)';
+  ctx.lineWidth = 1;
+  ctx.fillStyle = 'rgba(212, 212, 212, 0.55)';
+  ctx.font = '9px "JetBrains Mono", monospace';
+  ctx.textAlign = 'right';
+
+  const ticks = [maxV, (maxV + minV) / 2, minV];
+  for (const val of ticks) {
+    const py = mapY(val);
+    ctx.beginPath();
+    ctx.moveTo(padL, py);
+    ctx.lineTo(w - padR, py);
+    ctx.stroke();
+    ctx.fillText(
+      Math.abs(val) >= 10 ? val.toFixed(0) : val.toFixed(1),
+      padL - 4,
+      py + 3,
+    );
+  }
+
+  if (minV < 0 && maxV > 0) {
+    const zy = mapY(0);
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.22)';
+    ctx.setLineDash([2, 3]);
+    ctx.beginPath();
+    ctx.moveTo(padL, zy);
+    ctx.lineTo(w - padR, zy);
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+
+  if (slice.length < 2) return;
+
+  const drawLine = (getter: (p: TelemetryPoint) => number, color: string) => {
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    for (let i = 0; i < slice.length; i++) {
+      const px = padL + (i / (slice.length - 1)) * plotW;
+      const py = mapY(getter(slice[i]));
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.stroke();
+  };
+
+  drawLine(getA, colorA);
+  drawLine(getB, colorB);
+}
 
 const VISUAL_TOGGLES: Array<{
   key: keyof Pick<
     VisualOptions,
-    | 'showXRay'
-    | 'showAnnotations'
-    | 'showVectors'
-    | 'showTrajectory'
-    | 'showCatchEnvelope'
-    | 'showExhaustFX'
+    'showVectors' | 'showTrajectory' | 'showXRay' | 'showAnnotations'
   >;
   label: string;
   icon: React.FC<{ className?: string }>;
 }> = [
-  { key: 'showXRay', label: 'X-Ray', icon: ScanEye },
+  { key: 'showVectors', label: 'Véc tơ lực 3D', icon: MoveUpRight },
+  { key: 'showTrajectory', label: 'Đường quỹ đạo', icon: Route },
+  { key: 'showXRay', label: 'X-Ray bồn chứa', icon: ScanEye },
   { key: 'showAnnotations', label: 'Chú thích 3D', icon: Tag },
-  { key: 'showVectors', label: 'Vector lực', icon: MoveUpRight },
-  { key: 'showTrajectory', label: 'Quỹ đạo', icon: Route },
-  { key: 'showCatchEnvelope', label: 'Vùng bắt', icon: Box },
-  { key: 'showExhaustFX', label: 'Khói lửa', icon: Flame },
 ];
 
 interface SliderRowProps {
@@ -124,20 +334,89 @@ export const ControlLabPanel: React.FC<ControlLabPanelProps> = ({
   params,
   visuals,
   snapshot,
-  activeScenario,
   onUpdateParams,
   onUpdateVisuals,
-  onApplyScenario,
   onTriggerGust,
   onTriggerAbort,
+  onOpenPrinciples,
   onStepOnce,
 }) => {
-  const [activeTab, setActiveTab] = useState<ControlTab>('scenarios');
+  const [drawerMode, setDrawerMode] = useState<DrawerMode>('control');
+  const [activeTab, setActiveTab] = useState<ControlTab>('incidents');
+
+  const trajRef = useRef<HTMLCanvasElement | null>(null);
+  const velRef = useRef<HTMLCanvasElement | null>(null);
+  const forceRef = useRef<HTMLCanvasElement | null>(null);
+  const pidRef = useRef<HTMLCanvasElement | null>(null);
+
+  useEffect(() => {
+    if (!isOpen || drawerMode !== 'telemetry') return;
+
+    if (trajRef.current) {
+      drawInlineTrajectory2D(trajRef.current, snapshot);
+    }
+    if (velRef.current) {
+      drawInlineDualSeries(
+        velRef.current,
+        snapshot.telemetry,
+        (p) => p.vy,
+        (p) => p.vx,
+        '#ffffff',
+        '#fbbf24',
+      );
+    }
+    if (forceRef.current) {
+      drawInlineDualSeries(
+        forceRef.current,
+        snapshot.telemetry,
+        (p) => p.thrustMN,
+        (p) => p.shockForceMN,
+        '#60a5fa',
+        '#34d399',
+      );
+    }
+    if (pidRef.current) {
+      drawInlineDualSeries(
+        pidRef.current,
+        snapshot.telemetry,
+        (p) => p.gimbalDeg,
+        (p) => p.posErrorM,
+        '#ffffff',
+        '#fb7185',
+      );
+    }
+  }, [isOpen, drawerMode, snapshot]);
+
+  const stageLabel =
+    snapshot.focusVehicle === 'STACK'
+      ? 'Tổ hợp 2 tầng'
+      : snapshot.focusVehicle === 'SHIP'
+        ? 'Tàu Starship'
+        : 'Tầng đẩy Super Heavy';
+
+  const safetyColor =
+    snapshot.safetyScore >= 75
+      ? 'bg-emerald-400'
+      : snapshot.safetyScore >= 45
+        ? 'bg-amber-400'
+        : 'bg-rose-400';
+
+  const latestTelemetry = snapshot.telemetry[snapshot.telemetry.length - 1];
 
   const hasAnyFailure =
     params.failures.softwareGlitch ||
     params.failures.crosswind80 ||
     params.failures.stuckGridFin;
+
+  const stormLaunchOutcome: StormLaunchOutcome =
+    (params as SimParams & { stormLaunchOutcome?: StormLaunchOutcome })
+      .stormLaunchOutcome ?? 'auto';
+
+  const setStormLaunchOutcome = (outcome: StormLaunchOutcome) => {
+    onUpdateParams({
+      stormLaunchOutcome: outcome,
+    } as Partial<SimParams>);
+  };
 
   const toggleFailure = (key: keyof FailureInjection) => {
     onUpdateParams({
@@ -163,6 +442,9 @@ export const ControlLabPanel: React.FC<ControlLabPanelProps> = ({
       pidPos: { ...DEFAULT_PARAMS.pidPos },
       pidAtt: { ...DEFAULT_PARAMS.pidAtt },
       pidVert: { ...DEFAULT_PARAMS.pidVert },
+      damperK: DEFAULT_PARAMS.damperK,
+      damperC: DEFAULT_PARAMS.damperC,
+      windSpeed: DEFAULT_PARAMS.windSpeed,
     });
   };
 
@@ -181,195 +463,233 @@ export const ControlLabPanel: React.FC<ControlLabPanelProps> = ({
         <div className="flex items-center gap-2">
           <SlidersHorizontal className="h-3.5 w-3.5 text-white" />
           <h2 className="font-display text-xs font-semibold tracking-wide text-white">
-            Bảng điều khiển bay
+            Kỹ thuật &amp; Điều khiển bay
           </h2>
         </div>
         <button
           type="button"
           onClick={onClose}
-          aria-label="Đóng bảng điều khiển"
+          aria-label="Đóng bảng kỹ thuật"
           className="liquid-glass-pill h-7 w-7 p-0"
         >
           <X className="h-3.5 w-3.5" />
         </button>
       </div>
 
-      {/* Tactile 3-Tab Pill Switcher */}
-      <div className="border-b border-white/16 px-3 py-2" role="tablist">
-        <div className="grid grid-cols-[0.88fr_1.34fr_0.88fr] gap-1 rounded-full border border-white/20 bg-white/[0.08] p-1 shadow-[inset_0_1px_0_rgba(255,255,255,0.24)]">
-          {(
-            [
-              { id: 'scenarios', label: 'Kịch bản', icon: Compass },
-              { id: 'pid', label: 'PID & Giảm chấn', icon: SlidersHorizontal },
-              { id: 'manual', label: 'Thủ công', icon: Gamepad2 },
-            ] as const
-          ).map(({ id, label, icon: Icon }) => {
-            const active = activeTab === id;
-            return (
-              <button
-                key={id}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                onClick={() => setActiveTab(id)}
-                className={`flex items-center justify-center gap-1 rounded-full py-1.5 text-[11px] font-medium transition-all duration-200 ease-out active:scale-[0.95] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-white/80 ${
-                  active
-                    ? 'bg-white text-slate-950 shadow-[inset_0_1px_0_rgba(255,255,255,0.98)] [text-shadow:none]'
-                    : 'text-slate-100/90 hover:bg-white/[0.16] hover:text-white'
-                }`}
-              >
-                <Icon className="h-3 w-3 shrink-0" />
-                <span className="truncate">{label}</span>
-              </button>
-            );
-          })}
+      {/* Unified Top Mode Pill Bar: Điều khiển | Biểu đồ | Nguyên lý */}
+      <div className="border-b border-white/14 bg-white/[0.03] px-3 py-2">
+        <div
+          className="grid grid-cols-3 gap-1 rounded-full border border-white/20 bg-white/[0.08] p-1 shadow-[inset_0_1px_0_rgba(255,255,255,0.24)]"
+          role="tablist"
+          aria-label="Chế độ ngăn kỹ thuật"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={drawerMode === 'control'}
+            onClick={() => setDrawerMode('control')}
+            className={`flex items-center justify-center gap-1 rounded-full py-1.5 text-[11px] font-semibold transition-all duration-200 ease-out active:scale-[0.95] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-white/80 ${
+              drawerMode === 'control'
+                ? 'bg-white text-slate-950 shadow-[inset_0_1px_0_rgba(255,255,255,0.98)] [text-shadow:none]'
+                : 'text-slate-100/90 hover:bg-white/[0.16] hover:text-white'
+            }`}
+          >
+            <SlidersHorizontal className="h-3 w-3 shrink-0" />
+            <span className="truncate">Điều khiển</span>
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={drawerMode === 'telemetry'}
+            onClick={() => setDrawerMode('telemetry')}
+            className={`flex items-center justify-center gap-1 rounded-full py-1.5 text-[11px] font-semibold transition-all duration-200 ease-out active:scale-[0.95] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-white/80 ${
+              drawerMode === 'telemetry'
+                ? 'bg-white text-slate-950 shadow-[inset_0_1px_0_rgba(255,255,255,0.98)] [text-shadow:none]'
+                : 'text-slate-100/90 hover:bg-white/[0.16] hover:text-white'
+            }`}
+          >
+            <Activity className="h-3 w-3 shrink-0" />
+            <span className="truncate">Biểu đồ</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onOpenPrinciples}
+            className="flex items-center justify-center gap-1 rounded-full py-1.5 text-[11px] font-semibold text-slate-100/90 transition-all duration-200 ease-out hover:bg-white/[0.16] hover:text-white active:scale-[0.95] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-white/80"
+          >
+            <BookOpen className="h-3 w-3 shrink-0" />
+            <span className="truncate">Nguyên lý</span>
+          </button>
         </div>
       </div>
 
+      {/* Sub-Tabs for Control Mode: 2 Crisp Unique Tabs */}
+      {drawerMode === 'control' && (
+        <div className="border-b border-white/16 px-3 py-2" role="tablist">
+          <div className="grid grid-cols-2 gap-1 rounded-full border border-white/16 bg-white/[0.05] p-1">
+            {(
+              [
+                { id: 'incidents', label: 'Sự cố & Hiển thị', icon: AlertTriangle },
+                { id: 'pid', label: 'PID & Giảm chấn', icon: SlidersHorizontal },
+              ] as const
+            ).map(({ id, label, icon: Icon }) => {
+              const active = activeTab === id;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => setActiveTab(id)}
+                  className={`flex items-center justify-center gap-1.5 rounded-full py-1.5 text-[11px] font-medium transition-all duration-200 ease-out active:scale-[0.95] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-white/80 ${
+                    active
+                      ? 'bg-white text-slate-950 shadow-[inset_0_1px_0_rgba(255,255,255,0.98)] [text-shadow:none]'
+                      : 'text-slate-100/90 hover:bg-white/[0.16] hover:text-white'
+                  }`}
+                >
+                  <Icon className="h-3 w-3 shrink-0" />
+                  <span className="truncate">{label}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       {/* Scrollable Body */}
       <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3.5">
-        {activeTab === 'scenarios' && (
-          <div className="space-y-4">
-            {/* 3D Display Toggles Section */}
-            <div className="space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="text-[11px] font-medium text-slate-200/85">
-                  Hiển thị 3D
+        {drawerMode === 'telemetry' && (
+          <div className="space-y-3">
+            {/* Live Telemetry Summary Strip */}
+            <div className="space-y-2.5 rounded-2xl border border-white/16 bg-white/[0.05] p-3">
+              <div className="flex items-center justify-between text-xs">
+                <span className="text-slate-200/80">Phương tiện theo dõi</span>
+                <span className="font-display font-semibold text-white">
+                  {stageLabel}
                 </span>
-                {onStepOnce && (
-                  <button
-                    type="button"
-                    onClick={onStepOnce}
-                    title="Tiến thêm 1 bước mô phỏng"
-                    className="liquid-glass-pill h-6 px-2.5 text-[10px] font-medium"
-                  >
-                    <StepForward className="h-3 w-3" />
-                    <span>Bước +1</span>
-                  </button>
-                )}
               </div>
 
-              <div className="grid grid-cols-2 gap-1.5">
-                {VISUAL_TOGGLES.map(({ key, label, icon: Icon }) => {
-                  const enabled = visuals[key];
-                  return (
-                    <button
-                      key={key}
-                      type="button"
-                      onClick={() => onUpdateVisuals({ [key]: !enabled })}
-                      aria-pressed={enabled}
-                      className={`${
-                        enabled ? 'liquid-glass-active' : 'liquid-glass-pill'
-                      } h-8 justify-start px-3 text-[11px] font-medium`}
-                    >
-                      <Icon className="h-3.5 w-3.5 shrink-0" />
-                      <span className="truncate">{label}</span>
-                    </button>
-                  );
-                })}
+              <div className="space-y-1">
+                <div className="flex items-center justify-between text-[11px]">
+                  <span className="text-slate-200/80">Điểm an toàn bệ phóng</span>
+                  <span className="font-mono-tech font-semibold text-white tabular-nums">
+                    {Math.round(snapshot.safetyScore)}%
+                  </span>
+                </div>
+                <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/15">
+                  <div
+                    className={`h-full transition-[width] duration-150 ${safetyColor}`}
+                    style={{
+                      width: `${Math.max(0, Math.min(100, snapshot.safetyScore))}%`,
+                    }}
+                  />
+                </div>
               </div>
 
-              {/* Time of Day & Auto Director Controls */}
-              <div className="space-y-2 pt-1.5">
-                <div className="flex items-center justify-between text-[11px] font-medium text-slate-200/85">
-                  <span>Thời điểm</span>
-                </div>
-                <div
-                  className="grid grid-cols-3 gap-1 rounded-full border border-white/20 bg-white/[0.08] p-1 shadow-[inset_0_1px_0_rgba(255,255,255,0.24)]"
-                  role="group"
-                  aria-label="Chọn thời điểm ánh sáng"
-                >
-                  {TIME_OF_DAY_ITEMS.map(({ id, label, icon: Icon }) => {
-                    const active = visuals.timeOfDay === id;
-                    return (
-                      <button
-                        key={id}
-                        type="button"
-                        onClick={() => onUpdateVisuals({ timeOfDay: id })}
-                        aria-pressed={active}
-                        className={`flex h-7 items-center justify-center gap-1 rounded-full text-[11px] font-medium transition-all duration-200 ease-out active:scale-[0.95] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-white/80 ${
-                          active
-                            ? 'bg-white text-slate-950 shadow-[inset_0_1px_0_rgba(255,255,255,0.98)] [text-shadow:none]'
-                            : 'text-slate-100/90 hover:bg-white/[0.16] hover:text-white'
-                        }`}
-                      >
-                        <Icon className="h-3 w-3 shrink-0" />
-                        <span className="truncate">{label}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-
-                <button
-                  type="button"
-                  onClick={() =>
-                    onUpdateVisuals({ autoDirector: !visuals.autoDirector })
-                  }
-                  aria-pressed={visuals.autoDirector}
-                  className={`${
-                    visuals.autoDirector ? 'liquid-glass-active' : 'liquid-glass-pill'
-                  } h-8 w-full justify-between px-3 text-[11px] font-medium`}
-                >
-                  <span className="flex items-center gap-1.5">
-                    <Clapperboard className="h-3.5 w-3.5 shrink-0" />
-                    <span>Đạo diễn tự động</span>
+              <div className="grid grid-cols-2 gap-2 pt-0.5 text-[11px]">
+                <div className="flex items-center justify-between border-r border-white/15 pr-2">
+                  <span className="text-slate-200/80">Mở cánh tay</span>
+                  <span className="font-mono-tech font-medium text-white tabular-nums">
+                    {snapshot.armGapZ.toFixed(1)} m
                   </span>
-                  <span
-                    className={`font-mono-tech text-[10px] ${
-                      visuals.autoDirector ? 'text-slate-700' : 'text-slate-200/85'
-                    }`}
-                  >
-                    {visuals.autoDirector ? 'Đang bật' : 'Đang tắt'}
+                </div>
+                <div className="flex items-center justify-between pl-1">
+                  <span className="text-slate-200/80">Thủy lực</span>
+                  <span className="font-mono-tech font-medium text-white tabular-nums">
+                    {Math.round(snapshot.hydraulicPressureBar)} bar
                   </span>
-                </button>
+                </div>
               </div>
             </div>
 
-            {/* Scenarios List */}
-            <div className="space-y-1.5 border-t border-white/16 pt-3.5">
-              <div className="text-[11px] font-medium text-slate-200/85">
-                Chọn kịch bản nhiệm vụ
-              </div>
-              <div className="divide-y divide-white/12 overflow-hidden rounded-2xl border border-white/18 bg-white/[0.05]">
-                {(Object.keys(SCENARIO_PRESETS) as ScenarioId[]).map((id) => {
-                  const preset = SCENARIO_PRESETS[id];
-                  const active = activeScenario === id;
-                  return (
-                    <button
-                      key={id}
-                      type="button"
-                      onClick={() => onApplyScenario(id)}
-                      className={`w-full px-3 py-2.5 text-left transition-all duration-200 ease-out active:scale-[0.98] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-white/70 ${
-                        active
-                          ? 'bg-white/[0.18] text-white'
-                          : 'bg-transparent text-slate-100 hover:bg-white/[0.1]'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-xs leading-snug font-medium">
-                          {preset.name}
-                        </span>
-                        <span
-                          className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium ${
-                            active
-                              ? 'bg-white text-slate-950 [text-shadow:none]'
-                              : 'bg-white/14 text-slate-100'
-                          }`}
-                        >
-                          {preset.badge}
-                        </span>
-                      </div>
-                      <p className="mt-1 text-[11px] leading-relaxed text-slate-200/80">
-                        {preset.description}
-                      </p>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
+            {/* 4 Real-Time DPR-Scaled Canvases */}
+            <div className="divide-y divide-white/12">
+              <section className="py-2">
+                <div className="mb-1 flex items-center justify-between text-[11px]">
+                  <span className="font-medium text-slate-100">
+                    1. Quỹ đạo ngang và độ cao
+                  </span>
+                  <span className="font-mono-tech text-[10px] text-slate-300 tabular-nums">
+                    X: {latestTelemetry ? latestTelemetry.x.toFixed(1) : '0.0'} m
+                  </span>
+                </div>
+                <canvas
+                  ref={trajRef}
+                  className="h-[110px] w-full rounded-xl bg-white/[0.04]"
+                />
+              </section>
 
+              <section className="py-2">
+                <div className="mb-1 flex items-center justify-between text-[11px]">
+                  <span className="font-medium text-slate-100">
+                    2. Vận tốc dọc và ngang
+                  </span>
+                  <div className="font-mono-tech flex items-center gap-2 text-[10px] tabular-nums">
+                    <span className="text-white">
+                      vy {latestTelemetry ? latestTelemetry.vy.toFixed(1) : '0.0'}
+                    </span>
+                    <span className="text-amber-300">
+                      vx {latestTelemetry ? latestTelemetry.vx.toFixed(1) : '0.0'}
+                    </span>
+                  </div>
+                </div>
+                <canvas
+                  ref={velRef}
+                  className="h-[90px] w-full rounded-xl bg-white/[0.04]"
+                />
+              </section>
+
+              <section className="py-2">
+                <div className="mb-1 flex items-center justify-between text-[11px]">
+                  <span className="font-medium text-slate-100">
+                    3. Lực đẩy Raptor và giảm chấn
+                  </span>
+                  <div className="font-mono-tech flex items-center gap-2 text-[10px] tabular-nums">
+                    <span className="text-blue-300">
+                      {latestTelemetry ? latestTelemetry.thrustMN.toFixed(1) : '0.0'} MN
+                    </span>
+                    <span className="text-emerald-300">
+                      {latestTelemetry
+                        ? latestTelemetry.shockForceMN.toFixed(2)
+                        : '0.00'}{' '}
+                      MN
+                    </span>
+                  </div>
+                </div>
+                <canvas
+                  ref={forceRef}
+                  className="h-[90px] w-full rounded-xl bg-white/[0.04]"
+                />
+              </section>
+
+              <section className="py-2">
+                <div className="mb-1 flex items-center justify-between text-[11px]">
+                  <span className="font-medium text-slate-100">
+                    4. Góc lái động cơ và sai số vị trí
+                  </span>
+                  <div className="font-mono-tech flex items-center gap-2 text-[10px] tabular-nums">
+                    <span className="text-white">
+                      {latestTelemetry ? latestTelemetry.gimbalDeg.toFixed(1) : '0.0'}°
+                    </span>
+                    <span className="text-rose-300">
+                      {latestTelemetry ? latestTelemetry.posErrorM.toFixed(1) : '0.0'} m
+                    </span>
+                  </div>
+                </div>
+                <canvas
+                  ref={pidRef}
+                  className="h-[90px] w-full rounded-xl bg-white/[0.04]"
+                />
+              </section>
+            </div>
+          </div>
+        )}
+
+        {drawerMode === 'control' && activeTab === 'incidents' && (
+          <div className="space-y-4">
             {/* Go/No-Go Offshore Failure Injection Section */}
-            <div className="space-y-2 border-t border-white/16 pt-3.5">
+            <div className="space-y-2">
               <div className="flex items-center justify-between gap-2">
                 <span className="flex items-center gap-1.5 text-[11px] font-medium text-rose-200/95">
                   <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-rose-400" />
@@ -391,7 +711,7 @@ export const ControlLabPanel: React.FC<ControlLabPanelProps> = ({
                   [
                     {
                       key: 'softwareGlitch',
-                      label: 'Lỗi phần mềm máy tính bay (No-Go)',
+                      label: 'Lỗi máy tính bay (No-Go)',
                     },
                     {
                       key: 'crosswind80',
@@ -432,80 +752,88 @@ export const ControlLabPanel: React.FC<ControlLabPanelProps> = ({
               </div>
             </div>
 
-            {/* Environment Parameters */}
-            <div className="space-y-3 border-t border-white/16 pt-3.5">
-              <div className="text-[11px] font-medium text-slate-200/85">
-                Môi trường và điều kiện ban đầu
+            {/* Compact Storm Launch Outcome Selector */}
+            <div className="space-y-2 border-t border-white/16 pt-3.5">
+              <div className="flex items-center gap-1.5 text-[11px] font-medium text-amber-200/95">
+                <CloudLightning className="h-3.5 w-3.5 shrink-0 text-amber-300" />
+                <span>Kịch bản phóng trong Mưa bão</span>
               </div>
 
-              <SliderRow
-                label="Tốc độ gió ngang"
-                valueDisplay={`${params.windSpeed.toFixed(0)} m/s`}
-                min={0}
-                max={28}
-                step={1}
-                value={params.windSpeed}
-                onChange={(v) => onUpdateParams({ windSpeed: v })}
-              />
+              <div
+                className="flex flex-col gap-1.5"
+                role="radiogroup"
+                aria-label="Kịch bản phóng trong Mưa bão"
+              >
+                {STORM_OUTCOME_OPTIONS.map(({ id, label }) => {
+                  const active = stormLaunchOutcome === id;
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      role="radio"
+                      aria-checked={active}
+                      onClick={() => setStormLaunchOutcome(id)}
+                      className={`flex w-full items-center justify-between gap-2 rounded-xl border px-3 py-2 text-left text-[11px] font-medium transition-all duration-200 ease-out active:scale-[0.98] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-amber-300 ${
+                        active
+                          ? 'border-amber-300/65 bg-amber-400/20 text-amber-50 shadow-[inset_0_1px_0_rgba(255,255,255,0.24)]'
+                          : 'border-white/14 bg-white/[0.05] text-slate-100/90 hover:border-white/28 hover:bg-white/[0.11]'
+                      }`}
+                    >
+                      <span className="truncate">{label}</span>
+                      <span
+                        className={`h-2 w-2 shrink-0 rounded-full ${
+                          active ? 'bg-amber-300 shadow-[0_0_8px_rgba(252,211,77,0.8)]' : 'bg-white/20'
+                        }`}
+                      />
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
 
-              <SliderRow
-                label="Độ lệch X vào vùng bắt"
-                valueDisplay={`${params.initialOffsetX.toFixed(0)} m`}
-                min={-35}
-                max={35}
-                step={1}
-                value={params.initialOffsetX}
-                onChange={(v) => onUpdateParams({ initialOffsetX: v })}
-              />
+            {/* 3D Technical Display Overlays */}
+            <div className="space-y-2 border-t border-white/16 pt-3.5">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-medium text-slate-200/85">
+                  Lớp hiển thị kỹ thuật 3D
+                </span>
+                {onStepOnce && (
+                  <button
+                    type="button"
+                    onClick={onStepOnce}
+                    title="Tiến thêm 1 bước mô phỏng"
+                    className="liquid-glass-pill h-6 px-2.5 text-[10px] font-medium"
+                  >
+                    <StepForward className="h-3 w-3" />
+                    <span>Bước +1</span>
+                  </button>
+                )}
+              </div>
 
-              <SliderRow
-                label="Độ lệch Z vào vùng bắt"
-                valueDisplay={`${params.initialOffsetZ.toFixed(0)} m`}
-                min={-20}
-                max={20}
-                step={1}
-                value={params.initialOffsetZ}
-                onChange={(v) => onUpdateParams({ initialOffsetZ: v })}
-              />
-
-              <SliderRow
-                label="Khối lượng khô tầng đẩy"
-                valueDisplay={`${(params.dryMass / 1000).toFixed(0)} tấn`}
-                min={180_000}
-                max={320_000}
-                step={5_000}
-                value={params.dryMass}
-                onChange={(v) => onUpdateParams({ dryMass: v })}
-              />
-
-              <div className="space-y-2 pt-1">
-                <label className="flex cursor-pointer items-center justify-between text-xs text-slate-100">
-                  <span>Gió giật ngẫu nhiên</span>
-                  <input
-                    type="checkbox"
-                    checked={params.windGusts}
-                    onChange={(e) => onUpdateParams({ windGusts: e.target.checked })}
-                    className="h-3.5 w-3.5 accent-white"
-                  />
-                </label>
-
-                <label className="flex cursor-pointer items-center justify-between text-xs text-slate-100">
-                  <span>Tự động hủy bắt bảo vệ tháp</span>
-                  <input
-                    type="checkbox"
-                    checked={params.safetyAbortEnabled}
-                    onChange={(e) =>
-                      onUpdateParams({ safetyAbortEnabled: e.target.checked })
-                    }
-                    className="h-3.5 w-3.5 accent-white"
-                  />
-                </label>
+              <div className="grid grid-cols-2 gap-1.5">
+                {VISUAL_TOGGLES.map(({ key, label, icon: Icon }) => {
+                  const enabled = visuals[key];
+                  return (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => onUpdateVisuals({ [key]: !enabled })}
+                      aria-pressed={enabled}
+                      className={`${
+                        enabled ? 'liquid-glass-active' : 'liquid-glass-pill'
+                      } h-8 justify-start px-3 text-[11px] font-medium`}
+                    >
+                      <Icon className="h-3.5 w-3.5 shrink-0" />
+                      <span className="truncate">{label}</span>
+                    </button>
+                  );
+                })}
               </div>
             </div>
           </div>
         )}
 
-        {activeTab === 'pid' && (
+        {drawerMode === 'control' && activeTab === 'pid' && (
           <div className="space-y-4">
             {/* Live PID Outputs */}
             <div className="grid grid-cols-3 gap-2 border-b border-white/16 pb-3">
@@ -661,123 +989,41 @@ export const ControlLabPanel: React.FC<ControlLabPanelProps> = ({
                 onChange={(v) => onUpdateParams({ damperC: v })}
               />
             </div>
-          </div>
-        )}
 
-        {activeTab === 'manual' && (
-          <div className="space-y-4">
-            <div className="flex items-center justify-between rounded-2xl border border-white/18 bg-white/[0.07] px-3.5 py-2.5">
-              <div>
-                <div className="text-xs font-medium text-white">
-                  Chế độ lái thủ công
-                </div>
-                <div className="text-[11px] text-slate-200/80">
-                  Tắt PID tự động để tự lái động cơ và cánh tay
-                </div>
+            {/* Wind Disturbance & Safety Tuning */}
+            <div className="space-y-2.5 border-t border-white/16 pt-3">
+              <div className="text-[11px] font-medium text-slate-200/85">
+                Nhiễu gió và an toàn
               </div>
-              <button
-                type="button"
-                role="switch"
-                aria-checked={params.manualMode}
-                onClick={() => onUpdateParams({ manualMode: !params.manualMode })}
-                className={`relative h-5 w-9 shrink-0 rounded-full transition-colors duration-200 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-white/80 ${
-                  params.manualMode ? 'bg-amber-400' : 'bg-white/25'
-                }`}
-              >
-                <span
-                  className={`block h-3.5 w-3.5 rounded-full bg-slate-950 transition-transform duration-200 ${
-                    params.manualMode ? 'translate-x-4.5' : 'translate-x-1'
-                  }`}
+              <SliderRow
+                label="Tốc độ gió ngang"
+                valueDisplay={`${params.windSpeed.toFixed(0)} m/s`}
+                min={0}
+                max={28}
+                step={1}
+                value={params.windSpeed}
+                onChange={(v) => onUpdateParams({ windSpeed: v })}
+              />
+              <label className="flex cursor-pointer items-center justify-between text-xs text-slate-100">
+                <span>Gió giật ngẫu nhiên</span>
+                <input
+                  type="checkbox"
+                  checked={params.windGusts}
+                  onChange={(e) => onUpdateParams({ windGusts: e.target.checked })}
+                  className="h-3.5 w-3.5 accent-white"
                 />
-              </button>
-            </div>
-
-            <div className="space-y-3">
-              <SliderRow
-                label="Mức ga động cơ"
-                valueDisplay={`${Math.round(params.manualThrottle * 100)}%`}
-                min={0}
-                max={1}
-                step={0.02}
-                value={params.manualThrottle}
-                onChange={(v) => onUpdateParams({ manualThrottle: v })}
-              />
-
-              <SliderRow
-                label="Góc lái động cơ trục X"
-                valueDisplay={`${Math.round(params.manualGimbalX * 15)}°`}
-                min={-1}
-                max={1}
-                step={0.05}
-                value={params.manualGimbalX}
-                onChange={(v) => onUpdateParams({ manualGimbalX: v })}
-              />
-
-              <SliderRow
-                label="Góc lái động cơ trục Z"
-                valueDisplay={`${Math.round(params.manualGimbalZ * 15)}°`}
-                min={-1}
-                max={1}
-                step={0.05}
-                value={params.manualGimbalZ}
-                onChange={(v) => onUpdateParams({ manualGimbalZ: v })}
-              />
-
-              <SliderRow
-                label="Đóng kẹp cánh tay"
-                valueDisplay={`${Math.round(params.manualArmClamp * 100)}%`}
-                min={0}
-                max={1}
-                step={0.05}
-                value={params.manualArmClamp}
-                onChange={(v) => onUpdateParams({ manualArmClamp: v })}
-              />
-            </div>
-
-            {/* Keyboard Shortcuts */}
-            <div className="space-y-2 border-t border-white/16 pt-3">
-              <div className="flex items-center gap-1.5 text-[11px] font-medium text-slate-200/85">
-                <Keyboard className="h-3.5 w-3.5" />
-                <span>Phím tắt điều khiển</span>
-              </div>
-              <div className="grid grid-cols-2 gap-x-3 gap-y-1.5 text-[11px]">
-                <div className="flex items-center justify-between text-slate-100/90">
-                  <span>Camera 1 đến 7</span>
-                  <kbd className="font-mono-tech rounded-full border border-white/22 bg-white/[0.1] px-2 py-0.5 text-[10px] text-white">
-                    1-7
-                  </kbd>
-                </div>
-                <div className="flex items-center justify-between text-slate-100/90">
-                  <span>Tạm dừng</span>
-                  <kbd className="font-mono-tech rounded-full border border-white/22 bg-white/[0.1] px-2 py-0.5 text-[10px] text-white">
-                    P
-                  </kbd>
-                </div>
-                <div className="flex items-center justify-between text-slate-100/90">
-                  <span>Chạy lại</span>
-                  <kbd className="font-mono-tech rounded-full border border-white/22 bg-white/[0.1] px-2 py-0.5 text-[10px] text-white">
-                    R
-                  </kbd>
-                </div>
-                <div className="flex items-center justify-between text-slate-100/90">
-                  <span>Tăng và giảm ga</span>
-                  <kbd className="font-mono-tech rounded-full border border-white/22 bg-white/[0.1] px-2 py-0.5 text-[10px] text-white">
-                    W / S
-                  </kbd>
-                </div>
-                <div className="flex items-center justify-between text-slate-100/90">
-                  <span>Lái ngang</span>
-                  <kbd className="font-mono-tech rounded-full border border-white/22 bg-white/[0.1] px-2 py-0.5 text-[10px] text-white">
-                    A / D
-                  </kbd>
-                </div>
-                <div className="flex items-center justify-between text-slate-100/90">
-                  <span>Đóng và mở kẹp</span>
-                  <kbd className="font-mono-tech rounded-full border border-white/22 bg-white/[0.1] px-2 py-0.5 text-[10px] text-white">
-                    Space
-                  </kbd>
-                </div>
-              </div>
+              </label>
+              <label className="flex cursor-pointer items-center justify-between text-xs text-slate-100">
+                <span>Tự động hủy bắt bảo vệ tháp</span>
+                <input
+                  type="checkbox"
+                  checked={params.safetyAbortEnabled}
+                  onChange={(e) =>
+                    onUpdateParams({ safetyAbortEnabled: e.target.checked })
+                  }
+                  className="h-3.5 w-3.5 accent-white"
+                />
+              </label>
             </div>
           </div>
         )}

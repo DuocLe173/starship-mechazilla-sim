@@ -19,6 +19,7 @@ export interface CameraRigProps {
 }
 
 const BLEND_RAMP_DURATION = 0.75; // seconds to ramp damping from silky glide to tight tracking
+const ZOOM_OUT_DURATION = 1.65; // seconds for silky cubic ease-in-out zoom-out in ALL modes (including 'free')
 const BLEND_START_RATE = 5.5;
 const TRACK_RATE_DEFAULT = 16.0;
 const TRACK_RATE_MOUNTED = 28.0;
@@ -192,8 +193,9 @@ function pickAutoDirectorMode(snap: SimSnapshot): CameraMode {
       return 'flap_cam';
     case 'SHIP_BELLYFLOP_FLIP':
       return 'return_cam';
-    case 'SHIP_CATCH':
     case 'STAGE0_RESTACK':
+      return 'overview';
+    case 'SHIP_CATCH':
     case 'MISSION_COMPLETE':
       return 'chopsticks';
     case 'ABORT_DIVERT':
@@ -232,6 +234,12 @@ export const CameraRig: React.FC<CameraRigProps> = ({
   const prevEffectiveModeRef = useRef<CameraMode>(cameraMode);
   const prevPhaseRef = useRef<string>('');
   const prevFocusedPartRef = useRef<InspectablePartId | null>(focusedLivePart);
+  const preInspectPosRef = useRef(new THREE.Vector3());
+  const preInspectLookRef = useRef(new THREE.Vector3());
+  const wasFreeModeRef = useRef(false);
+  const zoomOutTimerRef = useRef(0);
+  const zoomOutStartPosRef = useRef(new THREE.Vector3());
+  const zoomOutStartLookRef = useRef(new THREE.Vector3());
 
   const tmpFocus = useMemo(() => new THREE.Vector3(), []);
   const tmpDelta = useMemo(() => new THREE.Vector3(), []);
@@ -274,6 +282,19 @@ export const CameraRig: React.FC<CameraRigProps> = ({
     return out.set(snap.booster.pos.x, snap.booster.pos.y + 34, snap.booster.pos.z);
   };
 
+  // Cancel any active zoom-out glide immediately if user manually grabs OrbitControls
+  useEffect(() => {
+    const controls = orbitRef.current;
+    if (!controls) return;
+    const handleStart = () => {
+      zoomOutTimerRef.current = 0;
+    };
+    controls.addEventListener('start', handleStart);
+    return () => {
+      controls.removeEventListener('start', handleStart);
+    };
+  }, []);
+
   // Smoothly hand off pose when switching between any two camera modes (including 'free')
   useEffect(() => {
     const prevMode = prevModeRef.current;
@@ -292,6 +313,7 @@ export const CameraRig: React.FC<CameraRigProps> = ({
     }
 
     if (cameraMode === 'free') {
+      zoomOutTimerRef.current = 0;
       smoothedShakeAmp.current = 0;
       prevFocus.current.copy(focusNow);
       hasPrevFocus.current = true;
@@ -317,7 +339,8 @@ export const CameraRig: React.FC<CameraRigProps> = ({
     const snap = getLiveSnapshot();
 
     const activePart = focusedLivePart ?? null;
-    const focusedPartChanged = prevFocusedPartRef.current !== activePart;
+    const prevFocusedPart = prevFocusedPartRef.current;
+    const focusedPartChanged = prevFocusedPart !== activePart;
     prevFocusedPartRef.current = activePart;
 
     let partMeta: { radius: number; offset: [number, number, number] } | null = null;
@@ -383,6 +406,25 @@ export const CameraRig: React.FC<CameraRigProps> = ({
 
     // Re-anchor focus-relative offsets smoothly whenever live-part zoom activates, switches, or exits
     if (focusedPartChanged) {
+      if (prevFocusedPart === null && activePart !== null) {
+        // Save pre-inspect pose so closing LivePartGlassCard glides back cleanly in ALL modes (including 'free')
+        preInspectPosRef.current.copy(camera.position);
+        preInspectLookRef.current.copy(
+          orbitRef.current && cameraMode === 'free'
+            ? orbitRef.current.target
+            : currentLook.current,
+        );
+        wasFreeModeRef.current = cameraMode === 'free';
+        zoomOutTimerRef.current = 0;
+      } else if (prevFocusedPart !== null && activePart === null) {
+        // Capture close-up pose & start 1.65s cubic ease-in-out glide back in ALL modes (including 'free')
+        zoomOutStartPosRef.current.copy(camera.position);
+        zoomOutStartLookRef.current.copy(currentLook.current);
+        zoomOutTimerRef.current = ZOOM_OUT_DURATION;
+      } else {
+        zoomOutTimerRef.current = 0;
+      }
+
       if (effectiveMode === 'free' && !activePart && orbitRef.current) {
         orbitRef.current.target.copy(currentLook.current);
         orbitRef.current.update();
@@ -396,9 +438,50 @@ export const CameraRig: React.FC<CameraRigProps> = ({
       hasPrevFocus.current = true;
     }
 
+    if (activePart !== null || focusTeleported) {
+      zoomOutTimerRef.current = 0;
+    }
+
     if (!activePart && effectiveMode === 'free') {
       smoothedShakeAmp.current = 0;
       prevEffectiveModeRef.current = 'free';
+      if (zoomOutTimerRef.current > 0) {
+        // Silky 1.65s cubic ease-in-out zoom-out back to pre-inspect pose in 'free' mode
+        if (hasPrevFocus.current && !focusTeleported) {
+          tmpDelta.copy(focus).sub(prevFocus.current);
+          if (tmpDelta.lengthSq() > 1e-8) {
+            preInspectPosRef.current.add(tmpDelta);
+            preInspectLookRef.current.add(tmpDelta);
+            zoomOutStartPosRef.current.add(tmpDelta);
+            zoomOutStartLookRef.current.add(tmpDelta);
+          }
+        }
+        zoomOutTimerRef.current = Math.max(0, zoomOutTimerRef.current - dt);
+        const u = 1 - zoomOutTimerRef.current / ZOOM_OUT_DURATION;
+        const eased =
+          u < 0.5 ? 4 * u * u * u : 1 - Math.pow(-2 * u + 2, 3) / 2;
+        camera.position.lerpVectors(
+          zoomOutStartPosRef.current,
+          preInspectPosRef.current,
+          eased,
+        );
+        currentLook.current.lerpVectors(
+          zoomOutStartLookRef.current,
+          preInspectLookRef.current,
+          eased,
+        );
+        if (inSurfaceWorld && camera.position.y < SURFACE_GROUND_CLAMP_Y) {
+          camera.position.y = SURFACE_GROUND_CLAMP_Y;
+        }
+        if (orbitRef.current) {
+          orbitRef.current.target.copy(currentLook.current);
+          orbitRef.current.update();
+        }
+        prevFocus.current.copy(focus);
+        hasPrevFocus.current = true;
+        return;
+      }
+
       if (orbitRef.current) {
         if (!hasPrevFocus.current || focusTeleported) {
           // Re-center cleanly on rocket if user jumped across space while in free cam
@@ -490,8 +573,22 @@ export const CameraRig: React.FC<CameraRigProps> = ({
           break;
         }
         case 'ORBIT_STARLINK': {
-          desiredPos.set(focus.x + 34, focus.y + 18, focus.z + 46);
-          desiredLook.set(focus.x, focus.y - 5, focus.z);
+          // Camera on -X/+Z dorsal side facing directly into the Pez Dispenser bay & unfolding Starlink V3 train
+          const orbitPhaseTime = snap.phaseTime ?? snap.phaseProgress * 24.0;
+          const t1 = THREE.MathUtils.clamp(orbitPhaseTime / 4.5, 0, 1);
+          const s = t1 * t1 * (3 - 2 * t1);
+          const t2 = THREE.MathUtils.clamp((orbitPhaseTime - 4.5) / 15.5, 0, 1);
+          const sp = t2 * t2 * (3 - 2 * t2);
+          desiredPos.set(
+            focus.x + THREE.MathUtils.lerp(-26, -54, s) - 24 * sp,
+            focus.y + THREE.MathUtils.lerp(12, 26, s) + 12 * sp,
+            focus.z + THREE.MathUtils.lerp(26, 62, s) + 42 * sp,
+          );
+          desiredLook.set(
+            focus.x + THREE.MathUtils.lerp(-5, -18, s) - 26 * sp,
+            focus.y + THREE.MathUtils.lerp(7, 2, s) + 2 * sp,
+            focus.z,
+          );
           break;
         }
         case 'SHIP_REENTRY': {
@@ -514,9 +611,16 @@ export const CameraRig: React.FC<CameraRigProps> = ({
           }
           break;
         }
+        case 'STAGE0_RESTACK': {
+          // Wide turnaround framing covering OLM (x=0), 146m Mechazilla Tower (x=-20), East standby (x=+20/+44), and hoisted 150m Starship
+          const restackT = snap.phaseTime ?? snap.phaseProgress * 24.0;
+          const act3Lift = THREE.MathUtils.smoothstep(restackT, 12.5, 16.5);
+          desiredPos.set(162, THREE.MathUtils.lerp(74, 86, act3Lift), 204);
+          desiredLook.set(12, THREE.MathUtils.lerp(64, 78, act3Lift), 0);
+          break;
+        }
         case 'BOOSTER_CATCH':
         case 'SHIP_CATCH':
-        case 'STAGE0_RESTACK':
         case 'MISSION_COMPLETE':
         default: {
           desiredPos.set(focus.x + 56, Math.max(58, focus.y + 4), focus.z + 68);
@@ -639,32 +743,55 @@ export const CameraRig: React.FC<CameraRigProps> = ({
     desiredCamOffset.copy(desiredPos).sub(focus);
     desiredLookOffset.copy(desiredLook).sub(focus);
 
-    if (focusTeleported) {
-      // Focus teleported (>150m on timeline jump): snap directly so camera never flies across empty space
-      currentCamOffset.current.copy(desiredCamOffset);
-      currentLookOffset.current.copy(desiredLookOffset);
+    if (zoomOutTimerRef.current > 0 && !activePart && effectiveMode !== 'free') {
+      // Silky 1.65s cubic ease-in-out glide from closed LivePartGlassCard back to active flight angle
+      zoomOutTimerRef.current = Math.max(0, zoomOutTimerRef.current - dt);
+      const u = 1 - zoomOutTimerRef.current / ZOOM_OUT_DURATION;
+      const eased = u < 0.5 ? 4 * u * u * u : 1 - Math.pow(-2 * u + 2, 3) / 2;
+      camera.position.lerpVectors(zoomOutStartPosRef.current, desiredPos, eased);
+      currentLook.current.lerpVectors(zoomOutStartLookRef.current, desiredLook, eased);
+      if (inSurfaceWorld && camera.position.y < SURFACE_GROUND_CLAMP_Y) {
+        camera.position.y = SURFACE_GROUND_CLAMP_Y;
+      }
+      if (orbitRef.current) {
+        orbitRef.current.target.copy(currentLook.current);
+      }
+      currentCamOffset.current.copy(camera.position).sub(focus);
+      currentLookOffset.current.copy(currentLook.current).sub(focus);
       blendTimer.current = BLEND_RAMP_DURATION;
     } else {
-      if (phaseChanged || effectiveModeChanged) {
-        blendTimer.current = 0;
+      if (focusTeleported) {
+        // Focus teleported (>150m on timeline jump): snap directly so camera never flies across empty space
+        currentCamOffset.current.copy(desiredCamOffset);
+        currentLookOffset.current.copy(desiredLookOffset);
+        blendTimer.current = BLEND_RAMP_DURATION;
+      } else if (activePart) {
+        // Gentle zoom-IN lerp onto inspected live component
+        const alpha = 1 - Math.exp(-3.2 * dt);
+        currentCamOffset.current.lerp(desiredCamOffset, alpha);
+        currentLookOffset.current.lerp(desiredLookOffset, alpha);
+      } else {
+        if (phaseChanged || effectiveModeChanged) {
+          blendTimer.current = 0;
+        }
+        blendTimer.current = Math.min(BLEND_RAMP_DURATION, blendTimer.current + dt);
+        const rampT = blendTimer.current / BLEND_RAMP_DURATION;
+        const smoothRamp = rampT * rampT * (3 - 2 * rampT);
+        const targetRate = isVehicleMounted ? TRACK_RATE_MOUNTED : TRACK_RATE_DEFAULT;
+        const rate = BLEND_START_RATE + (targetRate - BLEND_START_RATE) * smoothRamp;
+        const alpha = 1 - Math.exp(-dt * rate);
+
+        currentCamOffset.current.lerp(desiredCamOffset, alpha);
+        currentLookOffset.current.lerp(desiredLookOffset, alpha);
       }
-      blendTimer.current = Math.min(BLEND_RAMP_DURATION, blendTimer.current + dt);
-      const rampT = blendTimer.current / BLEND_RAMP_DURATION;
-      const smoothRamp = rampT * rampT * (3 - 2 * rampT);
-      const targetRate = isVehicleMounted ? TRACK_RATE_MOUNTED : TRACK_RATE_DEFAULT;
-      const rate = BLEND_START_RATE + (targetRate - BLEND_START_RATE) * smoothRamp;
-      const alpha = 1 - Math.exp(-dt * rate);
 
-      currentCamOffset.current.lerp(desiredCamOffset, alpha);
-      currentLookOffset.current.lerp(desiredLookOffset, alpha);
+      camera.position.copy(focus).add(currentCamOffset.current);
+      if (inSurfaceWorld && camera.position.y < SURFACE_GROUND_CLAMP_Y) {
+        camera.position.y = SURFACE_GROUND_CLAMP_Y;
+        currentCamOffset.current.y = camera.position.y - focus.y;
+      }
+      currentLook.current.copy(focus).add(currentLookOffset.current);
     }
-
-    camera.position.copy(focus).add(currentCamOffset.current);
-    if (inSurfaceWorld && camera.position.y < SURFACE_GROUND_CLAMP_Y) {
-      camera.position.y = SURFACE_GROUND_CLAMP_Y;
-      currentCamOffset.current.y = camera.position.y - focus.y;
-    }
-    currentLook.current.copy(focus).add(currentLookOffset.current);
 
     prevFocus.current.copy(focus);
     hasPrevFocus.current = true;
@@ -687,9 +814,13 @@ export const CameraRig: React.FC<CameraRigProps> = ({
 
       if (activePower > 0.01) {
         const dist = camera.position.distanceTo(focus);
-        const distAtten = 1 / (1 + Math.pow(dist / 95, 1.35));
-        const maxAmp = activePart ? 0.14 : isVehicleMounted ? 0.16 : 0.42;
-        targetShakeAmp = activePower * distAtten * maxAmp;
+        const distAtten = 1 / (1 + Math.pow(dist / 105, 1.3));
+        const padProximityBoost =
+          snap.booster.visible && snap.booster.activeEngines >= 13 && snap.booster.pos.y < 140
+            ? 1.0 + 0.45 * (1 - snap.booster.pos.y / 140)
+            : 1.0;
+        const maxAmp = activePart ? 0.14 : isVehicleMounted ? 0.18 : 0.48;
+        targetShakeAmp = activePower * distAtten * maxAmp * padProximityBoost;
       }
     }
 

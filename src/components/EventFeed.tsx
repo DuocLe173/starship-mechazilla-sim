@@ -28,7 +28,7 @@ export const EventFeed: React.FC<EventFeedProps> = ({ events }) => {
     <div
       aria-live="polite"
       aria-label="Thông báo nhiệm vụ gần nhất"
-      className="pointer-events-none fixed bottom-[104px] left-4 z-20 flex w-[340px] max-w-[calc(100vw-32px)] flex-col gap-1.5"
+      className="pointer-events-none fixed bottom-[104px] left-4 sm:left-[84px] z-20 flex w-[340px] max-w-[calc(100vw-32px)] sm:max-w-[calc(100vw-100px)] flex-col gap-1.5"
     >
       {latest.map((evt, idx) => {
         const isNewest = idx === latest.length - 1;

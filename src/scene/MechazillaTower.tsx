@@ -580,6 +580,240 @@ const ChopsticksArmTruss: React.FC<ChopsticksArmTrussProps> = ({
   );
 };
 
+const SPMT_WHEEL_ROWS = [-4.5, -1.5, 1.5, 4.5] as const;
+const SPMT_WHEEL_COLS = [-4.8, -1.8, 1.8, 4.8] as const;
+
+interface SpmtTransporterMeshProps {
+  slot: 1 | 2;
+  metalTex: RealPBRTextureSet | null;
+  metalNormalScale: THREE.Vector2;
+}
+
+/**
+ * Heavy-duty 12.5m × 2.2m × 12.5m Self-Propelled Modular Transporter (SPMT)
+ * with 16 rubber tires flush on the concrete pad (y = 0), hazard bumper trim,
+ * circular launch-stand cradle ring (y = 2.0..2.2m), and 4 pulsing amber strobes.
+ */
+const SpmtTransporterMesh: React.FC<SpmtTransporterMeshProps> = ({
+  slot,
+  metalTex,
+  metalNormalScale,
+}) => {
+  const rootRef = useRef<THREE.Group>(null);
+  const tiresRef = useRef<THREE.InstancedMesh>(null);
+  const hubsRef = useRef<THREE.InstancedMesh>(null);
+  const prevXZRef = useRef<{ x: number; z: number; init: boolean }>({ x: 0, z: 0, init: false });
+  const strobeMat = useMemo(
+    () =>
+      new THREE.MeshStandardMaterial({
+        color: '#f59e0b',
+        emissive: '#fbbf24',
+        emissiveIntensity: 1.4,
+        toneMapped: false,
+      }),
+    [],
+  );
+
+  useEffect(() => {
+    return () => {
+      strobeMat.dispose();
+    };
+  }, [strobeMat]);
+
+  useLayoutEffect(() => {
+    const dummy = new THREE.Object3D();
+    let idx = 0;
+    for (let r = 0; r < SPMT_WHEEL_ROWS.length; r++) {
+      for (let c = 0; c < SPMT_WHEEL_COLS.length; c++) {
+        dummy.position.set(SPMT_WHEEL_ROWS[r], 0.55, SPMT_WHEEL_COLS[c]);
+        dummy.rotation.set(Math.PI / 2, 0, 0);
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        tiresRef.current?.setMatrixAt(idx, dummy.matrix);
+        hubsRef.current?.setMatrixAt(idx, dummy.matrix);
+        idx += 1;
+      }
+    }
+    if (tiresRef.current) tiresRef.current.instanceMatrix.needsUpdate = true;
+    if (hubsRef.current) hubsRef.current.instanceMatrix.needsUpdate = true;
+
+    const live = getLiveSnapshot() as SimSnapshot & {
+      spmt1Pos?: { x: number; y: number; z: number };
+      spmt1Visible?: boolean;
+      spmt2Pos?: { x: number; y: number; z: number };
+      spmt2Visible?: boolean;
+    };
+    const isVis = slot === 1 ? Boolean(live.spmt1Visible) : Boolean(live.spmt2Visible);
+    const pos = slot === 1 ? live.spmt1Pos : live.spmt2Pos;
+    if (rootRef.current) {
+      rootRef.current.visible = isVis;
+      if (pos) {
+        rootRef.current.position.set(pos.x, pos.y ?? 0, pos.z);
+        prevXZRef.current = { x: pos.x, z: pos.z, init: true };
+      }
+    }
+  }, [slot]);
+
+  useFrame(({ clock }, delta) => {
+    const grp = rootRef.current;
+    if (!grp) return;
+    const live = getLiveSnapshot() as SimSnapshot & {
+      spmt1Pos?: { x: number; y: number; z: number };
+      spmt1Visible?: boolean;
+      spmt2Pos?: { x: number; y: number; z: number };
+      spmt2Visible?: boolean;
+    };
+    const isVis = slot === 1 ? Boolean(live.spmt1Visible) : Boolean(live.spmt2Visible);
+    const pos = slot === 1 ? live.spmt1Pos : live.spmt2Pos;
+    grp.visible = isVis;
+    if (!isVis || !pos) return;
+
+    grp.position.set(pos.x, pos.y ?? 0, pos.z);
+
+    let speed = 0;
+    if (prevXZRef.current.init && delta > 0.0001) {
+      const dx = pos.x - prevXZRef.current.x;
+      const dz = pos.z - prevXZRef.current.z;
+      speed = Math.hypot(dx, dz) / Math.min(delta, 0.1);
+    }
+    prevXZRef.current.x = pos.x;
+    prevXZRef.current.z = pos.z;
+    prevXZRef.current.init = true;
+
+    const t = clock.getElapsedTime();
+    const isRolling = speed > 0.15;
+    const pulse = isRolling
+      ? Math.sin(t * 11.5 + slot * 1.7) > 0
+        ? 3.1
+        : 0.35
+      : 0.9 + Math.sin(t * 2.6 + slot) * 0.4;
+    strobeMat.emissiveIntensity = pulse;
+  });
+
+  return (
+    <group ref={rootRef} visible={false}>
+      {/* Heavy Industrial Flat Steel Deck (12.5m × 0.9m × 12.5m, y = 1.1..2.0m) */}
+      <mesh position={[0, 1.55, 0]} castShadow receiveShadow>
+        <boxGeometry args={[12.5, 0.9, 12.5]} />
+        <meshStandardMaterial
+          color="#3d4652"
+          map={metalTex?.map}
+          normalMap={metalTex?.normalMap}
+          normalScale={metalNormalScale}
+          roughnessMap={metalTex?.roughnessMap}
+          aoMap={metalTex?.aoMap}
+          aoMapIntensity={0.75}
+          metalness={0.72}
+          roughness={0.48}
+          envMapIntensity={1.1}
+        />
+      </mesh>
+
+      {/* Under-Deck Suspension Bolster Frame & Longitudinal Axles (y = 0.72..1.1m) */}
+      <mesh position={[0, 0.92, 0]} castShadow>
+        <boxGeometry args={[11.2, 0.38, 11.2]} />
+        <meshStandardMaterial color="#272e36" metalness={0.74} roughness={0.5} />
+      </mesh>
+      {SPMT_WHEEL_ROWS.map((rx) => (
+        <mesh key={`axle-${rx}`} position={[rx, 0.55, 0]} rotation={[Math.PI / 2, 0, 0]}>
+          <cylinderGeometry args={[0.14, 0.14, 10.6, 8]} />
+          <meshStandardMaterial color="#343d48" metalness={0.76} roughness={0.42} />
+        </mesh>
+      ))}
+
+      {/* 16 Heavy Rubber Tires (4 rows × 4 wheels, radius 0.55m at y = 0.55m -> flush on y = 0!) */}
+      <instancedMesh ref={tiresRef} args={[undefined, undefined, 16]} castShadow receiveShadow>
+        <cylinderGeometry args={[0.55, 0.55, 0.52, 16]} />
+        <meshStandardMaterial color="#1b1f24" metalness={0.08} roughness={0.88} />
+      </instancedMesh>
+      {/* 16 Dark Steel Wheel Hubs */}
+      <instancedMesh ref={hubsRef} args={[undefined, undefined, 16]}>
+        <cylinderGeometry args={[0.28, 0.28, 0.56, 12]} />
+        <meshStandardMaterial color="#4c5664" metalness={0.78} roughness={0.34} />
+      </instancedMesh>
+
+      {/* Yellow / Black Industrial Hazard Bumper Trim around All 4 Deck Edges */}
+      {([-1, 1] as const).map((side) => (
+        <group key={`bumper-z-${side}`}>
+          {[-4.5, -1.5, 1.5, 4.5].map((bx, i) => (
+            <mesh key={`bz-${i}`} position={[bx, 1.48, side * 6.32]} castShadow>
+              <boxGeometry args={[2.92, 0.34, 0.18]} />
+              <meshStandardMaterial
+                color={i % 2 === 0 ? '#eab308' : '#181c22'}
+                metalness={0.28}
+                roughness={0.54}
+              />
+            </mesh>
+          ))}
+        </group>
+      ))}
+      {([-1, 1] as const).map((side) => (
+        <group key={`bumper-x-${side}`}>
+          {[-4.5, -1.5, 1.5, 4.5].map((bz, i) => (
+            <mesh key={`bx-${i}`} position={[side * 6.32, 1.48, bz]} castShadow>
+              <boxGeometry args={[0.18, 0.34, 2.92]} />
+              <meshStandardMaterial
+                color={i % 2 === 0 ? '#eab308' : '#181c22'}
+                metalness={0.28}
+                roughness={0.54}
+              />
+            </mesh>
+          ))}
+        </group>
+      ))}
+
+      {/* Circular Heavy Steel Launch-Stand Ring Cradle atop Deck (y = 2.0..2.2m, radius 4.8m) */}
+      <group position={[0, 2.0, 0]}>
+        <mesh position={[0, 0.1, 0]} castShadow receiveShadow>
+          <cylinderGeometry args={[4.85, 5.05, 0.2, 28, 1, true]} />
+          <meshStandardMaterial
+            color="#566270"
+            metalness={0.76}
+            roughness={0.38}
+            side={THREE.DoubleSide}
+          />
+        </mesh>
+        <mesh position={[0, 0.2, 0]} rotation={[-Math.PI / 2, 0, 0]} receiveShadow>
+          <ringGeometry args={[4.15, 4.92, 28]} />
+          <meshStandardMaterial color="#677483" metalness={0.74} roughness={0.36} />
+        </mesh>
+        {[0, 1, 2, 3, 4, 5, 6, 7].map((i) => {
+          const ang = (i / 8) * Math.PI * 2;
+          return (
+            <mesh
+              key={`cradle-pad-${i}`}
+              position={[Math.cos(ang) * 4.55, 0.13, Math.sin(ang) * 4.55]}
+              rotation={[0, -ang, 0]}
+              castShadow
+            >
+              <boxGeometry args={[0.78, 0.26, 0.62]} />
+              <meshStandardMaterial color="#d99b26" metalness={0.62} roughness={0.36} />
+            </mesh>
+          );
+        })}
+      </group>
+
+      {/* 4 Corner Amber Strobe Warning Beacons */}
+      {[
+        [-5.95, -5.95],
+        [5.95, -5.95],
+        [5.95, 5.95],
+        [-5.95, 5.95],
+      ].map(([cx, cz], idx) => (
+        <group key={`strobe-${idx}`} position={[cx, 2.0, cz]}>
+          <mesh position={[0, 0.12, 0]}>
+            <cylinderGeometry args={[0.14, 0.18, 0.24, 8]} />
+            <meshStandardMaterial color="#252c35" metalness={0.75} roughness={0.38} />
+          </mesh>
+          <mesh position={[0, 0.32, 0]} material={strobeMat}>
+            <sphereGeometry args={[0.2, 10, 10]} />
+          </mesh>
+        </group>
+      ))}
+    </group>
+  );
+};
+
 export const MechazillaTower: React.FC<MechazillaTowerProps> = ({
   snapshot,
   visuals,
@@ -589,6 +823,8 @@ export const MechazillaTower: React.FC<MechazillaTowerProps> = ({
   const latticeRef = useRef<THREE.InstancedMesh>(null);
   const beaconRef = useRef<THREE.MeshStandardMaterial>(null);
   const carriageGroupRef = useRef<THREE.Group>(null);
+  const yawPivotRef = useRef<THREE.Group>(null);
+  const currentYawRef = useRef(0);
   usePartHighlight(carriageGroupRef, focusedLivePart === 'chopsticks');
   const upperCableLRef = useRef<THREE.Mesh>(null);
   const upperCableRRef = useRef<THREE.Mesh>(null);
@@ -700,6 +936,11 @@ export const MechazillaTower: React.FC<MechazillaTowerProps> = ({
     if (carriageGroupRef.current) {
       carriageGroupRef.current.position.y = liveCarriageY;
     }
+    const initYaw = (live as { chopsticksYawRad?: number }).chopsticksYawRad ?? 0;
+    currentYawRef.current = initYaw;
+    if (yawPivotRef.current) {
+      yawPivotRef.current.rotation.y = -initYaw;
+    }
     const carriageTopY = liveCarriageY + 4.8;
     const upperLen = Math.max(1.0, CROWN_SHEAVE_Y - carriageTopY);
     const upperMidY = carriageTopY + upperLen * 0.5;
@@ -728,7 +969,8 @@ export const MechazillaTower: React.FC<MechazillaTowerProps> = ({
     }
   }, [struts, visible]);
 
-  useFrame(({ clock }) => {
+  useFrame(({ clock }, delta) => {
+    const dt = Math.min(delta, 0.05);
     const t = clock.getElapsedTime();
     const live = getLiveSnapshot();
     const liveCarriageY = live.carriageY;
@@ -740,9 +982,18 @@ export const MechazillaTower: React.FC<MechazillaTowerProps> = ({
     redBeaconMat.emissiveIntensity = redPulse;
     amberBeaconMat.emissiveIntensity = 1.15 + Math.sin(t * 2.4) * 0.65;
 
-    // 1. Imperatively sync Chopsticks carriage Y and 4 taut steel hoist/tension cables at 60-144 FPS
+    // 1. Imperatively sync Chopsticks carriage Y, rotating yaw pivot, and 4 taut steel hoist/tension cables at 60-144 FPS
     if (carriageGroupRef.current) {
       carriageGroupRef.current.position.y = liveCarriageY;
+    }
+    const targetYaw = (live as { chopsticksYawRad?: number }).chopsticksYawRad ?? 0;
+    currentYawRef.current = THREE.MathUtils.lerp(
+      currentYawRef.current,
+      targetYaw,
+      Math.min(1, dt * 14),
+    );
+    if (yawPivotRef.current) {
+      yawPivotRef.current.rotation.y = -currentYawRef.current;
     }
 
     const carriageTopY = liveCarriageY + 4.8;
@@ -801,9 +1052,15 @@ export const MechazillaTower: React.FC<MechazillaTowerProps> = ({
   if (!visible) return null;
 
   const showAlignmentLasers = Boolean(visuals?.showCatchEnvelope);
-  const timeOfDay = visuals?.timeOfDay ?? 'golden';
+  const timeOfDay = (visuals?.timeOfDay ?? 'golden') as string;
   const worklightGlow =
-    timeOfDay === 'night' ? 1.0 : timeOfDay === 'golden' ? 0.58 : 0.06;
+    timeOfDay === 'night'
+      ? 1.0
+      : timeOfDay === 'storm'
+        ? 0.72
+        : timeOfDay === 'golden'
+          ? 0.58
+          : 0.06;
 
   return (
     <group>
@@ -1532,50 +1789,62 @@ export const MechazillaTower: React.FC<MechazillaTowerProps> = ({
           </mesh>
         </group>
 
-        {/* Gleaming Silver Hydraulic Actuator Pistons driving Scissor Pivot */}
-        <HydraulicCylinder side={-1} start={[-14.2, -2.15, -3.1]} />
-        <HydraulicCylinder side={1} start={[-14.2, -2.15, 3.1]} />
+        {/* Rotating Chopsticks Yaw Pivot centered at Tower Carriage (x = -20, z = 0) */}
+        <group
+          ref={yawPivotRef}
+          position={[SIM_CONSTANTS.TOWER_X, 0, SIM_CONSTANTS.TOWER_Z]}
+        >
+          <group position={[-SIM_CONSTANTS.TOWER_X, 0, -SIM_CONSTANTS.TOWER_Z]}>
+            {/* Gleaming Silver Hydraulic Actuator Pistons driving Scissor Pivot */}
+            <HydraulicCylinder side={-1} start={[-14.2, -2.15, -3.1]} />
+            <HydraulicCylinder side={1} start={[-14.2, -2.15, 3.1]} />
 
-        {/* Left (-Z) and Right (+Z) Open Steel Lattice Truss Arms */}
-        {([-1, 1] as const).map((side) => (
-          <ChopsticksArmTruss
-            key={side}
-            side={side}
-            armStruts={armStruts}
-            metalTex={armMetalTex}
-            metalNormalScale={metalNormalScale}
-            showAlignmentLasers={showAlignmentLasers}
-            worklightGlow={worklightGlow}
-            onSelectPart={onSelectPart}
-          />
-        ))}
+            {/* Left (-Z) and Right (+Z) Open Steel Lattice Truss Arms */}
+            {([-1, 1] as const).map((side) => (
+              <ChopsticksArmTruss
+                key={side}
+                side={side}
+                armStruts={armStruts}
+                metalTex={armMetalTex}
+                metalNormalScale={metalNormalScale}
+                showAlignmentLasers={showAlignmentLasers}
+                worklightGlow={worklightGlow}
+                onSelectPart={onSelectPart}
+              />
+            ))}
 
-        {/* Dynamic Carriage & Chopsticks Industrial Worklight Illumination at Night & Golden Hour */}
-        {worklightGlow > 0.2 && (
-          <pointLight
-            position={[-2, -4.5, 0]}
-            color={timeOfDay === 'night' ? '#ffd596' : '#ffbe78'}
-            intensity={timeOfDay === 'night' ? 150 : 85}
-            distance={75}
-            decay={2.0}
-          />
-        )}
+            {/* Dynamic Carriage & Chopsticks Industrial Worklight Illumination at Night, Storm & Golden Hour */}
+            {worklightGlow > 0.2 && (
+              <pointLight
+                position={[-2, -4.5, 0]}
+                color={timeOfDay === 'night' ? '#ffd596' : '#ffbe78'}
+                intensity={timeOfDay === 'night' ? 150 : 85}
+                distance={75}
+                decay={2.0}
+              />
+            )}
 
-        {/* Alignment Cross-Beam ONLY when visuals.showCatchEnvelope is true */}
-        {showAlignmentLasers && (
-          <mesh position={[0, -0.1, 0]} rotation={[Math.PI / 2, 0, 0]}>
-            <cylinderGeometry args={[0.07, 0.07, snapshot.armGapZ, 8]} />
-            <meshBasicMaterial
-              color={[0.2, 1.6, 2.0]}
-              toneMapped={false}
-              transparent
-              opacity={0.45}
-              blending={THREE.AdditiveBlending}
-              depthWrite={false}
-            />
-          </mesh>
-        )}
+            {/* Alignment Cross-Beam ONLY when visuals.showCatchEnvelope is true */}
+            {showAlignmentLasers && (
+              <mesh position={[0, -0.1, 0]} rotation={[Math.PI / 2, 0, 0]}>
+                <cylinderGeometry args={[0.07, 0.07, snapshot.armGapZ, 8]} />
+                <meshBasicMaterial
+                  color={[0.2, 1.6, 2.0]}
+                  toneMapped={false}
+                  transparent
+                  opacity={0.45}
+                  blending={THREE.AdditiveBlending}
+                  depthWrite={false}
+                />
+              </mesh>
+            )}
+          </group>
+        </group>
       </group>
+
+      {/* ===================== 2 WHEELED SPMT TRANSPORTERS (STAGE 0 CONCRETE PAD) ===================== */}
+      <SpmtTransporterMesh slot={1} metalTex={armMetalTex} metalNormalScale={metalNormalScale} />
+      <SpmtTransporterMesh slot={2} metalTex={armMetalTex} metalNormalScale={metalNormalScale} />
     </group>
   );
 };

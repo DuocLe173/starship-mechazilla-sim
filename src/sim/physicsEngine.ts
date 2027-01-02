@@ -16,24 +16,30 @@ import {
 } from './types';
 
 const PHASE_DURATIONS: Partial<Record<MissionPhase, number>> = {
-  PAD_IGNITION: 15.0,
+  PAD_IGNITION: 6.0,
   LIFTOFF_ASCENT: 26.0,
   MAX_Q_SPACE: 25.0,
   HOT_STAGING: 8.0,
   BOOSTER_BOOSTBACK: 24.0,
-  ORBIT_STARLINK: 18.0,
+  ORBIT_STARLINK: 24.0,
   SHIP_REENTRY: 34.0,
   SHIP_BELLYFLOP_FLIP: 22.0,
-  STAGE0_RESTACK: 18.0,
+  STAGE0_RESTACK: 24.0,
 };
 
 const SHIP_DRY_MASS_KG = 120_000;
+const SPMT_DECK_Y = 2.2;
+const RESTACK_ARM_RADIUS = 20.0;
+const STARSHIP_YAW = 0.88; // +50.4 deg -> (-7.26, +15.41)
+const BOOSTER_YAW = -0.88; // -50.4 deg -> (-7.26, -15.41)
 const STARLINK_COUNT = 8;
-const PEZ_SLOT_POS: Vec3 = { x: -4.7, y: 30.0, z: 0 };
-const PEZ_EJECT_VEL: Vec3 = { x: -7.5, y: 1.2, z: 0 };
-const STARLINK_RELEASE_MIN_DIST = 14.0;
-const STARLINK_UNFOLD_MIN_DIST = 10.0;
-const STARLINK_UNFOLD_DURATION = 1.5;
+const PEZ_BAY_INSIDE_POS: Vec3 = { x: -2.35, y: 30.0, z: 0 };
+const PEZ_SLOT_POS: Vec3 = { x: -4.70, y: 30.0, z: 0 };
+const PEZ_SLIDE_DURATION = 0.65;
+const PEZ_EJECT_VEL: Vec3 = { x: -7.2, y: 1.05, z: 0 };
+const STARLINK_RELEASE_MIN_DIST = 12.6;
+const STARLINK_UNFOLD_MIN_DIST = 9.5;
+const STARLINK_UNFOLD_DURATION = 2.4;
 const MAX_TRAJECTORY_POINTS = 400;
 const MAX_TELEMETRY_POINTS = 360;
 const MAX_EVENTS = 60;
@@ -49,6 +55,13 @@ function lerp(a: number, b: number, t: number): number {
 function smoothstep(edge0: number, edge1: number, x: number): number {
   const t = clamp((x - edge0) / (edge1 - edge0), 0, 1);
   return t * t * (3 - 2 * t);
+}
+
+function armTipForYaw(yaw: number): { x: number; z: number } {
+  return {
+    x: SIM_CONSTANTS.TOWER_X + RESTACK_ARM_RADIUS * Math.cos(yaw),
+    z: RESTACK_ARM_RADIUS * Math.sin(yaw),
+  };
 }
 
 function makeDefaultVehicle(pos: Vec3, visible: boolean): VehicleKinematics {
@@ -74,9 +87,12 @@ function createInitialStarlinks(): StarlinkSatState[] {
   return Array.from({ length: STARLINK_COUNT }, (_, id) => ({
     id,
     deployed: false,
-    pos: { ...PEZ_SLOT_POS },
+    pos: { ...PEZ_BAY_INSIDE_POS },
     vel: { x: 0, y: 0, z: 0 },
     panelOpen: 0,
+    slideProgress: 0,
+    ionThrust: 0,
+    deployAge: 0,
   }));
 }
 
@@ -91,7 +107,7 @@ export class MechazillaEngine {
   private displayAltitudeKm = 0;
   private displaySpeedKmh = 0;
   private machNumber = 0;
-  private countdownSec = -15;
+  private countdownSec = -6;
   private gForce = 1.0;
   private atmosphereFactor = 1;
   private hasLaunched = false;
@@ -99,10 +115,12 @@ export class MechazillaEngine {
   private qdArmOpen = 0;
   private restackStage: RestackStage = 'NONE';
   private restackStageLogged: RestackStage = 'NONE';
+  private restackActLogged = 0;
   private restackCompleted = false;
   private delugeEventPushed = false;
   private qdEventPushed = false;
   private holdDownEventPushed = false;
+  private deorbitBurnEventPushed = false;
   private reentryIgnitionEventPushed = false;
   private rcsVentIntensity = 0;
   private rcsVentTimer = 0;
@@ -112,6 +130,11 @@ export class MechazillaEngine {
 
   // Chopsticks & pad state
   private carriageY: number = SIM_CONSTANTS.CATCH_TARGET_Y;
+  private chopsticksYawRad = 0;
+  private spmt1Pos: Vec3 = { x: -7.25, y: 0, z: 15.41 };
+  private spmt1Visible = false;
+  private spmt2Pos: Vec3 = { x: 40, y: 0, z: -15.41 };
+  private spmt2Visible = false;
   private armGapZ: number = SIM_CONSTANTS.ARM_OPEN_GAP;
   private clampProgress = 0;
   private shockCompressionY = 0;
@@ -152,6 +175,11 @@ export class MechazillaEngine {
 
   private boosterCaught = false;
   private shipCaught = false;
+  private stormLaunchCounter = 0;
+  private stormOrbitHold = false;
+  private stormOutcomeActive: 'none' | 'ascent_explosion' | 'off_nominal_orbit' = 'none';
+  private stormShearEventPushed = false;
+  private stormClearedEventPushed = false;
   private inContact = false;
   private securedTimer = 0;
   private postCatchHoldTimer = 0;
@@ -215,6 +243,13 @@ export class MechazillaEngine {
     this.restackStage = 'NONE';
     this.restackStageLogged = 'NONE';
     this.restackCompleted = false;
+    this.chopsticksYawRad = 0;
+    this.spmt1Visible = false;
+    this.spmt2Visible = false;
+    this.stormOrbitHold = false;
+    this.stormOutcomeActive = 'none';
+    this.stormShearEventPushed = false;
+    this.stormClearedEventPushed = false;
     this.manualGustMs = 0;
     this.manualGustDecay = 0;
     this.rcsVentTimer = 0;
@@ -253,6 +288,13 @@ export class MechazillaEngine {
     this.restackStage = 'NONE';
     this.restackStageLogged = 'NONE';
     this.restackCompleted = false;
+    this.chopsticksYawRad = 0;
+    this.spmt1Visible = false;
+    this.spmt2Visible = false;
+    this.stormOrbitHold = false;
+    this.stormOutcomeActive = 'none';
+    this.stormShearEventPushed = false;
+    this.stormClearedEventPushed = false;
     this.manualGustMs = 0;
     this.manualGustDecay = 0;
     this.rcsVentTimer = 0;
@@ -380,10 +422,15 @@ export class MechazillaEngine {
     this.delugeEventPushed = false;
     this.qdEventPushed = false;
     this.holdDownEventPushed = false;
+    this.deorbitBurnEventPushed = false;
     this.reentryIgnitionEventPushed = false;
     if (phase !== 'STAGE0_RESTACK') {
       this.restackStage = 'NONE';
       this.restackStageLogged = 'NONE';
+      this.restackActLogged = 0;
+      this.chopsticksYawRad = 0;
+      this.spmt1Visible = false;
+      this.spmt2Visible = false;
     }
     if (phase !== 'ABORT_DIVERT') {
       this.abortStage = 'NONE';
@@ -401,9 +448,13 @@ export class MechazillaEngine {
     switch (phase) {
       case 'PAD_IGNITION': {
         this.focusVehicle = 'STACK';
+        this.stormOutcomeActive = 'none';
+        this.stormOrbitHold = false;
+        this.stormShearEventPushed = false;
+        this.stormClearedEventPushed = false;
         this.displayAltitudeKm = 0;
         this.displaySpeedKmh = 0;
-        this.countdownSec = -15;
+        this.countdownSec = -6;
         this.gForce = 1.0;
         this.atmosphereFactor = 1.0;
         this.holdDownClampOpen = 0;
@@ -474,19 +525,40 @@ export class MechazillaEngine {
         this.ship.throttle = 0;
         this.ship.thrustMN = 0;
         this.waterDelugeIntensity = 1.0;
-        this.pushEvent('success', 'Starship rời bệ phóng Stage 0 với lực đẩy 75,9 MN.');
+        this.stormShearEventPushed = false;
+        this.stormClearedEventPushed = false;
+        if (params.stormWeather) {
+          if (params.stormLaunchOutcome === 'auto') {
+            this.stormOutcomeActive =
+              this.stormLaunchCounter % 2 === 0 ? 'ascent_explosion' : 'off_nominal_orbit';
+            this.stormLaunchCounter += 1;
+          } else {
+            this.stormOutcomeActive = params.stormLaunchOutcome;
+          }
+          this.stormOrbitHold = false;
+          this.pushEvent(
+            'warn',
+            'CẢNH BÁO THỜI TIẾT BÃO: Phóng trong điều kiện gió giật cực mạnh và nhiễu động khí quyển!',
+          );
+        } else {
+          this.stormOutcomeActive = 'none';
+          this.stormOrbitHold = false;
+          this.pushEvent('success', 'Starship rời bệ phóng Stage 0 với lực đẩy 75,9 MN.');
+        }
         break;
       }
 
       case 'MAX_Q_SPACE': {
+        const isOffNominalStorm = this.stormOutcomeActive === 'off_nominal_orbit';
         this.focusVehicle = 'STACK';
-        this.displayAltitudeKm = 24;
+        this.displayAltitudeKm = isOffNominalStorm ? 19.5 : 24;
         this.displaySpeedKmh = 2600;
         this.gForce = 2.8;
         this.atmosphereFactor = 0.34;
         this.booster.visible = true;
-        this.booster.pos = { x: 220, y: 1150, z: 0 };
-        this.booster.pitch = -0.24;
+        this.booster.pos = { x: 220, y: 1150, z: isOffNominalStorm ? 48 : 0 };
+        this.booster.pitch = isOffNominalStorm ? -0.38 : -0.24;
+        this.booster.roll = isOffNominalStorm ? 0.10 : 0;
         this.booster.activeEngines = 33;
         this.booster.throttle = 0.95;
         this.booster.thrustMN = 33 * 2.3 * 0.95;
@@ -582,16 +654,18 @@ export class MechazillaEngine {
 
       case 'ORBIT_STARLINK': {
         this.focusVehicle = 'SHIP';
-        this.displayAltitudeKm = 210;
-        this.displaySpeedKmh = 27600;
-        this.gForce = 0.0;
         this.atmosphereFactor = 0.0;
+        this.gForce = 0.0;
         this.booster.visible = false;
+        const isOffNominalStormOrbit = this.stormOutcomeActive === 'off_nominal_orbit';
+        this.stormOrbitHold = isOffNominalStormOrbit;
+        this.displayAltitudeKm = isOffNominalStormOrbit ? 148 : 210;
+        this.displaySpeedKmh = isOffNominalStormOrbit ? 27200 : 27600;
         this.ship = {
           ...makeDefaultVehicle({ x: 0, y: 120, z: 0 }, true),
           attachedToBooster: false,
-          pitch: -0.15,
-          roll: 0,
+          pitch: isOffNominalStormOrbit ? -0.34 : -0.15,
+          roll: isOffNominalStormOrbit ? 0.24 : 0,
           activeEngines: 0,
           throttle: 0,
           thrustMN: 0,
@@ -604,7 +678,14 @@ export class MechazillaEngine {
           starlinks: createInitialStarlinks(),
           deployedStarlinkCount: 0,
         };
-        this.pushEvent('info', 'Starship ổn định quỹ đạo 210 km, mở khe thả vệ tinh Starlink.');
+        if (isOffNominalStormOrbit) {
+          this.pushEvent(
+            'warn',
+            'Đã thoát khỏi khí quyển nhưng lệch quỹ đạo ở độ cao 148 km do gió bão! Tạm hoãn thả Starlink, giữ tàu chờ thu hồi sau.',
+          );
+        } else {
+          this.pushEvent('info', 'Starship ổn định quỹ đạo 210 km, mở khe thả vệ tinh Starlink.');
+        }
         break;
       }
 
@@ -712,56 +793,82 @@ export class MechazillaEngine {
       }
 
       case 'STAGE0_RESTACK': {
-        this.focusVehicle = 'BOOSTER';
-        this.displayAltitudeKm = 0.035;
+        const catchShipY = SIM_CONSTANTS.CATCH_TARGET_Y - SIM_CONSTANTS.SHIP_CATCH_PIN_LOCAL_Y;
+        const shipTip = armTipForYaw(STARSHIP_YAW);
+        const boosterTip = armTipForYaw(BOOSTER_YAW);
+        this.focusVehicle = 'STACK';
+        this.displayAltitudeKm = catchShipY / 1000;
         this.displaySpeedKmh = 0;
         this.gForce = 1.0;
         this.atmosphereFactor = 1.0;
         this.countdownSec = 0;
         this.restackStage = 'LOWER_BOOSTER';
         this.restackStageLogged = 'LOWER_BOOSTER';
+        this.restackActLogged = 1;
         this.restackCompleted = false;
         this.carriageY = SIM_CONSTANTS.CATCH_TARGET_Y;
+        this.chopsticksYawRad = 0;
         this.clampProgress = 1.0;
         this.armGapZ = SIM_CONSTANTS.ARM_CLOSED_GAP;
         this.holdDownClampOpen = 1.0;
         this.qdArmOpen = 1.0;
+        this.spmt1Visible = true;
+        this.spmt1Pos = { x: shipTip.x, y: 0, z: shipTip.z };
+        this.spmt2Visible = true;
+        this.spmt2Pos = { x: 40, y: 0, z: boosterTip.z };
         this.booster = {
-          ...makeDefaultVehicle(
-            { x: 0, y: SIM_CONSTANTS.CATCH_TARGET_Y - SIM_CONSTANTS.CATCH_PIN_LOCAL_Y, z: 0 },
-            true,
-          ),
-          catchPinY: SIM_CONSTANTS.CATCH_TARGET_Y,
+          ...makeDefaultVehicle({ x: 40, y: SPMT_DECK_Y, z: boosterTip.z }, true),
+          catchPinY: SPMT_DECK_Y + SIM_CONSTANTS.CATCH_PIN_LOCAL_Y,
           gridFinAngle: 0,
           hotStageGlow: 0,
           fuelPct: 5,
         };
         this.ship = {
-          ...makeDefaultVehicle({ x: 18, y: SIM_CONSTANTS.OLM_DECK_Y + 2, z: 0 }, false),
+          ...makeDefaultVehicle({ x: 0, y: catchShipY, z: 0 }, true),
           attachedToBooster: false,
-          catchPinY: SIM_CONSTANTS.OLM_DECK_Y + 2 + SIM_CONSTANTS.SHIP_CATCH_PIN_LOCAL_Y,
-          forwardFlapAngle: 0,
-          aftFlapAngle: 0,
+          catchPinY: SIM_CONSTANTS.CATCH_TARGET_Y,
+          forwardFlapAngle: 0.05,
+          aftFlapAngle: 0.05,
           plasmaIntensity: 0,
           pezDoorOpen: 0,
           starlinks: createInitialStarlinks(),
           deployedStarlinkCount: 0,
           fuelPct: 10,
         };
-        this.pushEvent('info', 'Bắt đầu tái chồng tầng Stage 0: hạ tầng đẩy Super Heavy về bệ phóng OLM.');
+        this.pushEvent(
+          'info',
+          'Giai đoạn 1/4: Xoay càng Mechazilla hạ Starship xuống xe SPMT #1 sát mặt đất.',
+        );
         break;
       }
 
       case 'MISSION_COMPLETE': {
         this.phaseProgress = 1;
-        this.gForce = 1.0;
-        this.atmosphereFactor = 1.0;
         this.restackStage = 'NONE';
-        if (this.restackCompleted) {
+        if (this.stormOrbitHold) {
+          this.focusVehicle = 'SHIP';
+          this.atmosphereFactor = 0.0;
+          this.gForce = 0.0;
+          this.displayAltitudeKm = 148;
+          this.displaySpeedKmh = 27200;
+          this.booster.visible = false;
+          this.ship.visible = true;
+          this.ship.pezDoorOpen = 0;
+          this.ship.pitch = -0.34;
+          this.ship.roll = 0.24;
+          this.pushEvent(
+            'warn',
+            'Tàu Starship giữ ổn định trên quỹ đạo lệch 148 km chờ phương án thu hồi an toàn sau bão.',
+          );
+        } else if (this.restackCompleted) {
+          this.gForce = 1.0;
+          this.atmosphereFactor = 1.0;
           this.focusVehicle = 'STACK';
           this.lockRestackedOnPad();
           this.pushEvent('success', 'HOÀN TẤT TÁI CHỒNG TẦNG STAGE 0! Tổ hợp Starship mới sẵn sàng cho chuyến bay kế tiếp.');
         } else {
+          this.gForce = 1.0;
+          this.atmosphereFactor = 1.0;
           if (this.rcsVentTimer <= 0) {
             this.rcsVentTimer = 5.2;
           }
@@ -908,58 +1015,58 @@ export class MechazillaEngine {
     const dur = PHASE_DURATIONS.PAD_IGNITION!;
     const p = clamp(this.phaseTime / dur, 0, 1);
     this.phaseProgress = p;
-    this.countdownSec = clamp(this.phaseTime - dur, -15, 0);
+    this.countdownSec = clamp(this.phaseTime - dur, -6, 0);
     this.atmosphereFactor = 1.0;
     this.gForce = 1.0;
     this.carriageY = 74;
     this.clampProgress = 0;
     this.armGapZ = SIM_CONSTANTS.ARM_OPEN_GAP;
 
-    if (this.phaseTime < 5.0) {
-      // T-15 -> T-10: Pre-ignition pad standby
-      this.waterDelugeIntensity = 0.08;
+    if (this.phaseTime < 1.5) {
+      // T-6 -> T-4.5: Pre-ignition pad standby
+      this.waterDelugeIntensity = 0.12;
       this.qdArmOpen = 0;
       this.holdDownClampOpen = 0;
       this.booster.activeEngines = 0;
       this.booster.throttle = 0;
-    } else if (this.phaseTime < 11.0) {
-      // T-10 -> T-4: Activate Water Deluge
+    } else if (this.phaseTime < 3.5) {
+      // T-4.5 -> T-2.5: Activate Water Deluge
       if (!this.delugeEventPushed) {
         this.delugeEventPushed = true;
-        this.pushEvent('info', 'T-10s: Kích hoạt hệ thống phun nước Deluge bảo vệ bệ phóng Stage 0.');
+        this.pushEvent('info', 'T-4.5s: Kích hoạt hệ thống phun nước Deluge bảo vệ bệ phóng Stage 0.');
       }
-      this.waterDelugeIntensity = lerp(0.15, 1.0, clamp((this.phaseTime - 5.0) / 6.0, 0, 1));
+      this.waterDelugeIntensity = lerp(0.2, 1.0, clamp((this.phaseTime - 1.5) / 2.0, 0, 1));
       this.qdArmOpen = 0;
       this.holdDownClampOpen = 0;
       this.booster.activeEngines = 0;
       this.booster.throttle = 0;
-    } else if (this.phaseTime < 14.0) {
-      // T-4 -> T-1: Retract QD Arm & sequential Raptor ignition (13 -> 33)
+    } else if (this.phaseTime < 5.2) {
+      // T-2.5 -> T-0.8: Retract QD Arm & sequential Raptor ignition (13 -> 33)
       if (!this.qdEventPushed) {
         this.qdEventPushed = true;
-        this.pushEvent('info', 'T-4s: Rút cần tiếp nhiên liệu QD và đánh lửa tuần tự 33 động cơ Raptor.');
+        this.pushEvent('info', 'T-2.5s: Rút cần tiếp nhiên liệu QD và đánh lửa tuần tự 33 động cơ Raptor.');
       }
       this.waterDelugeIntensity = 1.0;
-      this.qdArmOpen = smoothstep(11.0, 14.0, this.phaseTime);
+      this.qdArmOpen = smoothstep(3.5, 5.2, this.phaseTime);
       this.holdDownClampOpen = 0;
-      if (this.phaseTime < 12.2) {
-        const sub = (this.phaseTime - 11.0) / 1.2;
+      if (this.phaseTime < 4.2) {
+        const sub = (this.phaseTime - 3.5) / 0.7;
         this.booster.activeEngines = 13;
-        this.booster.throttle = lerp(0.25, 0.72, sub);
+        this.booster.throttle = lerp(0.32, 0.76, sub);
       } else {
-        const sub = (this.phaseTime - 12.2) / 1.8;
+        const sub = (this.phaseTime - 4.2) / 1.0;
         this.booster.activeEngines = 33;
-        this.booster.throttle = lerp(0.72, 1.0, sub);
+        this.booster.throttle = lerp(0.76, 1.0, sub);
       }
     } else {
-      // T-1 -> T-0: Release 20 hold-down clamps, full 33 Raptors at 1.0
+      // T-0.8 -> T-0: Release 20 hold-down clamps, full 33 Raptors at 1.0
       if (!this.holdDownEventPushed) {
         this.holdDownEventPushed = true;
-        this.pushEvent('info', 'T-1s: 20 ngàm kẹp bệ phóng đồng loạt mở khóa, chuẩn bị rời bệ.');
+        this.pushEvent('info', 'T-0.8s: 20 ngàm kẹp bệ phóng đồng loạt mở khóa, chuẩn bị rời bệ.');
       }
       this.waterDelugeIntensity = 1.0;
       this.qdArmOpen = 1.0;
-      this.holdDownClampOpen = clamp((this.phaseTime - 14.0) / 1.0, 0, 1);
+      this.holdDownClampOpen = clamp((this.phaseTime - 5.2) / 0.8, 0, 1);
       this.booster.activeEngines = 33;
       this.booster.throttle = 1.0;
     }
@@ -984,27 +1091,95 @@ export class MechazillaEngine {
     this.clampProgress = 0;
     this.armGapZ = SIM_CONSTANTS.ARM_OPEN_GAP;
 
+    if (params.stormWeather && this.stormOutcomeActive === 'none') {
+      if (params.stormLaunchOutcome === 'auto') {
+        this.stormOutcomeActive =
+          this.stormLaunchCounter % 2 === 0 ? 'ascent_explosion' : 'off_nominal_orbit';
+        this.stormLaunchCounter += 1;
+      } else {
+        this.stormOutcomeActive = params.stormLaunchOutcome;
+      }
+    }
+
     const prevX = this.booster.pos.x;
     const prevY = this.booster.pos.y;
+    const prevZ = this.booster.pos.z;
 
-    this.booster.pos.y = SIM_CONSTANTS.OLM_DECK_Y + 1128 * Math.pow(p, 1.85);
-    this.booster.pos.x = 220 * Math.pow(p, 2.3);
-    this.booster.pos.z = 0;
+    const posY = SIM_CONSTANTS.OLM_DECK_Y + 1128 * Math.pow(p, 1.85);
+    let posX = 220 * Math.pow(p, 2.3);
+    let posZ = 0;
+    const nominalPitch = -0.24 * smoothstep(0.34, 1.0, p);
+    let pitch = nominalPitch;
+    let roll = 0;
+    let gimbalPitch = 0;
+    let fuelPct = lerp(96, 52, p);
+    let displayAltKm = 24 * Math.pow(p, 1.8);
+
+    // Hard Aerospace Invariant: 33 Raptors (74 MN) climb rock-solid past the 146m tower (p < 0.45, y < 350m)
+    if (this.stormOutcomeActive === 'ascent_explosion' && p >= 0.56) {
+      const shearT = smoothstep(0.56, 0.74, p);
+      pitch = nominalPitch - 0.68 * shearT;
+      roll = 0.18 * shearT;
+      posX += 95 * shearT * shearT;
+      posZ = 18 * shearT * shearT;
+      gimbalPitch = clamp(shearT * 0.25, -0.26, 0.26);
+
+      if (p >= 0.58 && !this.stormShearEventPushed) {
+        this.stormShearEventPushed = true;
+        this.pushEvent(
+          'warn',
+          'Max-Q tầng cao (> 8 km): Gió cắt bão kết hợp sét đánh làm suy giảm ổn định tư thế!',
+        );
+      }
+    } else if (this.stormOutcomeActive === 'off_nominal_orbit' && p >= 0.48) {
+      const drift = smoothstep(0.48, 1.0, p);
+      posZ = 48 * drift * drift;
+      pitch = nominalPitch - 0.14 * drift;
+      roll = 0.10 * drift;
+      fuelPct = lerp(96, 52, p) - 8 * drift;
+      displayAltKm = lerp(24, 19.5, drift) * Math.pow(p, 1.8);
+
+      if (p >= 0.52 && !this.stormShearEventPushed) {
+        this.stormShearEventPushed = true;
+        this.pushEvent(
+          'warn',
+          'Gió cắt tầng cao đẩy tổ hợp trượt lệch mặt phẳng quỹ đạo, động cơ đang bù góc kéo dài.',
+        );
+      }
+    }
+
+    this.booster.pos.x = posX;
+    this.booster.pos.y = posY;
+    this.booster.pos.z = posZ;
     this.booster.vel.x = (this.booster.pos.x - prevX) / dt;
     this.booster.vel.y = (this.booster.pos.y - prevY) / dt;
-    this.booster.pitch = -0.24 * smoothstep(0.16, 1.0, p);
+    this.booster.vel.z = (this.booster.pos.z - prevZ) / dt;
+    this.booster.pitch = pitch;
+    this.booster.roll = roll;
+    this.booster.gimbalPitch = gimbalPitch;
     this.booster.activeEngines = 33;
     this.booster.throttle = 0.98;
     this.booster.thrustMN = 33 * 2.3 * 0.98;
-    this.booster.fuelPct = lerp(96, 52, p);
+    this.booster.fuelPct = fuelPct;
 
     this.waterDelugeIntensity = clamp(1 - p * 3.5, 0, 1);
-    this.displayAltitudeKm = 24 * Math.pow(p, 1.8);
+    this.displayAltitudeKm = displayAltKm;
     this.displaySpeedKmh = 2600 * Math.pow(p, 1.45);
     this.gForce = 1.35 + p * 1.45;
     this.atmosphereFactor = lerp(1.0, 0.38, p);
 
     this.syncAttachedShip();
+
+    if (
+      this.stormOutcomeActive === 'ascent_explosion' &&
+      p >= 0.74 &&
+      Math.abs(this.booster.pitch) >= 0.78
+    ) {
+      this.forceAbort(
+        'Mất kiểm soát tư thế tại vùng Max-Q ngoài khơi! Kích hoạt tự hủy FTS an toàn trên biển.',
+      );
+      return;
+    }
 
     if (this.phaseTime >= dur) {
       this.enterPhase('MAX_Q_SPACE', params, false);
@@ -1018,19 +1193,24 @@ export class MechazillaEngine {
 
     const prevX = this.booster.pos.x;
     const prevY = this.booster.pos.y;
+    const prevZ = this.booster.pos.z;
+    const isOffNominalStorm = this.stormOutcomeActive === 'off_nominal_orbit';
 
     this.booster.pos.x = lerp(220, 520, p);
     this.booster.pos.y = lerp(1150, 1850, p);
+    this.booster.pos.z = isOffNominalStorm ? lerp(48, 96, p) : 0;
     this.booster.vel.x = (this.booster.pos.x - prevX) / dt;
     this.booster.vel.y = (this.booster.pos.y - prevY) / dt;
-    this.booster.pitch = lerp(-0.24, -0.45, p);
+    this.booster.vel.z = (this.booster.pos.z - prevZ) / dt;
+    this.booster.pitch = isOffNominalStorm ? lerp(-0.38, -0.45, p) : lerp(-0.24, -0.45, p);
+    this.booster.roll = isOffNominalStorm ? lerp(0.10, 0.14, p) : 0;
     this.booster.activeEngines = 33;
     this.booster.throttle =
       p < 0.32 ? lerp(0.98, 0.76, p / 0.32) : lerp(0.76, 0.96, (p - 0.32) / 0.68);
     this.booster.thrustMN = 33 * 2.3 * this.booster.throttle;
-    this.booster.fuelPct = lerp(52, 24, p);
+    this.booster.fuelPct = isOffNominalStorm ? lerp(44, 22, p) : lerp(52, 24, p);
 
-    this.displayAltitudeKm = lerp(24, 72, p);
+    this.displayAltitudeKm = isOffNominalStorm ? lerp(19.5, 64, p) : lerp(24, 72, p);
     this.displaySpeedKmh = lerp(2600, 7200, p);
     this.gForce =
       p < 0.32
@@ -1080,7 +1260,9 @@ export class MechazillaEngine {
       }
       this.focusVehicle = this.phaseTime > 2.2 ? 'SHIP' : 'STACK';
       const sepT = this.phaseTime - 1.2;
-      const sepDist = 0.5 * 14.0 * sepT * sepT;
+      const surgeT = clamp((this.phaseTime - (dur - 1.5)) / 1.5, 0, 1);
+      const sepDist = 0.5 * 14.0 * sepT * sepT + 0.5 * 36.0 * surgeT * surgeT;
+      const sepVel = 14.0 * sepT + 24.0 * surgeT;
       const axX = -Math.sin(this.booster.pitch);
       const axY = Math.cos(this.booster.pitch);
       const baseH = SIM_CONSTANTS.BOOSTER_HEIGHT + sepDist;
@@ -1088,12 +1270,12 @@ export class MechazillaEngine {
       this.ship.pos.x = this.booster.pos.x + axX * baseH;
       this.ship.pos.y = this.booster.pos.y + axY * baseH;
       this.ship.pos.z = this.booster.pos.z;
-      this.ship.vel.x = this.booster.vel.x + axX * 14.0 * sepT;
-      this.ship.vel.y = this.booster.vel.y + axY * 14.0 * sepT;
+      this.ship.vel.x = this.booster.vel.x + axX * sepVel;
+      this.ship.vel.y = this.booster.vel.y + axY * sepVel;
       this.ship.pitch = this.booster.pitch;
       this.ship.activeEngines = 6;
       this.ship.throttle = 1.0;
-      this.ship.thrustMN = 14.5;
+      this.ship.thrustMN = lerp(14.5, 16.2, surgeT);
       this.ship.fuelPct = lerp(100, 88, sepT / (dur - 1.2));
     }
 
@@ -1113,6 +1295,14 @@ export class MechazillaEngine {
     this.phaseProgress = p;
     this.focusVehicle = 'BOOSTER';
     this.ship.visible = false;
+
+    if (this.stormOutcomeActive === 'off_nominal_orbit' && !this.stormClearedEventPushed) {
+      this.stormClearedEventPushed = true;
+      this.pushEvent(
+        'info',
+        'Cơn bão đã di chuyển ra khơi, bầu trời Starbase quang mây đủ điều kiện bắt tầng đẩy.',
+      );
+    }
 
     const prevX = this.booster.pos.x;
     const prevY = this.booster.pos.y;
@@ -1550,6 +1740,30 @@ export class MechazillaEngine {
   }
 
   private stepOrbitStarlink(dt: number, params: SimParams): void {
+    if (this.stormOrbitHold || this.stormOutcomeActive === 'off_nominal_orbit') {
+      this.stormOrbitHold = true;
+      const holdDur = 11.0;
+      this.phaseProgress = clamp(this.phaseTime / holdDur, 0, 1);
+      this.focusVehicle = 'SHIP';
+      this.atmosphereFactor = 0.0;
+      this.displayAltitudeKm = 148;
+      this.displaySpeedKmh = 27200;
+      this.gForce = 0.0;
+      this.ship.pos = { x: 0, y: 120, z: 0 };
+      this.ship.vel = { x: 0, y: 0, z: 0 };
+      this.ship.pitch = -0.34;
+      this.ship.roll = 0.24;
+      this.ship.activeEngines = 0;
+      this.ship.throttle = 0;
+      this.ship.thrustMN = 0;
+      this.ship.pezDoorOpen = 0;
+      this.ship.deployedStarlinkCount = 0;
+      if (this.phaseTime >= holdDur) {
+        this.enterPhase('MISSION_COMPLETE', params, false);
+      }
+      return;
+    }
+
     const dur = PHASE_DURATIONS.ORBIT_STARLINK!;
     const p = clamp(this.phaseTime / dur, 0, 1);
     this.phaseProgress = p;
@@ -1561,11 +1775,29 @@ export class MechazillaEngine {
 
     this.ship.pos = { x: 0, y: 120, z: 0 };
     this.ship.vel = { x: 0, y: 0, z: 0 };
-    this.ship.pitch = -0.15 + 0.015 * Math.sin(this.phaseTime * 0.4);
+    const baseOrbitPitch = -0.15 + 0.015 * Math.sin(this.phaseTime * 0.4);
     this.ship.roll = 0;
-    this.ship.activeEngines = 0;
-    this.ship.throttle = 0;
-    this.ship.thrustMN = 0;
+
+    if (this.phaseTime >= dur - 2.2) {
+      // Final 2.2s: RVac De-orbit Retro-Burn Flare into atmospheric re-entry
+      if (!this.deorbitBurnEventPushed) {
+        this.deorbitBurnEventPushed = true;
+        this.pushEvent('info', 'Đốt hãm động cơ RVac rời quỹ đạo, bắt đầu hồi quyển khí quyển.');
+      }
+      const burnT = clamp((this.phaseTime - (dur - 2.2)) / 2.2, 0, 1);
+      const flare = Math.sin(burnT * Math.PI);
+      this.ship.activeEngines = 2;
+      this.ship.throttle = flare * 0.88;
+      this.ship.thrustMN = 2 * 2.5 * this.ship.throttle;
+      this.ship.pitch = lerp(baseOrbitPitch, -0.45, smoothstep(0, 1, burnT));
+      this.ship.fuelPct = Math.max(12, this.ship.fuelPct - dt * 0.8 * this.ship.throttle);
+      this.gForce = flare * 0.35;
+    } else {
+      this.ship.pitch = baseOrbitPitch;
+      this.ship.activeEngines = 0;
+      this.ship.throttle = 0;
+      this.ship.thrustMN = 0;
+    }
 
     this.ship.pezDoorOpen = clamp(this.phaseTime / 2.2, 0, 1);
 
@@ -1573,10 +1805,31 @@ export class MechazillaEngine {
       if (!sat.deployed) {
         return sat;
       }
+      const nextDeployAge = sat.deployAge + dt;
+
+      if (sat.slideProgress < 1) {
+        const nextSlideProgress = clamp(sat.slideProgress + dt / PEZ_SLIDE_DURATION, 0, 1);
+        const ease = 1 - (1 - nextSlideProgress) * (1 - nextSlideProgress);
+        const nextPos: Vec3 = {
+          x: lerp(PEZ_BAY_INSIDE_POS.x, PEZ_SLOT_POS.x, ease),
+          y: lerp(PEZ_BAY_INSIDE_POS.y, PEZ_SLOT_POS.y, ease),
+          z: lerp(PEZ_BAY_INSIDE_POS.z, PEZ_SLOT_POS.z, ease),
+        };
+        return {
+          ...sat,
+          pos: nextPos,
+          panelOpen: 0,
+          slideProgress: nextSlideProgress,
+          ionThrust: 0,
+          deployAge: nextDeployAge,
+        };
+      }
+
+      const nextVel: Vec3 = { ...sat.vel };
       const nextPos: Vec3 = {
-        x: sat.pos.x + sat.vel.x * dt,
-        y: sat.pos.y + sat.vel.y * dt,
-        z: sat.pos.z + sat.vel.z * dt,
+        x: sat.pos.x + nextVel.x * dt,
+        y: sat.pos.y + nextVel.y * dt,
+        z: sat.pos.z + nextVel.z * dt,
       };
       const distFromSlot = Math.hypot(
         nextPos.x - PEZ_SLOT_POS.x,
@@ -1587,10 +1840,23 @@ export class MechazillaEngine {
         distFromSlot < STARLINK_UNFOLD_MIN_DIST
           ? 0
           : clamp(sat.panelOpen + dt / STARLINK_UNFOLD_DURATION, 0, 1);
+      const nextIonThrust =
+        nextPanelOpen >= 0.82
+          ? clamp(sat.ionThrust + dt / 1.1, 0, 1)
+          : 0;
+      if (nextIonThrust > 0) {
+        nextVel.x -= nextIonThrust * 0.42 * dt;
+        nextVel.y += nextIonThrust * 0.14 * dt;
+      }
+
       return {
         ...sat,
         pos: nextPos,
+        vel: nextVel,
         panelOpen: nextPanelOpen,
+        slideProgress: 1,
+        ionThrust: nextIonThrust,
+        deployAge: nextDeployAge,
       };
     });
 
@@ -1605,15 +1871,21 @@ export class MechazillaEngine {
             prev.pos.y - PEZ_SLOT_POS.y,
             prev.pos.z - PEZ_SLOT_POS.z,
           );
-          canRelease = prev.deployed && prevDist >= STARLINK_RELEASE_MIN_DIST;
+          canRelease =
+            prev.deployed &&
+            prev.slideProgress >= 1 &&
+            prevDist >= STARLINK_RELEASE_MIN_DIST;
         }
         if (canRelease) {
           nextStarlinks[nextIdx] = {
             ...nextStarlinks[nextIdx],
             deployed: true,
-            pos: { ...PEZ_SLOT_POS },
+            pos: { ...PEZ_BAY_INSIDE_POS },
             vel: { ...PEZ_EJECT_VEL },
             panelOpen: 0,
+            slideProgress: 0,
+            ionThrust: 0,
+            deployAge: 0,
           };
           if (nextIdx === 0) {
             this.pushEvent('success', 'Bắt đầu thả chuỗi 8 vệ tinh Starlink V3 qua cửa khoang tải Pez!');
@@ -1784,144 +2056,289 @@ export class MechazillaEngine {
 
   private stepStage0Restack(dt: number, params: SimParams): void {
     const dur = PHASE_DURATIONS.STAGE0_RESTACK!;
-    const p = clamp(this.phaseTime / dur, 0, 1);
+    const t = this.phaseTime;
+    const p = clamp(t / dur, 0, 1);
     this.phaseProgress = p;
     this.atmosphereFactor = 1.0;
     this.gForce = 1.0;
     this.countdownSec = 0;
+    this.focusVehicle = 'STACK';
 
-    const boosterPadPinY = SIM_CONSTANTS.OLM_DECK_Y + SIM_CONSTANTS.CATCH_PIN_LOCAL_Y;
-    const shipStackedY = SIM_CONSTANTS.OLM_DECK_Y + SIM_CONSTANTS.BOOSTER_HEIGHT;
+    const olmY = SIM_CONSTANTS.OLM_DECK_Y;
+    const catchShipY = SIM_CONSTANTS.CATCH_TARGET_Y - SIM_CONSTANTS.SHIP_CATCH_PIN_LOCAL_Y;
+    const shipTip = armTipForYaw(STARSHIP_YAW);
+    const boosterTip = armTipForYaw(BOOSTER_YAW);
+    const boosterPickupCarriageY = SPMT_DECK_Y + SIM_CONSTANTS.CATCH_PIN_LOCAL_Y;
+    const shipPickupCarriageY = SPMT_DECK_Y + SIM_CONSTANTS.SHIP_CATCH_PIN_LOCAL_Y;
+    const boosterLiftY = 26.0;
+    const shipStackedY = olmY + SIM_CONSTANTS.BOOSTER_HEIGHT;
+    const shipHoverY = 98.0;
 
-    if (this.phaseTime < 6.5) {
-      // 0..6.5s (LOWER_BOOSTER): Lower Booster onto OLM, lock 20 clamps, open chopsticks
+    const prevBoosterPos = { ...this.booster.pos };
+    const prevShipPos = { ...this.ship.pos };
+
+    this.booster.visible = true;
+    this.booster.pitch = 0;
+    this.booster.roll = 0;
+    this.booster.activeEngines = 0;
+    this.booster.throttle = 0;
+    this.booster.thrustMN = 0;
+    this.booster.gridFinAngle = 0;
+    this.booster.hotStageGlow = 0;
+
+    this.ship.visible = true;
+    this.ship.pitch = 0;
+    this.ship.roll = 0;
+    this.ship.activeEngines = 0;
+    this.ship.throttle = 0;
+    this.ship.thrustMN = 0;
+    this.ship.forwardFlapAngle = 0;
+    this.ship.aftFlapAngle = 0;
+    this.ship.plasmaIntensity = 0;
+
+    this.spmt1Visible = true;
+    this.spmt2Visible = true;
+
+    if (t < 6.0) {
+      // Act 1 (0.0s .. 6.0s): Swing chopsticks with Starship -> lower flush onto SPMT #1 -> release & swing empty toward Booster
       this.restackStage = 'LOWER_BOOSTER';
-      this.focusVehicle = 'BOOSTER';
-      this.ship.visible = false;
-      this.ship.attachedToBooster = false;
+      this.holdDownClampOpen = 1.0;
       this.qdArmOpen = 1.0;
       this.rcsVentIntensity = 0;
+      this.ship.attachedToBooster = false;
+      this.spmt1Pos = { x: shipTip.x, y: 0, z: shipTip.z };
+      this.spmt2Pos = { x: 40, y: 0, z: boosterTip.z };
+      this.booster.pos = { x: 40, y: SPMT_DECK_Y, z: boosterTip.z };
 
-      if (this.phaseTime < 4.8) {
-        const lp = smoothstep(0, 4.8, this.phaseTime);
-        this.carriageY = lerp(SIM_CONSTANTS.CATCH_TARGET_Y, boosterPadPinY, lp);
-        this.booster.pos = {
-          x: 0,
-          y: this.carriageY - SIM_CONSTANTS.CATCH_PIN_LOCAL_Y,
-          z: 0,
-        };
-        this.holdDownClampOpen = 1.0;
+      if (t < 1.8) {
+        const uSwing = smoothstep(0.0, 1.8, t);
+        this.chopsticksYawRad = lerp(0, STARSHIP_YAW, uSwing);
+        const tip = armTipForYaw(this.chopsticksYawRad);
+        this.ship.pos = { x: tip.x, y: catchShipY, z: tip.z };
+        this.carriageY = catchShipY + SIM_CONSTANTS.SHIP_CATCH_PIN_LOCAL_Y;
         this.clampProgress = 1.0;
+      } else if (t < 4.6) {
+        const uLower = smoothstep(1.8, 4.6, t);
+        const shipY = lerp(catchShipY, SPMT_DECK_Y, uLower);
+        this.chopsticksYawRad = STARSHIP_YAW;
+        this.ship.pos = { x: shipTip.x, y: shipY, z: shipTip.z };
+        this.carriageY = shipY + SIM_CONSTANTS.SHIP_CATCH_PIN_LOCAL_Y;
+        this.clampProgress = 1.0;
+      } else if (t < 5.0) {
+        this.chopsticksYawRad = STARSHIP_YAW;
+        this.ship.pos = { x: shipTip.x, y: SPMT_DECK_Y, z: shipTip.z };
+        this.carriageY = shipPickupCarriageY;
+        this.clampProgress = lerp(1.0, 0.0, smoothstep(4.6, 5.0, t));
       } else {
-        const cp = smoothstep(4.8, 6.5, this.phaseTime);
-        this.carriageY = boosterPadPinY;
-        this.booster.pos = { x: 0, y: SIM_CONSTANTS.OLM_DECK_Y, z: 0 };
-        this.holdDownClampOpen = lerp(1.0, 0.0, cp);
-        this.clampProgress = lerp(1.0, 0.0, cp);
+        const uReturn = smoothstep(5.0, 6.0, t);
+        this.chopsticksYawRad = lerp(STARSHIP_YAW, BOOSTER_YAW, uReturn);
+        this.ship.pos = { x: shipTip.x, y: SPMT_DECK_Y, z: shipTip.z };
+        this.carriageY = lerp(shipPickupCarriageY, boosterPickupCarriageY, uReturn);
+        this.clampProgress = 0.0;
       }
-      this.booster.vel = { x: 0, y: 0, z: 0 };
-      this.booster.pitch = 0;
-      this.booster.roll = 0;
-      this.booster.activeEngines = 0;
-      this.booster.throttle = 0;
-      this.booster.thrustMN = 0;
+      this.displayAltitudeKm = this.ship.pos.y / 1000;
+    } else if (t < 13.0) {
+      // Act 2 (6.0s .. 13.0s): Roll SPMT #2 with Booster into reach, clamp, lift off SPMT #2, swing over OLM, lower & lock 20 clamps
+      this.restackStage = 'LOWER_BOOSTER';
+      if (this.restackActLogged < 2) {
+        this.restackActLogged = 2;
+        this.pushEvent(
+          'info',
+          'Giai đoạn 2/4: Xe SPMT #2 chở Super Heavy tới tầm vươn, càng Mechazilla kẹp nhấc đặt lên vòng OLM.',
+        );
+      }
+      this.qdArmOpen = 1.0;
+      this.rcsVentIntensity = 0;
+      this.ship.attachedToBooster = false;
+      this.spmt1Pos = { x: shipTip.x, y: 0, z: shipTip.z };
+      this.ship.pos = { x: shipTip.x, y: SPMT_DECK_Y, z: shipTip.z };
+
+      if (t < 8.8) {
+        const uRoll = smoothstep(6.0, 8.8, t);
+        const bx = lerp(40, boosterTip.x, uRoll);
+        this.spmt2Pos = { x: bx, y: 0, z: boosterTip.z };
+        this.booster.pos = { x: bx, y: SPMT_DECK_Y, z: boosterTip.z };
+        this.chopsticksYawRad = BOOSTER_YAW;
+        this.carriageY = boosterPickupCarriageY;
+        this.clampProgress = 0.0;
+        this.holdDownClampOpen = 1.0;
+      } else if (t < 9.6) {
+        this.spmt2Pos = { x: boosterTip.x, y: 0, z: boosterTip.z };
+        this.booster.pos = { x: boosterTip.x, y: SPMT_DECK_Y, z: boosterTip.z };
+        this.chopsticksYawRad = BOOSTER_YAW;
+        this.carriageY = boosterPickupCarriageY;
+        this.clampProgress = smoothstep(8.8, 9.6, t);
+        this.holdDownClampOpen = 1.0;
+      } else if (t < 10.4) {
+        const uLift = smoothstep(9.6, 10.4, t);
+        const by = lerp(SPMT_DECK_Y, boosterLiftY, uLift);
+        const uClear2 = smoothstep(9.8, 12.6, t);
+        this.spmt2Pos = {
+          x: lerp(boosterTip.x, 44, uClear2),
+          y: 0,
+          z: lerp(boosterTip.z, -22, uClear2),
+        };
+        this.chopsticksYawRad = BOOSTER_YAW;
+        this.booster.pos = { x: boosterTip.x, y: by, z: boosterTip.z };
+        this.carriageY = by + SIM_CONSTANTS.CATCH_PIN_LOCAL_Y;
+        this.clampProgress = 1.0;
+        this.holdDownClampOpen = 1.0;
+      } else if (t < 11.2) {
+        const uSwing = smoothstep(10.4, 11.2, t);
+        const uClear2 = smoothstep(9.8, 12.6, t);
+        this.spmt2Pos = {
+          x: lerp(boosterTip.x, 44, uClear2),
+          y: 0,
+          z: lerp(boosterTip.z, -22, uClear2),
+        };
+        this.chopsticksYawRad = lerp(BOOSTER_YAW, 0, uSwing);
+        const tip = armTipForYaw(this.chopsticksYawRad);
+        this.booster.pos = { x: tip.x, y: boosterLiftY, z: tip.z };
+        this.carriageY = boosterLiftY + SIM_CONSTANTS.CATCH_PIN_LOCAL_Y;
+        this.clampProgress = 1.0;
+        this.holdDownClampOpen = 1.0;
+      } else {
+        const uSeat = smoothstep(11.2, 12.0, t);
+        const by = lerp(boosterLiftY, olmY, uSeat);
+        const uClear2 = smoothstep(9.8, 12.6, t);
+        this.spmt2Pos = {
+          x: lerp(boosterTip.x, 44, uClear2),
+          y: 0,
+          z: lerp(boosterTip.z, -22, uClear2),
+        };
+        this.chopsticksYawRad = 0;
+        this.booster.pos = { x: 0, y: by, z: 0 };
+        this.carriageY = by + SIM_CONSTANTS.CATCH_PIN_LOCAL_Y;
+        this.holdDownClampOpen = lerp(1.0, 0.0, smoothstep(11.8, 12.5, t));
+        this.clampProgress = lerp(1.0, 0.0, smoothstep(12.2, 13.0, t));
+      }
       this.displayAltitudeKm = this.booster.pos.y / 1000;
-      this.displaySpeedKmh = 0;
-    } else if (this.phaseTime < 14.5) {
-      // 6.5..14.5s (LIFT_SHIP): Lift fresh Starship and stack cleanly onto Booster
+    } else if (t < 20.5) {
+      // Act 3 (13.0s .. 20.5s): Swing to SPMT #1, clamp Starship, hoist straight to 98m, swing over Booster, lower coaxially to 93m
       this.restackStage = 'LIFT_SHIP';
-      this.focusVehicle = 'STACK';
-      if (this.restackStageLogged !== 'LIFT_SHIP') {
+      if (this.restackActLogged < 3) {
+        this.restackActLogged = 3;
         this.restackStageLogged = 'LIFT_SHIP';
-        this.pushEvent('info', 'Đã khóa 20 ngàm bệ phóng OLM. Mechazilla nâng tàu Starship mới lên chồng tầng.');
+        this.pushEvent(
+          'info',
+          'Giai đoạn 3/4: Càng xoay kẹp Starship từ SPMT #1, nhấc lên 98 m và chồng khít thành tổ hợp 121 m.',
+        );
       }
-      this.booster.visible = true;
-      this.booster.pos = { x: 0, y: SIM_CONSTANTS.OLM_DECK_Y, z: 0 };
-      this.booster.vel = { x: 0, y: 0, z: 0 };
-      this.booster.pitch = 0;
-      this.booster.roll = 0;
+      this.booster.pos = { x: 0, y: olmY, z: 0 };
+      this.spmt2Pos = { x: 44, y: 0, z: -22 };
       this.holdDownClampOpen = 0;
       this.qdArmOpen = 1.0;
       this.rcsVentIntensity = 0;
 
-      this.ship.visible = true;
-      this.ship.pitch = 0;
-      this.ship.roll = 0;
-      this.ship.activeEngines = 0;
-      this.ship.throttle = 0;
-      this.ship.thrustMN = 0;
-      this.ship.forwardFlapAngle = 0;
-      this.ship.aftFlapAngle = 0;
-      this.ship.plasmaIntensity = 0;
-
-      const pickupY = SIM_CONSTANTS.OLM_DECK_Y + 2;
-      const hoverStackY = shipStackedY + 4;
-
-      if (this.phaseTime < 8.0) {
-        // Move carriage to pickup level & close chopsticks onto fresh Ship
-        const mp = smoothstep(6.5, 8.0, this.phaseTime);
+      if (t < 14.6) {
+        const uMove = smoothstep(13.0, 14.0, t);
+        this.chopsticksYawRad = lerp(0, STARSHIP_YAW, uMove);
+        this.carriageY = lerp(
+          olmY + SIM_CONSTANTS.CATCH_PIN_LOCAL_Y,
+          shipPickupCarriageY,
+          uMove,
+        );
+        this.clampProgress = smoothstep(14.0, 14.6, t);
         this.ship.attachedToBooster = false;
-        this.ship.pos = { x: 18, y: pickupY, z: 0 };
-        this.carriageY = lerp(boosterPadPinY, pickupY + SIM_CONSTANTS.SHIP_CATCH_PIN_LOCAL_Y, mp);
-        this.clampProgress = lerp(0, 1, mp);
-      } else if (this.phaseTime < 12.8) {
-        // Lift ship up and translate over Booster
-        const up = smoothstep(8.0, 12.8, this.phaseTime);
-        const shipY = lerp(pickupY, hoverStackY, smoothstep(8.0, 11.2, this.phaseTime));
-        const shipX = lerp(18, 0, smoothstep(9.2, 12.8, this.phaseTime));
+        this.ship.pos = { x: shipTip.x, y: SPMT_DECK_Y, z: shipTip.z };
+        this.spmt1Pos = { x: shipTip.x, y: 0, z: shipTip.z };
+      } else if (t < 17.6) {
+        const uHoist = smoothstep(14.6, 17.6, t);
+        const shipY = lerp(SPMT_DECK_Y, shipHoverY, uHoist);
+        const uClear1 = smoothstep(14.9, 18.2, t);
+        this.spmt1Pos = {
+          x: lerp(shipTip.x, 32, uClear1),
+          y: 0,
+          z: lerp(shipTip.z, 24, uClear1),
+        };
+        this.chopsticksYawRad = STARSHIP_YAW;
         this.ship.attachedToBooster = false;
-        this.ship.pos = { x: shipX, y: shipY, z: 0 };
+        this.ship.pos = { x: shipTip.x, y: shipY, z: shipTip.z };
         this.carriageY = shipY + SIM_CONSTANTS.SHIP_CATCH_PIN_LOCAL_Y;
         this.clampProgress = 1.0;
-        this.displaySpeedKmh = (1 - Math.abs(up - 0.5) * 2) * 18;
+      } else if (t < 19.2) {
+        const uSwing = smoothstep(17.6, 19.2, t);
+        const uClear1 = smoothstep(14.9, 18.2, t);
+        this.spmt1Pos = {
+          x: lerp(shipTip.x, 32, uClear1),
+          y: 0,
+          z: lerp(shipTip.z, 24, uClear1),
+        };
+        this.chopsticksYawRad = lerp(STARSHIP_YAW, 0, uSwing);
+        const tip = armTipForYaw(this.chopsticksYawRad);
+        this.ship.attachedToBooster = false;
+        this.ship.pos = { x: tip.x, y: shipHoverY, z: tip.z };
+        this.carriageY = shipHoverY + SIM_CONSTANTS.SHIP_CATCH_PIN_LOCAL_Y;
+        this.clampProgress = 1.0;
       } else {
-        // Settle ship cleanly onto Booster and open chopsticks
-        const shipY = lerp(hoverStackY, shipStackedY, smoothstep(12.8, 13.8, this.phaseTime));
+        const uSeat = smoothstep(19.2, 20.2, t);
+        const shipY = lerp(shipHoverY, shipStackedY, uSeat);
+        this.spmt1Pos = { x: 32, y: 0, z: 24 };
+        this.chopsticksYawRad = 0;
         this.ship.pos = { x: 0, y: shipY, z: 0 };
         this.carriageY = shipY + SIM_CONSTANTS.SHIP_CATCH_PIN_LOCAL_Y;
-        this.clampProgress = lerp(1.0, 0.0, smoothstep(13.6, 14.5, this.phaseTime));
-        this.ship.attachedToBooster = this.phaseTime >= 13.8;
-        this.displaySpeedKmh = 0;
+        this.clampProgress = 1.0;
+        this.ship.attachedToBooster = t >= 20.2;
       }
-      this.ship.vel = { x: 0, y: 0, z: 0 };
       this.displayAltitudeKm = this.ship.pos.y / 1000;
     } else {
-      // 14.5..18.0s (REFUEL): Close QD arm, refill fuelPct -> 100, emit cryo vent
+      // Act 4 (20.5s .. 24.0s): Open chopsticks, park carriage at 74m, swing QD Arm in, cryo chilldown & refill to 100%
       this.restackStage = 'REFUEL';
-      this.focusVehicle = 'STACK';
-      if (this.restackStageLogged !== 'REFUEL') {
+      if (this.restackActLogged < 4) {
+        this.restackActLogged = 4;
         this.restackStageLogged = 'REFUEL';
-        this.pushEvent('success', 'Chồng tầng hoàn tất. Đóng cần QD và nạp lại nhiên liệu siêu lạnh.');
+        this.pushEvent(
+          'success',
+          'Giai đoạn 4/4: Hoàn tất chồng tầng Full Stack 121 m, khớp cần QD và nạp lạnh chuẩn bị phóng.',
+        );
       }
-      this.booster.visible = true;
-      this.booster.pos = { x: 0, y: SIM_CONSTANTS.OLM_DECK_Y, z: 0 };
-      this.booster.pitch = 0;
-      this.booster.roll = 0;
-      this.ship.visible = true;
+      this.chopsticksYawRad = 0;
+      this.spmt1Pos = { x: 32, y: 0, z: 24 };
+      this.spmt2Pos = { x: 44, y: 0, z: -22 };
+      this.booster.pos = { x: 0, y: olmY, z: 0 };
       this.ship.attachedToBooster = true;
       this.syncAttachedShip();
 
       this.holdDownClampOpen = 0;
-      this.clampProgress = 0;
-      this.carriageY = lerp(this.carriageY, 74, clamp(dt * 2.5, 0, 1));
+      this.clampProgress = lerp(1.0, 0.0, smoothstep(20.5, 21.5, t));
+      const stackedCarriageY = shipStackedY + SIM_CONSTANTS.SHIP_CATCH_PIN_LOCAL_Y;
+      this.carriageY = lerp(stackedCarriageY, 74, smoothstep(21.2, dur, t));
 
-      const rp = smoothstep(14.5, dur, this.phaseTime);
-      this.qdArmOpen = lerp(1.0, 0.0, smoothstep(14.5, 16.0, this.phaseTime));
+      const rp = smoothstep(20.5, dur, t);
+      this.qdArmOpen = lerp(1.0, 0.0, smoothstep(20.8, 22.4, t));
       this.booster.fuelPct = lerp(5, 100, rp);
       this.ship.fuelPct = lerp(10, 100, rp);
       this.rcsVentIntensity = Math.sin(rp * Math.PI) * 0.85;
-      this.displayAltitudeKm = SIM_CONSTANTS.OLM_DECK_Y / 1000;
-      this.displaySpeedKmh = 0;
+      this.displayAltitudeKm = olmY / 1000;
     }
+
+    this.booster.vel = {
+      x: (this.booster.pos.x - prevBoosterPos.x) / dt,
+      y: (this.booster.pos.y - prevBoosterPos.y) / dt,
+      z: (this.booster.pos.z - prevBoosterPos.z) / dt,
+    };
+    this.ship.vel = {
+      x: (this.ship.pos.x - prevShipPos.x) / dt,
+      y: (this.ship.pos.y - prevShipPos.y) / dt,
+      z: (this.ship.pos.z - prevShipPos.z) / dt,
+    };
+    const activeSpeedMs = Math.max(
+      Math.hypot(this.booster.vel.x, this.booster.vel.y, this.booster.vel.z),
+      Math.hypot(this.ship.vel.x, this.ship.vel.y, this.ship.vel.z),
+    );
+    this.displaySpeedKmh = activeSpeedMs * 3.6;
 
     this.armGapZ =
       SIM_CONSTANTS.ARM_OPEN_GAP -
       this.clampProgress * (SIM_CONSTANTS.ARM_OPEN_GAP - SIM_CONSTANTS.ARM_CLOSED_GAP);
     this.hydraulicPressureBar = 180 + this.clampProgress * 95;
 
-    if (this.phaseTime >= dur) {
+    if (t >= dur) {
       this.restackCompleted = true;
       this.restackStage = 'NONE';
+      this.chopsticksYawRad = 0;
+      this.spmt1Visible = false;
+      this.spmt2Visible = false;
       this.qdArmOpen = 0;
       this.holdDownClampOpen = 0;
       this.rcsVentIntensity = 0;
@@ -2045,6 +2462,9 @@ export class MechazillaEngine {
       veh.pos.x += veh.vel.x * dt;
       veh.pos.y += veh.vel.y * dt;
       veh.pos.z += veh.vel.z * dt;
+      if (isBooster && this.ship.attachedToBooster) {
+        this.syncAttachedShip();
+      }
 
       if (veh.pos.y <= 2.0) {
         veh.pos.y = 0;
@@ -2077,6 +2497,9 @@ export class MechazillaEngine {
       this.midAirFireIntensity = 0;
       this.offshoreImpactTime += dt;
       veh.visible = this.offshoreImpactTime < 0.35;
+      if (isBooster && this.ship.attachedToBooster) {
+        this.ship.visible = veh.visible;
+      }
       veh.pos.y = 0;
       veh.vel = { x: 0, y: 0, z: 0 };
       veh.acc = { x: 0, y: 0, z: 0 };
@@ -2089,6 +2512,17 @@ export class MechazillaEngine {
       this.phaseProgress = clamp(0.5 + (this.offshoreImpactTime / 6.2) * 0.5, 0, 1);
 
       if (this.offshoreImpactTime >= 6.2) {
+        if (this.stormOutcomeActive === 'ascent_explosion') {
+          this.phaseProgress = 1;
+          if (!this.abortAftermathEventPushed) {
+            this.abortAftermathEventPushed = true;
+            this.pushEvent(
+              'danger',
+              'Tổ hợp Starship đã tự hủy an toàn ngoài khơi do gió bão cực mạnh. Tháp phóng Stage 0 nguyên vẹn.',
+            );
+          }
+          return;
+        }
         if (isBooster && this.isFullMission) {
           this.abortReason = null;
           this.abortStage = 'NONE';
@@ -2200,6 +2634,22 @@ export class MechazillaEngine {
 
   private stepMissionComplete(dt: number, params: SimParams): void {
     this.phaseProgress = 1;
+    if (this.stormOrbitHold) {
+      this.focusVehicle = 'SHIP';
+      this.atmosphereFactor = 0.0;
+      this.gForce = 0.0;
+      this.displayAltitudeKm = 148;
+      this.displaySpeedKmh = 27200;
+      this.booster.visible = false;
+      this.ship.visible = true;
+      this.ship.pezDoorOpen = 0;
+      this.ship.pitch = -0.34;
+      this.ship.roll = 0.24;
+      this.ship.activeEngines = 0;
+      this.ship.throttle = 0;
+      this.ship.thrustMN = 0;
+      return;
+    }
     this.gForce = 1.0;
     this.atmosphereFactor = 1.0;
     if (this.restackCompleted) {
@@ -2248,6 +2698,7 @@ export class MechazillaEngine {
     return {
       time: this.time,
       phase: this.phase,
+      phaseTime: this.phaseTime,
       phaseProgress: this.phaseProgress,
       focusVehicle: this.focusVehicle,
       isRunning,
@@ -2283,6 +2734,11 @@ export class MechazillaEngine {
       restackStage: this.restackStage,
       rcsVentIntensity: this.rcsVentIntensity,
       carriageY: this.carriageY,
+      chopsticksYawRad: this.chopsticksYawRad,
+      spmt1Pos: { ...this.spmt1Pos },
+      spmt1Visible: this.spmt1Visible,
+      spmt2Pos: { ...this.spmt2Pos },
+      spmt2Visible: this.spmt2Visible,
       armGapZ: this.armGapZ,
       clampProgress: this.clampProgress,
       shockCompressionY: this.shockCompressionY,
@@ -2310,6 +2766,8 @@ export class MechazillaEngine {
       offshoreImpactTime: this.offshoreImpactTime,
       boosterCaught: this.boosterCaught,
       shipCaught: this.shipCaught,
+      stormOrbitHold: this.stormOrbitHold,
+      stormOutcomeActive: this.stormOutcomeActive,
 
       trajectory: this.trajectory,
       telemetry: this.telemetry,

@@ -37,6 +37,20 @@ class RocketAudioEngine {
   private rcsFilter: BiquadFilterNode | null = null;
   private rcsGain: GainNode | null = null;
 
+  // Voice 4: Storm weather heavy rain bed & distant thunder rumble
+  private rainFilter: BiquadFilterNode | null = null;
+  private rainGain: GainNode | null = null;
+  private stormActive = false;
+  private nextThunderAtMs = 0;
+  private lastThunderAtMs = 0;
+
+  public setStormWeather(active: boolean): void {
+    this.stormActive = active;
+    if (!active && this.ctx && this.rainGain) {
+      this.rainGain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.22);
+    }
+  }
+
   public isEnabled(): boolean {
     return this.enabled;
   }
@@ -273,6 +287,74 @@ class RocketAudioEngine {
 
     this.rcsFilter = rcsFilter;
     this.rcsGain = rcsGain;
+
+    // ---- 4. Storm Weather Steady Heavy Rain Bed (bandpass 900..2800 Hz) ----
+    const rainSrc = ctx.createBufferSource();
+    rainSrc.buffer = noiseBuffer;
+    rainSrc.loop = true;
+    rainSrc.playbackRate.value = 1.25;
+
+    const rainFilter = ctx.createBiquadFilter();
+    rainFilter.type = 'bandpass';
+    rainFilter.frequency.value = 1650;
+    rainFilter.Q.value = 0.72;
+
+    const rainGain = ctx.createGain();
+    rainGain.gain.value = 0;
+
+    rainSrc.connect(rainFilter);
+    rainFilter.connect(rainGain);
+    rainGain.connect(masterGain);
+    rainSrc.start();
+
+    this.rainFilter = rainFilter;
+    this.rainGain = rainGain;
+  }
+
+  public triggerThunderRumble(intensity = 1.0, delaySec = 0.75): void {
+    if (
+      !this.ctx ||
+      !this.initialized ||
+      !this.enabled ||
+      !this.masterGain ||
+      !this.noiseBuffer ||
+      this.ctx.state !== 'running'
+    ) {
+      return;
+    }
+
+    const nowMs = performance.now();
+    if (nowMs - this.lastThunderAtMs < 3800) {
+      return;
+    }
+    this.lastThunderAtMs = nowMs;
+
+    const ctx = this.ctx;
+    const master = this.masterGain;
+    const amp = Math.max(0.25, Math.min(1.25, intensity));
+    const t0 = ctx.currentTime + Math.max(0.05, delaySec);
+    const dur = 2.6 + Math.random() * 1.1;
+
+    const src = ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    src.loop = true;
+
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(135, t0);
+    lp.frequency.exponentialRampToValueAtTime(68, t0 + dur);
+    lp.Q.value = 1.35;
+
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.0001, t0);
+    gain.gain.linearRampToValueAtTime(0.16 * amp, t0 + 0.32);
+    gain.gain.linearRampToValueAtTime(0.11 * amp, t0 + 1.05);
+    gain.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+
+    src.connect(lp);
+    lp.connect(gain);
+    gain.connect(master);
+    src.start(t0, Math.random() * 1.5, dur + 0.1);
   }
 
   public triggerDoubleSonicBoom(intensity = 1.0): void {
@@ -406,6 +488,30 @@ class RocketAudioEngine {
 
     const now = this.ctx.currentTime;
     const atmoClamped = Math.max(0, Math.min(1, snap.atmosphereFactor));
+
+    // 4. Procedural Storm Rain Bed + Occasional Distant Thunder Rumble (active on surface when sound is enabled)
+    const snapTimeOfDay = (snap as { timeOfDay?: string }).timeOfDay;
+    const isStormOnSurface =
+      this.enabled && (this.stormActive || snapTimeOfDay === 'storm') && atmoClamped > 0.4;
+    if (isStormOnSurface) {
+      const surfaceBlend = Math.min(1, Math.max(0, (atmoClamped - 0.4) / 0.45));
+      this.rainGain?.gain.setTargetAtTime(0.11 * surfaceBlend, now, 0.25);
+      if (this.rainFilter) {
+        const rainPitch = 1550 + Math.sin(now * 0.35) * 180;
+        this.rainFilter.frequency.setTargetAtTime(rainPitch, now, 0.4);
+      }
+      const nowMs = performance.now();
+      if (this.nextThunderAtMs === 0) {
+        this.nextThunderAtMs = nowMs + 4500 + Math.random() * 4500;
+      } else if (nowMs >= this.nextThunderAtMs) {
+        this.triggerThunderRumble(0.85 * surfaceBlend, 0.2);
+        this.nextThunderAtMs = nowMs + 6500 + Math.random() * 6000;
+      }
+    } else {
+      this.rainGain?.gain.setTargetAtTime(0, now, 0.22);
+      this.nextThunderAtMs = 0;
+    }
+
     const speedOfSound = 295 + 48 * atmoClamped; // ~343 m/s sea level -> ~295 m/s stratosphere
     const safeDist = Math.max(12, Math.min(2500, Number.isFinite(cameraDistM) ? cameraDistM : 120));
     const delaySec = Math.max(0.04, Math.min(4.5, safeDist / speedOfSound));

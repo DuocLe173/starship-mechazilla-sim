@@ -1,15 +1,14 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useSimStore } from './store/useSimStore';
 import { StarbaseScene } from './scene/StarbaseScene';
 import { TopMissionBar } from './components/TopMissionBar';
 import { MissionTimelineBar } from './components/MissionTimelineBar';
-import { TelemetryCharts } from './components/TelemetryCharts';
 import { ControlLabPanel } from './components/ControlLabPanel';
 import { PrinciplesModal } from './components/PrinciplesModal';
 import { ComponentInspectorModal } from './components/ComponentInspectorModal';
 import { LivePartGlassCard } from './components/LivePartGlassCard';
 import { EventFeed } from './components/EventFeed';
-import type { CameraMode } from './sim/types';
+import type { CameraMode, MissionPhase, SimSnapshot } from './sim/types';
 
 const CAMERA_SHORTCUTS: Record<string, CameraMode> = {
   '1': 'overview',
@@ -21,14 +20,29 @@ const CAMERA_SHORTCUTS: Record<string, CameraMode> = {
   '7': 'free',
 };
 
+const CINEMATIC_CUT_CAPTIONS: Partial<Record<MissionPhase, string>> = {
+  ORBIT_STARLINK: '07 · QUỸ ĐẠO THẤP · THẢ STARLINK',
+  SHIP_REENTRY: '08 · HỒI QUYỂN KHÍ QUYỂN',
+  SHIP_BELLYFLOP_FLIP: '09 · LẬT BỤNG & BẮT TÀU STARSHIP',
+  STAGE0_RESTACK: '10 · TÁI CHỒNG TẦNG STAGE 0',
+  ABORT_DIVERT: 'CẢNH BÁO · HỦY BẮT KHẨN CẤP AN TOÀN',
+};
+
+function countDeployedStarlinks(snap: SimSnapshot): number {
+  let count = 0;
+  for (let i = 0; i < snap.ship.starlinks.length; i++) {
+    if (snap.ship.starlinks[i].deployed) count++;
+  }
+  return count;
+}
+
 export function App() {
   const params = useSimStore((s) => s.params);
   const visuals = useSimStore((s) => s.visuals);
   const cameraMode = useSimStore((s) => s.cameraMode);
   const activeScenario = useSimStore((s) => s.activeScenario);
-  const snapshot = useSimStore((s) => s.snapshot);
+  const rawSnapshot = useSimStore((s) => s.snapshot);
   const isPrinciplesOpen = useSimStore((s) => s.isPrinciplesOpen);
-  const isTelemetryOpen = useSimStore((s) => s.isTelemetryOpen);
   const isControlOpen = useSimStore((s) => s.isControlOpen);
   const inspectedPart = useSimStore((s) => s.inspectedPart);
   const focusedLivePart = useSimStore((s) => s.focusedLivePart);
@@ -39,7 +53,6 @@ export function App() {
   const setVisuals = useSimStore((s) => s.setVisuals);
   const setCameraMode = useSimStore((s) => s.setCameraMode);
   const setPrinciplesOpen = useSimStore((s) => s.setPrinciplesOpen);
-  const setTelemetryOpen = useSimStore((s) => s.setTelemetryOpen);
   const setControlOpen = useSimStore((s) => s.setControlOpen);
   const setInspectedPart = useSimStore((s) => s.setInspectedPart);
   const setFocusedLivePart = useSimStore((s) => s.setFocusedLivePart);
@@ -50,6 +63,137 @@ export function App() {
   const tick = useSimStore((s) => s.tick);
   const triggerGust = useSimStore((s) => s.triggerGust);
   const triggerAbort = useSimStore((s) => s.triggerAbort);
+
+  // 10 Hz HUD throttle (100ms steady-state, immediate flush on phase/Starlink/state cuts)
+  const [snapshot, setHudSnapshot] = useState<SimSnapshot>(rawSnapshot);
+  const lastHudFlushMsRef = useRef<number>(0);
+  const lastHudMetaRef = useRef<{
+    phase: MissionPhase;
+    deployedStarlinks: number;
+    isRunning: boolean;
+    hasLaunched: boolean;
+    offshoreExplosion: boolean;
+    stormOrbitHold: boolean;
+  }>({
+    phase: rawSnapshot.phase,
+    deployedStarlinks: countDeployedStarlinks(rawSnapshot),
+    isRunning: rawSnapshot.isRunning,
+    hasLaunched: rawSnapshot.hasLaunched,
+    offshoreExplosion: rawSnapshot.offshoreExplosion,
+    stormOrbitHold: Boolean(
+      (rawSnapshot as SimSnapshot & { stormOrbitHold?: boolean }).stormOrbitHold,
+    ),
+  });
+  const pendingFlushTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    const now = performance.now();
+    const deployedStarlinks = countDeployedStarlinks(rawSnapshot);
+    const stormOrbitHold = Boolean(
+      (rawSnapshot as SimSnapshot & { stormOrbitHold?: boolean }).stormOrbitHold,
+    );
+    const prev = lastHudMetaRef.current;
+    const mustFlushNow =
+      rawSnapshot.phase !== prev.phase ||
+      deployedStarlinks !== prev.deployedStarlinks ||
+      rawSnapshot.isRunning !== prev.isRunning ||
+      rawSnapshot.hasLaunched !== prev.hasLaunched ||
+      rawSnapshot.offshoreExplosion !== prev.offshoreExplosion ||
+      stormOrbitHold !== prev.stormOrbitHold ||
+      now - lastHudFlushMsRef.current >= 100;
+
+    if (mustFlushNow) {
+      if (pendingFlushTimerRef.current !== null) {
+        window.clearTimeout(pendingFlushTimerRef.current);
+        pendingFlushTimerRef.current = null;
+      }
+      lastHudFlushMsRef.current = now;
+      lastHudMetaRef.current = {
+        phase: rawSnapshot.phase,
+        deployedStarlinks,
+        isRunning: rawSnapshot.isRunning,
+        hasLaunched: rawSnapshot.hasLaunched,
+        offshoreExplosion: rawSnapshot.offshoreExplosion,
+        stormOrbitHold,
+      };
+      setHudSnapshot(rawSnapshot);
+      return;
+    }
+
+    if (pendingFlushTimerRef.current === null) {
+      const waitMs = Math.max(8, 100 - (now - lastHudFlushMsRef.current));
+      pendingFlushTimerRef.current = window.setTimeout(() => {
+        pendingFlushTimerRef.current = null;
+        const latest = useSimStore.getState().snapshot;
+        lastHudFlushMsRef.current = performance.now();
+        lastHudMetaRef.current = {
+          phase: latest.phase,
+          deployedStarlinks: countDeployedStarlinks(latest),
+          isRunning: latest.isRunning,
+          hasLaunched: latest.hasLaunched,
+          offshoreExplosion: latest.offshoreExplosion,
+          stormOrbitHold: Boolean(
+            (latest as SimSnapshot & { stormOrbitHold?: boolean }).stormOrbitHold,
+          ),
+        };
+        setHudSnapshot(latest);
+      }, waitMs);
+    }
+  }, [rawSnapshot]);
+
+  useEffect(() => {
+    return () => {
+      if (pendingFlushTimerRef.current !== null) {
+        window.clearTimeout(pendingFlushTimerRef.current);
+      }
+    };
+  }, []);
+
+  // Auto-clear thunderstorm to post-storm daylight before Booster/Ship recovery catch
+  useEffect(() => {
+    if (
+      visuals.timeOfDay === 'storm' &&
+      (rawSnapshot.phase === 'BOOSTER_BOOSTBACK' ||
+        rawSnapshot.phase === 'BOOSTER_CATCH' ||
+        rawSnapshot.phase === 'SHIP_BELLYFLOP_FLIP' ||
+        rawSnapshot.phase === 'SHIP_CATCH')
+    ) {
+      setVisuals({ timeOfDay: 'dawn' });
+    }
+  }, [visuals.timeOfDay, rawSnapshot.phase, setVisuals]);
+
+  // 0.65s Cinematic Phase Transition Veil (only on major spatial/vehicle cuts)
+  const prevPhaseRef = useRef<MissionPhase>(snapshot.phase);
+  const veilSeqRef = useRef(0);
+  const [transitionVeil, setTransitionVeil] = useState<{
+    id: number;
+    caption: string;
+    isAbort: boolean;
+  } | null>(null);
+
+  useEffect(() => {
+    const prevPhase = prevPhaseRef.current;
+    const nextPhase = snapshot.phase;
+    prevPhaseRef.current = nextPhase;
+
+    if (prevPhase === nextPhase) return;
+    const caption = CINEMATIC_CUT_CAPTIONS[nextPhase];
+    if (!caption) return;
+
+    veilSeqRef.current += 1;
+    const currentId = veilSeqRef.current;
+    setTransitionVeil({
+      id: currentId,
+      caption,
+      isAbort: nextPhase === 'ABORT_DIVERT',
+    });
+
+    const timer = window.setTimeout(() => {
+      setTransitionVeil((prev) => (prev && prev.id === currentId ? null : prev));
+    }, 660);
+
+    return () => window.clearTimeout(timer);
+  }, [snapshot.phase]);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -127,6 +271,16 @@ export function App() {
   const showSupersonicPill = machNumber >= 0.95 && snapshot.atmosphereFactor > 0.08;
   const showTopRightIndicators = visuals.thermalMode || showSupersonicPill;
 
+  const isStormWeather = (visuals.timeOfDay as string) === 'storm';
+  const showStormPadWarning =
+    isStormWeather && snapshot.phase === 'PAD_IGNITION' && !snapshot.hasLaunched;
+  const stormOrbitHold = Boolean(
+    (snapshot as SimSnapshot & { stormOrbitHold?: boolean }).stormOrbitHold,
+  );
+  const showStormOrbitHoldBanner =
+    stormOrbitHold &&
+    (snapshot.phase === 'ORBIT_STARLINK' || snapshot.phase === 'MISSION_COMPLETE');
+
   const thermalPeakC = snapshot.offshoreExplosion
     ? 2450
     : snapshot.ship.plasmaIntensity > 0.08
@@ -140,6 +294,22 @@ export function App() {
 
   return (
     <div className="relative h-[100dvh] w-screen overflow-hidden bg-[#05070b] text-slate-100 select-none">
+      {/* 0.65s Cinematic Broadcast Phase Transition Veil Keyframes */}
+      <style>{`
+        @keyframes cinematicVeilDip {
+          0% { opacity: 0; }
+          32% { opacity: 0.48; }
+          62% { opacity: 0.44; }
+          100% { opacity: 0; }
+        }
+        @keyframes cinematicCaptionFade {
+          0% { opacity: 0; transform: translateY(6px) scale(0.97); }
+          22% { opacity: 1; transform: translateY(0) scale(1); }
+          78% { opacity: 1; transform: translateY(0) scale(1); }
+          100% { opacity: 0; transform: translateY(-4px) scale(0.99); }
+        }
+      `}</style>
+
       {/* Hidden SVG Ironbow Scientific Thermal Filter (applied only to 3D viewport) */}
       <svg
         aria-hidden="true"
@@ -185,20 +355,48 @@ export function App() {
           onBackgroundClick={() => {
             setFocusedLivePart(null);
             setControlOpen(false);
-            setTelemetryOpen(false);
           }}
         />
       </div>
 
-      {/* Vertical Left Glassy SideBar V5 */}
+      {/* 0.65s Non-Blocking Cinematic Phase Transition Veil (Major Spatial/Vehicle Cuts Only) */}
+      {transitionVeil && (
+        <div
+          key={transitionVeil.id}
+          aria-hidden="true"
+          className="pointer-events-none fixed inset-0 z-[25] flex items-center justify-center"
+        >
+          <div
+            className="absolute inset-0"
+            style={{
+              background:
+                'radial-gradient(circle at center, rgba(2, 6, 16, 0.28) 0%, rgba(2, 6, 16, 0.88) 100%)',
+              animation: 'cinematicVeilDip 650ms cubic-bezier(0.22, 1, 0.36, 1) forwards',
+            }}
+          />
+          <div
+            className={`relative rounded-full border px-5 py-2 backdrop-blur-xl ${
+              transitionVeil.isAbort
+                ? 'border-rose-400/55 bg-rose-950/70 text-rose-100 shadow-[0_12px_36px_rgba(225,29,72,0.35)]'
+                : 'border-white/30 bg-slate-950/70 text-white shadow-[0_12px_36px_rgba(0,0,0,0.5)]'
+            }`}
+            style={{
+              animation: 'cinematicCaptionFade 650ms cubic-bezier(0.22, 1, 0.36, 1) forwards',
+            }}
+          >
+            <span className="font-mono-tech text-[11px] font-bold tracking-[0.18em]">
+              {transitionVeil.caption}
+            </span>
+          </div>
+        </div>
+      )}
+
+      {/* Vertical Left Glassy SideBar V5 (5 Clean Core Buttons) */}
       <TopMissionBar
         snapshot={snapshot}
         isControlOpen={isControlOpen}
-        isTelemetryOpen={isTelemetryOpen}
         onOpenInspector={() => setInspectedPart('raptor33')}
         onToggleControl={() => setControlOpen(!isControlOpen)}
-        onToggleTelemetry={() => setTelemetryOpen(!isTelemetryOpen)}
-        onOpenPrinciples={() => setPrinciplesOpen(true)}
       />
 
       {/* Top-Right Minimalist Scientific Indicators (FLIR LWIR & Supersonic Mach) */}
@@ -240,8 +438,61 @@ export function App() {
         </div>
       )}
 
+      {/* Red Storm Weather Launch Warning Banner (Pre-Launch Pad Standby) */}
+      {showStormPadWarning && (
+        <div
+          role="alert"
+          className="pointer-events-none fixed top-4 left-1/2 z-30 w-[min(92vw,620px)] -translate-x-1/2 rounded-2xl border border-rose-400/55 bg-gradient-to-b from-rose-950/84 via-red-950/80 to-slate-950/88 px-4 py-3 text-rose-50 shadow-[inset_0_1px_0_rgba(255,255,255,0.24),0_16px_42px_rgba(127,29,29,0.5)] backdrop-blur-2xl"
+        >
+          <div className="flex min-w-0 items-start gap-2.5">
+            <span className="mt-1.5 h-2.5 w-2.5 shrink-0 animate-pulse rounded-full bg-rose-400 shadow-[0_0_10px_rgba(251,113,133,0.95)]" />
+            <div className="min-w-0">
+              <div className="text-xs leading-snug font-bold tracking-wide text-rose-100">
+                CẢNH BÁO ĐỎ: Thời tiết mưa bão không thuận lợi để phóng
+              </div>
+              <p className="mt-0.5 text-[11px] leading-relaxed text-rose-100/85">
+                Gió giật mạnh có thể làm tàu lệch quỹ đạo rơi nổ hoặc mắc kẹt quỹ đạo chờ thu hồi.
+              </p>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Off-Nominal Storm Orbit Hold Banner */}
+      {showStormOrbitHoldBanner && (
+        <div
+          role="status"
+          className="fixed top-4 left-1/2 z-30 w-[min(92vw,680px)] -translate-x-1/2 rounded-2xl border border-amber-400/55 bg-gradient-to-b from-amber-950/84 via-rose-950/78 to-slate-950/88 px-4 py-3 text-amber-50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22),0_16px_42px_rgba(120,53,15,0.5)] backdrop-blur-2xl"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex min-w-0 flex-1 items-start gap-2.5">
+              <span className="mt-1.5 h-2.5 w-2.5 shrink-0 animate-pulse rounded-full bg-amber-400 shadow-[0_0_10px_rgba(251,191,36,0.9)]" />
+              <div className="min-w-0">
+                <div className="text-xs leading-snug font-bold tracking-wide text-amber-100">
+                  LỆCH QUỸ ĐẠO DO GIÓ BÃO · Độ cao thực 148 km (mục tiêu 210 km)
+                </div>
+                <p className="mt-0.5 text-[11px] leading-relaxed text-amber-100/85">
+                  Tạm hoãn thả Starlink. Tàu đã thoát khỏi khí quyển nhưng sai lệch mặt phẳng quỹ đạo, đang giữ ổn định chờ phương án thu hồi sau.
+                </p>
+              </div>
+            </div>
+
+            {snapshot.phase === 'MISSION_COMPLETE' && (
+              <button
+                type="button"
+                onClick={reset}
+                className="shrink-0 rounded-lg border border-amber-300/35 bg-white/10 px-2.5 py-1 text-[11px] font-medium text-white transition hover:bg-white/20"
+              >
+                Chạy lại
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Outcome Banner (Mission Complete / Abort) */}
-      {(snapshot.phase === 'MISSION_COMPLETE' || snapshot.phase === 'ABORT_DIVERT') && (
+      {((snapshot.phase === 'MISSION_COMPLETE' && !showStormOrbitHoldBanner) ||
+        snapshot.phase === 'ABORT_DIVERT') && (
         <div className="pointer-events-none fixed inset-x-0 top-4 z-20 flex justify-center px-4">
           <div
             className={`pointer-events-auto flex max-w-[min(92vw,740px)] flex-wrap items-center justify-center gap-x-3 gap-y-2 rounded-2xl border px-4 py-2 text-xs backdrop-blur-md ${
@@ -282,7 +533,7 @@ export function App() {
       {/* Subtle Floating Mission Callouts */}
       {!isControlOpen && <EventFeed events={snapshot.events} />}
 
-      {/* Slide-over Control, Display 3D & PID Drawer */}
+      {/* Unified Slide-over Engineering, Telemetry & PID Drawer */}
       <ControlLabPanel
         isOpen={isControlOpen}
         onClose={() => setControlOpen(false)}
@@ -293,16 +544,10 @@ export function App() {
         onUpdateParams={setParams}
         onUpdateVisuals={setVisuals}
         onApplyScenario={applyScenario}
+        onOpenPrinciples={() => setPrinciplesOpen(true)}
         onStepOnce={stepOnce}
         onTriggerGust={triggerGust}
         onTriggerAbort={triggerAbort}
-      />
-
-      {/* Slide-over Telemetry & Charts Drawer */}
-      <TelemetryCharts
-        isOpen={isTelemetryOpen}
-        onClose={() => setTelemetryOpen(false)}
-        snapshot={snapshot}
       />
 
       {/* SpaceX Broadcast Bottom HUD, Launch CTA, 10-Phase Timeline & 7 Cameras */}

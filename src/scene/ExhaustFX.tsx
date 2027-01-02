@@ -1188,9 +1188,9 @@ export const GroundSmokePlume: React.FC<GroundSmokePlumeProps> = ({
         }
       }
 
-      const flicker = 0.91 + Math.sin(t * 47.0) * 0.06 + Math.cos(t * 79.0) * 0.03;
+      const flicker = 0.90 + Math.sin(t * 47.0) * 0.06 + Math.cos(t * 79.0) * 0.04;
       bounceLight.position.set(lx, ly, lz);
-      bounceLight.intensity = THREE.MathUtils.clamp(activeThrust * 28.0 * flicker, 0, 28);
+      bounceLight.intensity = THREE.MathUtils.clamp(activeThrust * 240.0 * flicker, 0, 260);
     }
 
     const inAtmo = visible && liveSnap.atmosphereFactor >= 0.35;
@@ -1318,56 +1318,56 @@ export const GroundSmokePlume: React.FC<GroundSmokePlumeProps> = ({
         }
 
         const u = p.life / p.maxLife;
-        const horizShoot = 1.0 + delugeBoost * 0.48;
-        const bandMult = p.band === 'outer' ? 1.58 : p.band === 'core' ? 1.02 : 1.32;
-        // Shoots horizontally out of the OLM flame trench then curls upward
+        const bandMult = p.band === 'outer' ? 1.18 : p.band === 'core' ? 0.72 : 0.96;
+        // Tightly overlapping billowing steam collar hugging the OLM base (zero isolated ovals)
         const radialDist =
-          p.radius + Math.pow(u, 0.85) * p.speed * bandMult * horizShoot * (1.15 + delugeStrength * 1.95);
-        const riseMult = p.band === 'core' ? 1.32 : p.band === 'outer' ? 0.72 : 1.05;
+          p.radius * 0.6 +
+          Math.pow(u, 0.75) * (14 + p.speed * 0.55) * bandMult * (0.85 + delugeStrength * 0.95);
+        const riseMult = p.band === 'core' ? 0.85 : p.band === 'outer' ? 0.52 : 0.68;
         const curlY =
-          p.y +
-          u * p.vy * riseMult * (2.6 + delugeStrength * 4.4) +
-          Math.pow(u, 2.15) * (isPadOrLiftoff ? 28 : 13) * riseMult;
+          1.8 +
+          u * p.vy * riseMult * (0.9 + delugeStrength * 1.1) +
+          Math.pow(u, 2.1) * (isPadOrLiftoff ? 9.5 : 5.5) * riseMult;
 
         const px = originX + Math.cos(p.angle) * radialDist;
         const pz = originZ + Math.sin(p.angle) * radialDist;
 
         const env = Math.sin(u * Math.PI);
         const sc = THREE.MathUtils.clamp(
-          p.baseScale * (0.72 + u * 1.85) * (0.85 + delugeStrength * 0.65),
-          1.0,
-          62,
+          p.baseScale * (0.78 + u * 1.15) * (0.82 + delugeStrength * 0.38),
+          4.0,
+          34,
         );
 
         dummy.position.set(px, curlY, pz);
         dummy.quaternion.copy(camera.quaternion);
-        dummy.rotateZ(p.seed + u * (i % 2 === 0 ? 0.85 : -0.85));
+        dummy.rotateZ(p.seed + u * (i % 2 === 0 ? 0.65 : -0.65));
         dummy.scale.set(
-          sc * (p.band === 'outer' ? 1.32 : 1.14),
-          sc * (p.band === 'outer' ? 0.82 : 0.96),
+          sc * (p.band === 'outer' ? 1.24 : 1.14),
+          sc * (p.band === 'outer' ? 0.86 : 0.94),
           1,
         );
         dummy.updateMatrix();
         sMesh.setMatrixAt(idx, dummy.matrix);
 
-        // Dynamic radial thermal lighting: glowing orange-gold near flame core -> cool white further out
+        // Dynamic radial thermal lighting: rich glowing amber-orange near 33-Raptor core -> dense white steam further out
         const coreGlowFactor = warmCoreTint
-          ? THREE.MathUtils.clamp(1 - radialDist / 38, 0, 1) * (1 - u * 0.65)
+          ? THREE.MathUtils.clamp(1 - radialDist / 32, 0, 1) * (1 - u * 0.45)
           : 0;
-        const coolR = p.band === 'outer' ? 0.92 : 0.97;
-        const coolG = p.band === 'outer' ? 0.93 : 0.98;
-        const coolB = p.band === 'outer' ? 0.95 : 1.0;
+        const coolR = p.band === 'outer' ? 0.88 : 0.96;
+        const coolG = p.band === 'outer' ? 0.90 : 0.97;
+        const coolB = p.band === 'outer' ? 0.93 : 1.0;
 
         colorTmp.setRGB(
-          THREE.MathUtils.lerp(coolR, 1.08, coreGlowFactor),
-          THREE.MathUtils.lerp(coolG, 0.72, coreGlowFactor),
-          THREE.MathUtils.lerp(coolB, 0.36, coreGlowFactor),
+          THREE.MathUtils.lerp(coolR, 1.38, coreGlowFactor),
+          THREE.MathUtils.lerp(coolG, 0.78, coreGlowFactor),
+          THREE.MathUtils.lerp(coolB, 0.30, coreGlowFactor),
         );
         sMesh.setColorAt(idx, colorTmp);
         alphaArray[idx] = THREE.MathUtils.clamp(
-          env * (0.68 + delugeStrength * 0.22) * (p.band === 'outer' ? 0.78 : 0.92),
+          env * (0.42 + delugeStrength * 0.18) * (p.band === 'outer' ? 0.72 : 0.90),
           0,
-          0.92,
+          0.62,
         );
       }
 

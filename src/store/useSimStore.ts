@@ -55,7 +55,7 @@ const DEFAULT_VISUALS: VisualOptions = {
   showAnnotations: false,
   thermalMode: false,
   timeScale: 1.0,
-  timeOfDay: 'golden',
+  timeOfDay: 'dawn',
   autoDirector: false,
 };
 
@@ -63,6 +63,8 @@ const initialPreset = SCENARIO_PRESETS[DEFAULT_SCENARIO];
 const initialParams: SimParams = {
   ...DEFAULT_PARAMS,
   ...initialPreset.patch,
+  stormWeather: false,
+  stormLaunchOutcome: 'auto',
 };
 
 const initialAutoLaunch = initialPreset.startPhase !== 'PAD_IGNITION';
@@ -110,6 +112,8 @@ export const useSimStore = create<SimStoreState>((set, get) => ({
     const nextParams: SimParams = {
       ...DEFAULT_PARAMS,
       ...preset.patch,
+      stormWeather: get().visuals.timeOfDay === 'storm',
+      stormLaunchOutcome: get().params.stormLaunchOutcome,
       failures: {
         ...DEFAULT_PARAMS.failures,
         ...preset.patch.failures,
@@ -149,6 +153,14 @@ export const useSimStore = create<SimStoreState>((set, get) => ({
   setVisuals: (patch) =>
     set((state) => ({
       visuals: { ...state.visuals, ...patch },
+      ...(patch.timeOfDay !== undefined
+        ? {
+            params: {
+              ...state.params,
+              stormWeather: patch.timeOfDay === 'storm',
+            },
+          }
+        : {}),
     })),
 
   setCameraMode: (mode) => set({ cameraMode: mode }),

@@ -1,15 +1,14 @@
 import React, { useLayoutEffect, useRef, useState } from 'react';
 import {
   SlidersHorizontal,
-  Activity,
-  BookOpen,
   Rocket,
   Box,
   Volume2,
   VolumeX,
   Sun,
   Sunset,
-  MoonStar,
+  Moon,
+  CloudLightning,
   ChevronRight,
   Thermometer,
 } from 'lucide-react';
@@ -21,23 +20,20 @@ import {
 import { rocketAudio } from '../audio/rocketAudio';
 import { useSimStore } from '../store/useSimStore';
 
+type ExtendedTimeOfDay = TimeOfDay | 'storm';
+
 const TIME_OF_DAY_OPTIONS: Array<{
-  id: TimeOfDay;
+  id: ExtendedTimeOfDay;
   label: string;
   icon: React.FC<{ className?: string }>;
 }> = [
   { id: 'dawn', label: 'Ban ngày', icon: Sun },
   { id: 'golden', label: 'Hoàng hôn', icon: Sunset },
-  { id: 'night', label: 'Ban đêm', icon: MoonStar },
+  { id: 'night', label: 'Ban đêm', icon: Moon },
+  { id: 'storm', label: 'Mưa bão', icon: CloudLightning },
 ];
 
-type NavItemId =
-  | 'inspector'
-  | 'telemetry'
-  | 'control'
-  | 'thermal'
-  | 'principles'
-  | 'sound';
+type NavItemId = 'inspector' | 'control' | 'thermal' | 'sound';
 
 interface NavItemConfig {
   id: NavItemId;
@@ -53,11 +49,8 @@ interface NavItemConfig {
 export interface TopMissionBarProps {
   snapshot: SimSnapshot;
   isControlOpen: boolean;
-  isTelemetryOpen: boolean;
   onToggleControl: () => void;
-  onToggleTelemetry: () => void;
   onOpenInspector: () => void;
-  onOpenPrinciples: () => void;
 }
 
 function formatMissionClock(seconds: number): string {
@@ -70,11 +63,8 @@ function formatMissionClock(seconds: number): string {
 export const TopMissionBar: React.FC<TopMissionBarProps> = ({
   snapshot,
   isControlOpen,
-  isTelemetryOpen,
   onToggleControl,
-  onToggleTelemetry,
   onOpenInspector,
-  onOpenPrinciples,
 }) => {
   const [expanded, setExpanded] = useState(false);
   const [hoveredId, setHoveredId] = useState<NavItemId | null>(null);
@@ -112,7 +102,7 @@ export const TopMissionBar: React.FC<TopMissionBarProps> = ({
   const handleCycleTimeOfDay = () => {
     const idx = TIME_OF_DAY_OPTIONS.findIndex((opt) => opt.id === timeOfDay);
     const next = TIME_OF_DAY_OPTIONS[(idx + 1) % TIME_OF_DAY_OPTIONS.length];
-    setVisuals({ timeOfDay: next.id });
+    setVisuals({ timeOfDay: next.id as TimeOfDay });
   };
 
   const currentPhaseMeta = MISSION_PHASES.find((p) => p.id === snapshot.phase);
@@ -124,7 +114,10 @@ export const TopMissionBar: React.FC<TopMissionBarProps> = ({
   const isStandby = !snapshot.hasLaunched;
   const isAbort = snapshot.phase === 'ABORT_DIVERT';
   const isComplete = snapshot.phase === 'MISSION_COMPLETE';
-  const isDarkSky = timeOfDay === 'night' || snapshot.atmosphereFactor < 0.35;
+  const isDarkSky =
+    timeOfDay === 'night' ||
+    (timeOfDay as string) === 'storm' ||
+    snapshot.atmosphereFactor < 0.35;
 
   let statusDotClass = isDarkSky ? 'bg-sky-300' : 'bg-slate-900';
   let phaseTooltip = currentPhaseMeta
@@ -146,11 +139,9 @@ export const TopMissionBar: React.FC<TopMissionBarProps> = ({
 
   const activeNavId: NavItemId | null = isControlOpen
     ? 'control'
-    : isTelemetryOpen
-      ? 'telemetry'
-      : thermalMode
-        ? 'thermal'
-        : null;
+    : thermalMode
+      ? 'thermal'
+      : null;
 
   const targetLensId = hoveredId ?? activeNavId;
 
@@ -179,17 +170,9 @@ export const TopMissionBar: React.FC<TopMissionBarProps> = ({
       onClick: onOpenInspector,
     },
     {
-      id: 'telemetry',
-      label: 'Biểu đồ',
-      tooltip: 'Biểu đồ thông số bay',
-      icon: Activity,
-      active: isTelemetryOpen,
-      onClick: onToggleTelemetry,
-    },
-    {
       id: 'control',
-      label: 'Điều khiển',
-      tooltip: 'Bảng điều khiển và PID',
+      label: 'Kỹ thuật & PID',
+      tooltip: 'Kỹ thuật, biểu đồ và PID',
       icon: SlidersHorizontal,
       active: isControlOpen,
       onClick: handleToggleControl,
@@ -206,13 +189,6 @@ export const TopMissionBar: React.FC<TopMissionBarProps> = ({
       onClick: () => setVisuals({ thermalMode: !thermalMode }),
     },
     {
-      id: 'principles',
-      label: 'Nguyên lý',
-      tooltip: 'Nguyên lý vật lý và thuật toán',
-      icon: BookOpen,
-      onClick: onOpenPrinciples,
-    },
-    {
       id: 'sound',
       label: 'Âm thanh',
       tooltip: soundEnabled ? 'Âm thanh: Đang bật' : 'Âm thanh: Đã tắt',
@@ -224,7 +200,7 @@ export const TopMissionBar: React.FC<TopMissionBarProps> = ({
   ];
 
   const missionClockText = isStandby
-    ? 'T-00:15'
+    ? 'T-00:06'
     : snapshot.phase === 'PAD_IGNITION' && snapshot.countdownSec < -0.05
       ? `T-${Math.abs(snapshot.countdownSec).toFixed(1).padStart(4, '0')}s`
       : formatMissionClock(snapshot.time);
@@ -451,17 +427,17 @@ export const TopMissionBar: React.FC<TopMissionBarProps> = ({
         }`}
       />
 
-      {/* Bottom Time-of-Day Section */}
+      {/* Bottom Time & Weather Section */}
       <div className="px-2">
         {expanded ? (
           <div
-            className={`grid grid-cols-3 gap-1 rounded-2xl border p-1 ${
+            className={`grid grid-cols-4 gap-1 rounded-2xl border p-1 ${
               isDarkSky
                 ? 'border-white/18 bg-white/[0.08] shadow-[inset_0_1px_0_rgba(255,255,255,0.2)]'
                 : 'border-white/55 bg-white/32 shadow-[inset_0_1px_0_rgba(255,255,255,0.75)]'
             }`}
             role="group"
-            aria-label="Chọn thời điểm ánh sáng"
+            aria-label="Chọn thời điểm và thời tiết"
           >
             {TIME_OF_DAY_OPTIONS.map(({ id, label, icon: Icon }) => {
               const active = timeOfDay === id;
@@ -469,7 +445,7 @@ export const TopMissionBar: React.FC<TopMissionBarProps> = ({
                 <button
                   key={id}
                   type="button"
-                  onClick={() => setVisuals({ timeOfDay: id })}
+                  onClick={() => setVisuals({ timeOfDay: id as TimeOfDay })}
                   aria-pressed={active}
                   aria-label={label}
                   title={label}
@@ -493,7 +469,7 @@ export const TopMissionBar: React.FC<TopMissionBarProps> = ({
             <button
               type="button"
               onClick={handleCycleTimeOfDay}
-              aria-label={`Đổi thời điểm ánh sáng (hiện tại: ${currentTimeOption.label})`}
+              aria-label={`Đổi thời điểm và thời tiết (hiện tại: ${currentTimeOption.label})`}
               className={`flex h-10 w-10 items-center justify-center rounded-full border transition-all duration-200 ease-out active:scale-92 focus-visible:outline-none focus-visible:ring-2 ${
                 isDarkSky
                   ? 'border-white/22 bg-white/12 text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.34)] hover:border-white/45 hover:bg-white/22 focus-visible:ring-white/80'
@@ -507,7 +483,7 @@ export const TopMissionBar: React.FC<TopMissionBarProps> = ({
               role="tooltip"
               className={`${tooltipClass} pointer-events-none absolute top-1/2 left-[58px] z-50 -translate-y-1/2 translate-x-[-4px] rounded-full px-3 py-1 text-[11px] font-semibold whitespace-nowrap opacity-0 transition-all duration-200 ease-out group-hover:translate-x-0 group-hover:opacity-100`}
             >
-              Ánh sáng: {currentTimeOption.label}
+              Thời tiết: {currentTimeOption.label}
             </span>
           </div>
         )}
