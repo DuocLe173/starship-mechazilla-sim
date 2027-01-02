@@ -72,6 +72,12 @@ function clamp01(v: number): number {
   return Math.max(0, Math.min(1, v));
 }
 
+function handleSpecularMove(e: React.PointerEvent<HTMLElement>): void {
+  const rect = e.currentTarget.getBoundingClientRect();
+  e.currentTarget.style.setProperty('--mx', `${e.clientX - rect.left}px`);
+  e.currentTarget.style.setProperty('--my', `${e.clientY - rect.top}px`);
+}
+
 /**
  * Compact SpaceX broadcast circular SVG arc dial gauge (240 deg sweep)
  * Adaptive crystal-clear Apple Liquid Glass in daylight & smoked glass in night/space
@@ -524,11 +530,13 @@ export const MissionTimelineBar: React.FC<MissionTimelineBarProps> = ({
 
   const handleLaunchClick = () => {
     rocketAudio.unlock();
+    rocketAudio.playUiConfirm();
     onLaunch();
   };
 
   const handlePlayPause = () => {
     rocketAudio.unlock();
+    rocketAudio.playUiClick();
     if (isStandby) {
       onLaunch();
     } else {
@@ -544,7 +552,8 @@ export const MissionTimelineBar: React.FC<MissionTimelineBarProps> = ({
           <button
             type="button"
             onClick={handleLaunchClick}
-            className="liquid-glass-cta pointer-events-auto inline-flex items-center gap-2.5 rounded-full px-6 py-2.5 text-xs font-bold tracking-[0.12em] text-white uppercase transition-all duration-200 ease-out hover:-translate-y-0.5 active:translate-y-0 active:scale-[0.94] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/85"
+            onPointerMove={handleSpecularMove}
+            className="liquid-glass-cta liquid-glass-interactive pointer-events-auto inline-flex items-center gap-2.5 rounded-full px-6 py-2.5 text-xs font-bold tracking-[0.12em] text-white uppercase transition-transform duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] hover:-translate-y-0.5 active:translate-y-0 active:scale-[0.94] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/85"
           >
             <Rocket className="relative z-10 h-4 w-4 drop-shadow-[0_1px_4px_rgba(0,0,0,0.45)]" />
             <span className="relative z-10">Bắt đầu phóng</span>
@@ -593,10 +602,12 @@ export const MissionTimelineBar: React.FC<MissionTimelineBarProps> = ({
                     type="button"
                     onClick={() => {
                       rocketAudio.unlock();
+                      rocketAudio.playUiClick();
                       onJumpPhase(phase.id);
                       setOpenPopover(null);
                     }}
-                    className={`flex items-center gap-2 rounded-xl px-2.5 py-2 text-left text-xs transition-all duration-200 ease-out active:scale-[0.96] focus-visible:outline-none focus-visible:ring-1 ${
+                    onPointerMove={handleSpecularMove}
+                    className={`liquid-glass-interactive flex items-center gap-2 rounded-xl px-2.5 py-2 text-left text-xs transition-transform duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-[0.94] focus-visible:outline-none focus-visible:ring-1 ${
                       isCurrent
                         ? isDarkSky
                           ? 'bg-white font-semibold text-slate-950 shadow-[inset_0_1px_0_rgba(255,255,255,1),0_6px_18px_rgba(255,255,255,0.24)] [text-shadow:none] focus-visible:ring-white/80'
@@ -668,13 +679,15 @@ export const MissionTimelineBar: React.FC<MissionTimelineBarProps> = ({
                     key={mode}
                     type="button"
                     onClick={() => {
+                      rocketAudio.playUiClick();
                       if (visuals.autoDirector) {
                         setVisuals({ autoDirector: false });
                       }
                       onChangeCamera(mode);
                       setOpenPopover(null);
                     }}
-                    className={`flex items-center justify-between gap-1.5 rounded-xl px-2.5 py-2 text-left text-xs font-semibold transition-all duration-200 ease-out active:scale-[0.96] focus-visible:outline-none focus-visible:ring-1 ${
+                    onPointerMove={handleSpecularMove}
+                    className={`liquid-glass-interactive flex items-center justify-between gap-1.5 rounded-xl px-2.5 py-2 text-left text-xs font-semibold transition-transform duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-[0.94] focus-visible:outline-none focus-visible:ring-1 ${
                       active
                         ? isDarkSky
                           ? 'bg-white text-slate-950 shadow-[inset_0_1px_0_rgba(255,255,255,1),0_6px_18px_rgba(255,255,255,0.24)] [text-shadow:none] focus-visible:ring-white/80'
@@ -752,15 +765,17 @@ export const MissionTimelineBar: React.FC<MissionTimelineBarProps> = ({
               {/* Phase Selector Trigger */}
               <button
                 type="button"
-                onClick={() =>
-                  setOpenPopover((prev) => (prev === 'phase' ? null : 'phase'))
-                }
+                onClick={() => {
+                  rocketAudio.playUiClick();
+                  setOpenPopover((prev) => (prev === 'phase' ? null : 'phase'));
+                }}
+                onPointerMove={handleSpecularMove}
                 aria-expanded={openPopover === 'phase'}
                 aria-haspopup="dialog"
                 title="Chọn giai đoạn nhiệm vụ"
                 className={`${
                   openPopover === 'phase' ? activePillClass : pillClass
-                } h-7 max-w-[205px] px-2.5 text-[11px] font-semibold`}
+                } liquid-glass-interactive h-7 max-w-[205px] px-2.5 text-[11px] font-semibold active:scale-[0.94] transition-transform duration-150 ease-[cubic-bezier(0.22,1,0.36,1)]`}
               >
                 <Layers className="h-3.5 w-3.5 shrink-0" />
                 <span className="truncate">{currentPhaseLabel}</span>
@@ -774,15 +789,17 @@ export const MissionTimelineBar: React.FC<MissionTimelineBarProps> = ({
               {/* Camera Selector Trigger */}
               <button
                 type="button"
-                onClick={() =>
-                  setOpenPopover((prev) => (prev === 'camera' ? null : 'camera'))
-                }
+                onClick={() => {
+                  rocketAudio.playUiClick();
+                  setOpenPopover((prev) => (prev === 'camera' ? null : 'camera'));
+                }}
+                onPointerMove={handleSpecularMove}
                 aria-expanded={openPopover === 'camera'}
                 aria-haspopup="dialog"
                 title="Chọn góc nhìn camera"
                 className={`${
                   openPopover === 'camera' ? activePillClass : pillClass
-                } h-7 px-2.5 text-[11px] font-semibold`}
+                } liquid-glass-interactive h-7 px-2.5 text-[11px] font-semibold active:scale-[0.94] transition-transform duration-150 ease-[cubic-bezier(0.22,1,0.36,1)]`}
               >
                 <ActiveCameraIcon className="h-3.5 w-3.5 shrink-0" />
                 <span className="truncate">{activeCameraMeta.label}</span>
@@ -796,12 +813,16 @@ export const MissionTimelineBar: React.FC<MissionTimelineBarProps> = ({
               {/* Compact Auto Director Toggle */}
               <button
                 type="button"
-                onClick={() => setVisuals({ autoDirector: !visuals.autoDirector })}
+                onClick={() => {
+                  rocketAudio.playUiClick();
+                  setVisuals({ autoDirector: !visuals.autoDirector });
+                }}
+                onPointerMove={handleSpecularMove}
                 aria-pressed={visuals.autoDirector}
                 title="Tự động chuyển góc máy theo từng pha bay"
                 className={`${
                   visuals.autoDirector ? activePillClass : pillClass
-                } h-7 px-2.5 text-[11px] font-semibold`}
+                } liquid-glass-interactive h-7 px-2.5 text-[11px] font-semibold active:scale-[0.94] transition-transform duration-150 ease-[cubic-bezier(0.22,1,0.36,1)]`}
               >
                 <Clapperboard className="h-3.5 w-3.5 shrink-0" />
                 <span className="hidden @md:inline">Đạo diễn</span>
@@ -820,6 +841,7 @@ export const MissionTimelineBar: React.FC<MissionTimelineBarProps> = ({
                 <button
                   type="button"
                   onClick={handlePlayPause}
+                  onPointerMove={handleSpecularMove}
                   aria-label={
                     isStandby
                       ? 'Bắt đầu phóng'
@@ -834,7 +856,7 @@ export const MissionTimelineBar: React.FC<MissionTimelineBarProps> = ({
                         ? 'Tạm dừng · Phím P'
                         : 'Tiếp tục · Phím P'
                   }
-                  className={`flex h-6 w-6 items-center justify-center rounded-full transition-all duration-200 ease-out active:scale-[0.92] focus-visible:outline-none focus-visible:ring-1 ${
+                  className={`liquid-glass-interactive flex h-6 w-6 items-center justify-center rounded-full transition-transform duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-[0.94] focus-visible:outline-none focus-visible:ring-1 ${
                     isDarkSky
                       ? 'text-white hover:bg-white/20 focus-visible:ring-white/80'
                       : 'text-slate-950 hover:bg-white/50 focus-visible:ring-slate-900/70'
@@ -849,10 +871,14 @@ export const MissionTimelineBar: React.FC<MissionTimelineBarProps> = ({
 
                 <button
                   type="button"
-                  onClick={onReset}
+                  onClick={() => {
+                    rocketAudio.playUiClick();
+                    onReset();
+                  }}
+                  onPointerMove={handleSpecularMove}
                   aria-label="Chạy lại kịch bản"
                   title="Chạy lại từ đầu · Phím R"
-                  className={`flex h-6 w-6 items-center justify-center rounded-full transition-all duration-200 ease-out active:scale-[0.92] focus-visible:outline-none focus-visible:ring-1 ${
+                  className={`liquid-glass-interactive flex h-6 w-6 items-center justify-center rounded-full transition-transform duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-[0.94] focus-visible:outline-none focus-visible:ring-1 ${
                     isDarkSky
                       ? 'text-slate-100/90 hover:bg-white/20 hover:text-white focus-visible:ring-white/80'
                       : 'text-slate-900 hover:bg-white/50 hover:text-slate-950 focus-visible:ring-slate-900/70'
@@ -879,8 +905,12 @@ export const MissionTimelineBar: React.FC<MissionTimelineBarProps> = ({
                       <button
                         key={scale}
                         type="button"
-                        onClick={() => onChangeTimeScale(scale)}
-                        className={`font-mono-tech h-6 rounded-full px-2 text-[10px] font-bold transition-all duration-200 ease-out active:scale-[0.94] focus-visible:outline-none focus-visible:ring-1 ${
+                        onClick={() => {
+                          rocketAudio.playUiClick();
+                          onChangeTimeScale(scale);
+                        }}
+                        onPointerMove={handleSpecularMove}
+                        className={`liquid-glass-interactive font-mono-tech h-6 rounded-full px-2 text-[10px] font-bold transition-transform duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-[0.94] focus-visible:outline-none focus-visible:ring-1 ${
                           active
                             ? isDarkSky
                               ? 'bg-white text-slate-950 shadow-[inset_0_1px_0_rgba(255,255,255,0.98)] [text-shadow:none] focus-visible:ring-white/80'

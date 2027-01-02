@@ -256,6 +256,10 @@ export const CameraRig: React.FC<CameraRigProps> = ({
   const sonicBoomTraumaRef = useRef(0);
   const prevMachRef = useRef(0);
   const tmpShake = useMemo(() => new THREE.Vector3(), []);
+  // Cinematic FOV breathing spring state (zero allocations, ±2.0° smooth pulse on phase/inspect transitions)
+  const baseFovRef = useRef(DEFAULT_FOV);
+  const fovBreathOffsetRef = useRef(0);
+  const fovBreathVelRef = useRef(0);
 
   const computeFocusCenter = (snap: SimSnapshot, out: THREE.Vector3): THREE.Vector3 => {
     if (snap.phase === 'HOT_STAGING' && !snap.ship.attachedToBooster) {
@@ -391,15 +395,42 @@ export const CameraRig: React.FC<CameraRigProps> = ({
         : cameraMode;
 
     // Smoothly transition PerspectiveCamera FOV (36° live macro-zoom, 20° telephoto, 44° standard)
+    // layered with a smooth damped ±2.0° cinematic breathing spring pulse on phase & inspect transitions
     if (camera instanceof THREE.PerspectiveCamera) {
+      if (phaseChanged) {
+        fovBreathVelRef.current += 11.2;
+      }
+      if (focusedPartChanged) {
+        fovBreathVelRef.current += activePart !== null ? -11.2 : 11.2;
+      }
+
       const targetFov = activePart
         ? LIVE_FOCUS_FOV
         : effectiveMode === 'telephoto'
           ? TELEPHOTO_FOV
           : DEFAULT_FOV;
-      if (Math.abs(camera.fov - targetFov) > 0.01) {
-        const fovAlpha = 1 - Math.exp(-dt * 5.2);
-        camera.fov = THREE.MathUtils.lerp(camera.fov, targetFov, fovAlpha);
+      const fovAlpha = 1 - Math.exp(-dt * 5.2);
+      baseFovRef.current = THREE.MathUtils.lerp(baseFovRef.current, targetFov, fovAlpha);
+
+      // Critically damped spring integration (stiffness 28, damping 10.6 -> ~±2.0° peak, zero overshoot jitter)
+      const springAcc = -28.0 * fovBreathOffsetRef.current - 10.6 * fovBreathVelRef.current;
+      fovBreathVelRef.current += springAcc * dt;
+      fovBreathOffsetRef.current = THREE.MathUtils.clamp(
+        fovBreathOffsetRef.current + fovBreathVelRef.current * dt,
+        -2.0,
+        2.0,
+      );
+      if (
+        Math.abs(fovBreathOffsetRef.current) < 0.002 &&
+        Math.abs(fovBreathVelRef.current) < 0.005
+      ) {
+        fovBreathOffsetRef.current = 0;
+        fovBreathVelRef.current = 0;
+      }
+
+      const nextFov = baseFovRef.current + fovBreathOffsetRef.current;
+      if (Math.abs(camera.fov - nextFov) > 0.005) {
+        camera.fov = nextFov;
         camera.updateProjectionMatrix();
       }
     }

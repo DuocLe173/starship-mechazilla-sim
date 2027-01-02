@@ -3,7 +3,9 @@ import {
   ActiveFocusVehicle,
   FailureInjection,
   MissionPhase,
+  MissionScorecardStats,
   MISSION_PHASES,
+  PredictedLandingArc,
   RestackStage,
   SIM_CONSTANTS,
   SimEvent,
@@ -169,7 +171,16 @@ export class MechazillaEngine {
     softwareGlitch: false,
     crosswind80: false,
     stuckGridFin: false,
+    engineOut3: false,
   };
+  private engineOutEventPushed = false;
+  private predictedArc: PredictedLandingArc | null = null;
+  private maxAltitudeKm = 0;
+  private peakGForce = 1.0;
+  private boosterFuelAtCatchPct = 0;
+  private shipFuelAtCatchPct = 0;
+  private boosterCatchErrorCm = 0;
+  private shipCatchErrorCm = 0;
   private offshoreExplosion = false;
   private offshoreImpactTime = 0;
 
@@ -217,6 +228,7 @@ export class MechazillaEngine {
       forwardFlapAngle: 0,
       aftFlapAngle: 0,
       plasmaIntensity: 0,
+      reentryScorch: 0,
       pezDoorOpen: 0,
       starlinks: createInitialStarlinks(),
       deployedStarlinkCount: 0,
@@ -233,6 +245,14 @@ export class MechazillaEngine {
     this.hasLaunched = startPhase !== 'PAD_IGNITION' || autoLaunch;
     this.boosterCaught = false;
     this.shipCaught = false;
+    this.engineOutEventPushed = false;
+    this.predictedArc = null;
+    this.maxAltitudeKm = 0;
+    this.peakGForce = 1.0;
+    this.boosterFuelAtCatchPct = 0;
+    this.shipFuelAtCatchPct = 0;
+    this.boosterCatchErrorCm = 0;
+    this.shipCatchErrorCm = 0;
     this.abortReason = null;
     this.abortStage = 'NONE';
     this.midAirFireIntensity = 0;
@@ -352,7 +372,131 @@ export class MechazillaEngine {
     if (params.failures.stuckGridFin) {
       return 'Cánh lưới điều hướng bị kẹt 15 độ, hủy tiếp cận tháp và hạ cánh khẩn ngoài khơi.';
     }
+    if (params.failures.engineOut3) {
+      return 'Mất 3 động cơ Raptor kết hợp sai số vượt ngưỡng an toàn, chuyển hướng ra biển bảo vệ tháp Stage 0.';
+    }
     return 'Điều kiện an toàn không đạt chuẩn, chuyển hướng hạ cánh khẩn ngoài khơi.';
+  }
+
+  private updatePredictedArc(params: SimParams): void {
+    // Only render 3D Predicted Landing Arc in Surface World final approach (NEVER in Space World over Earth!)
+    const activePhase =
+      (this.phase === 'BOOSTER_CATCH' ||
+        this.phase === 'SHIP_CATCH' ||
+        this.phase === 'ABORT_DIVERT') &&
+      this.atmosphereFactor > 0.7;
+
+    if (!activePhase) {
+      this.predictedArc = null;
+      return;
+    }
+
+    const isShip = this.focusVehicle === 'SHIP';
+    const veh = isShip ? this.ship : this.booster;
+    if (!veh.visible || (isShip && this.shipCaught) || (!isShip && this.boosterCaught)) {
+      this.predictedArc = null;
+      return;
+    }
+
+    const pinLocalY = isShip ? SIM_CONSTANTS.SHIP_CATCH_PIN_LOCAL_Y : SIM_CONSTANTS.CATCH_PIN_LOCAL_Y;
+    const targetY = Math.max(26, SIM_CONSTANTS.CATCH_TARGET_Y - pinLocalY);
+    const start = veh.pos;
+
+    // Only penalize lateral error inside final catch corridor (below 220m), NOT normal boostback offshore approach!
+    const lateralErr = Math.hypot(start.x, start.z);
+    const isFinalCatch = this.phase === 'BOOSTER_CATCH' || this.phase === 'SHIP_CATCH';
+    const effectiveLateralPenalty = isFinalCatch ? Math.max(0, lateralErr - 6) * 0.85 : 0;
+
+    const pidAuthority = clamp(
+      (params.pidPos.kp / 0.24) * 0.55 + (params.pidAtt.kd / 4.8) * 0.45,
+      0.15,
+      1.6,
+    );
+    const windPenalty = Math.max(0, (Math.abs(this.currentWindMs) - 10) * 1.6);
+    const enginePenalty = params.failures.engineOut3 ? 28 : 0;
+    const failurePenalty =
+      (params.failures.softwareGlitch ? 68 : 0) +
+      (params.failures.crosswind80 ? 45 : 0) +
+      (params.failures.stuckGridFin ? 45 : 0);
+    const pidDetunePenalty = Math.max(0, (1.0 - pidAuthority) * 52);
+
+    const marginPct = clamp(
+      100 - effectiveLateralPenalty - windPenalty - enginePenalty - failurePenalty - pidDetunePenalty,
+      0,
+      100,
+    );
+
+    const trulyAborting =
+      this.phase === 'ABORT_DIVERT' ||
+      (params.safetyAbortEnabled && this.hasActiveFailure(params)) ||
+      (params.safetyAbortEnabled &&
+        params.failures.engineOut3 &&
+        (Math.abs(this.currentWindMs) > 17 || params.pidPos.kp < 0.13 || params.pidAtt.kd < 1.8));
+
+    let status: PredictedLandingArc['status'] = 'safe';
+    if (trulyAborting) {
+      status = 'abort';
+    } else if (
+      marginPct < 74 ||
+      params.failures.engineOut3 ||
+      Math.abs(this.currentWindMs) > 13 ||
+      (isFinalCatch && lateralErr > 18)
+    ) {
+      status = 'compensating';
+    }
+
+    // ALWAYS anchor endpoint cleanly into Mechazilla catch center (0, targetY, 0) unless truly aborting offshore!
+    const endX = status === 'abort' ? Math.max(145, start.x + 110) : 0;
+    const endZ = status === 'abort' ? start.z + 16 : 0;
+    const endY = status === 'abort' ? 2 : targetY;
+
+    // Smooth 18-point ballistic/glideslope arc anchored cleanly from Mechazilla to the descending vehicle
+    const ctrlX = lerp(start.x, endX, 0.38) + clamp(veh.vel.x * 0.45, -18, 18);
+    const ctrlY = lerp(start.y, endY, 0.42);
+    const ctrlZ = lerp(start.z, endZ, 0.38) + clamp(veh.vel.z * 0.45, -14, 14);
+
+    const points: Vec3[] = [];
+    const steps = 17;
+    for (let i = 0; i <= steps; i++) {
+      const u = i / steps;
+      const omt = 1 - u;
+      points.push({
+        x: omt * omt * start.x + 2 * omt * u * ctrlX + u * u * endX,
+        y: omt * omt * start.y + 2 * omt * u * ctrlY + u * u * endY,
+        z: omt * omt * start.z + 2 * omt * u * ctrlZ + u * u * endZ,
+      });
+    }
+
+    this.predictedArc = {
+      points,
+      status,
+      lateralErrorM: Number(lateralErr.toFixed(2)),
+      marginPct: Math.round(marginPct),
+    };
+  }
+
+  private buildMissionStats(): MissionScorecardStats {
+    const recoveredCleanly = this.boosterCaught && this.shipCaught && !this.offshoreExplosion && !this.stormOrbitHold;
+    let outcomeLabel = 'Thu hồi trọn vẹn cả 2 tầng tại Starbase';
+    if (this.offshoreExplosion) {
+      outcomeLabel = 'Đã hủy bắt ngoài khơi để bảo vệ tháp Stage 0';
+    } else if (this.stormOrbitHold) {
+      outcomeLabel = 'Starship ổn định trên quỹ đạo lệch, chờ thu hồi';
+    } else if (this.boosterCaught && !this.shipCaught) {
+      outcomeLabel = 'Đã bắt thành công tầng đẩy Super Heavy';
+    } else if (!this.boosterCaught && this.shipCaught) {
+      outcomeLabel = 'Đã bắt thành công tàu Starship';
+    }
+    return {
+      maxAltitudeKm: Number(Math.max(this.maxAltitudeKm, this.displayAltitudeKm).toFixed(1)),
+      peakGForce: Number(this.peakGForce.toFixed(2)),
+      boosterFuelAtCatchPct: Number((this.boosterFuelAtCatchPct || this.booster.fuelPct).toFixed(1)),
+      shipFuelAtCatchPct: Number((this.shipFuelAtCatchPct || this.ship.fuelPct).toFixed(1)),
+      boosterCatchErrorCm: Math.round(this.boosterCatchErrorCm),
+      shipCatchErrorCm: Math.round(this.shipCatchErrorCm),
+      outcomeLabel,
+      recoveredCleanly,
+    };
   }
 
   private computeMachNumber(): number {
@@ -484,6 +628,7 @@ export class MechazillaEngine {
           forwardFlapAngle: 0,
           aftFlapAngle: 0,
           plasmaIntensity: 0,
+          reentryScorch: 0,
           pezDoorOpen: 0,
           starlinks: createInitialStarlinks(),
           deployedStarlinkCount: 0,
@@ -674,6 +819,7 @@ export class MechazillaEngine {
           forwardFlapAngle: 0,
           aftFlapAngle: 0,
           plasmaIntensity: 0,
+          reentryScorch: 0,
           pezDoorOpen: 0,
           starlinks: createInitialStarlinks(),
           deployedStarlinkCount: 0,
@@ -709,6 +855,7 @@ export class MechazillaEngine {
           forwardFlapAngle: 0.55,
           aftFlapAngle: 0.45,
           plasmaIntensity: 0.0,
+          reentryScorch: 0.0,
           pezDoorOpen: 0,
           starlinks: [],
           deployedStarlinkCount: 0,
@@ -741,6 +888,7 @@ export class MechazillaEngine {
           forwardFlapAngle: 0.75,
           aftFlapAngle: 0.65,
           plasmaIntensity: 0.35,
+          reentryScorch: Math.max(this.ship.reentryScorch, 0.92),
           pezDoorOpen: 0,
           starlinks: [],
           deployedStarlinkCount: 0,
@@ -778,6 +926,7 @@ export class MechazillaEngine {
           forwardFlapAngle: offshoreAbortSpawn ? 0.45 : 0.22,
           aftFlapAngle: offshoreAbortSpawn ? 0.35 : 0.1,
           plasmaIntensity: 0,
+          reentryScorch: Math.max(this.ship.reentryScorch, 0.95),
           pezDoorOpen: 0,
           starlinks: [],
           deployedStarlinkCount: 0,
@@ -793,11 +942,9 @@ export class MechazillaEngine {
       }
 
       case 'STAGE0_RESTACK': {
-        const catchShipY = SIM_CONSTANTS.CATCH_TARGET_Y - SIM_CONSTANTS.SHIP_CATCH_PIN_LOCAL_Y;
-        const shipTip = armTipForYaw(STARSHIP_YAW);
         const boosterTip = armTipForYaw(BOOSTER_YAW);
         this.focusVehicle = 'STACK';
-        this.displayAltitudeKm = catchShipY / 1000;
+        this.displayAltitudeKm = SPMT_DECK_Y / 1000;
         this.displaySpeedKmh = 0;
         this.gForce = 1.0;
         this.atmosphereFactor = 1.0;
@@ -806,38 +953,38 @@ export class MechazillaEngine {
         this.restackStageLogged = 'LOWER_BOOSTER';
         this.restackActLogged = 1;
         this.restackCompleted = false;
-        this.carriageY = SIM_CONSTANTS.CATCH_TARGET_Y;
-        this.chopsticksYawRad = 0;
-        this.clampProgress = 1.0;
-        this.armGapZ = SIM_CONSTANTS.ARM_CLOSED_GAP;
+        this.carriageY = SPMT_DECK_Y + SIM_CONSTANTS.CATCH_PIN_LOCAL_Y;
+        this.chopsticksYawRad = BOOSTER_YAW;
+        this.clampProgress = 0.0;
+        this.armGapZ = SIM_CONSTANTS.ARM_OPEN_GAP;
         this.holdDownClampOpen = 1.0;
         this.qdArmOpen = 1.0;
-        this.spmt1Visible = true;
-        this.spmt1Pos = { x: shipTip.x, y: 0, z: shipTip.z };
+        this.spmt1Visible = false;
         this.spmt2Visible = true;
-        this.spmt2Pos = { x: 40, y: 0, z: boosterTip.z };
+        this.spmt2Pos = { x: 52, y: 0, z: boosterTip.z };
         this.booster = {
-          ...makeDefaultVehicle({ x: 40, y: SPMT_DECK_Y, z: boosterTip.z }, true),
+          ...makeDefaultVehicle({ x: 52, y: SPMT_DECK_Y, z: boosterTip.z }, true),
           catchPinY: SPMT_DECK_Y + SIM_CONSTANTS.CATCH_PIN_LOCAL_Y,
           gridFinAngle: 0,
           hotStageGlow: 0,
-          fuelPct: 5,
+          fuelPct: 8,
         };
         this.ship = {
-          ...makeDefaultVehicle({ x: 0, y: catchShipY, z: 0 }, true),
-          attachedToBooster: false,
-          catchPinY: SIM_CONSTANTS.CATCH_TARGET_Y,
-          forwardFlapAngle: 0.05,
-          aftFlapAngle: 0.05,
+          ...makeDefaultVehicle({ x: 52, y: SPMT_DECK_Y + SIM_CONSTANTS.BOOSTER_HEIGHT, z: boosterTip.z }, true),
+          attachedToBooster: true,
+          catchPinY: SPMT_DECK_Y + SIM_CONSTANTS.BOOSTER_HEIGHT + SIM_CONSTANTS.SHIP_CATCH_PIN_LOCAL_Y,
+          forwardFlapAngle: 0.0,
+          aftFlapAngle: 0.0,
           plasmaIntensity: 0,
+          reentryScorch: 0.0,
           pezDoorOpen: 0,
           starlinks: createInitialStarlinks(),
           deployedStarlinkCount: 0,
-          fuelPct: 10,
+          fuelPct: 12,
         };
         this.pushEvent(
           'info',
-          'Giai đoạn 1/4: Xoay càng Mechazilla hạ Starship xuống xe SPMT #1 sát mặt đất.',
+          'Giai đoạn 1/4: Xe tự hành SPMT chở tổ hợp Starship 121 m mới tinh (đã bảo dưỡng & lắp sẵn) tiến vào tháp Mechazilla.',
         );
         break;
       }
@@ -972,6 +1119,16 @@ export class MechazillaEngine {
     this.booster.catchPinY = this.booster.pos.y + SIM_CONSTANTS.CATCH_PIN_LOCAL_Y;
     this.ship.catchPinY = this.ship.pos.y + SIM_CONSTANTS.SHIP_CATCH_PIN_LOCAL_Y;
     this.machNumber = this.computeMachNumber();
+
+    if (this.hasLaunched) {
+      if (this.displayAltitudeKm > this.maxAltitudeKm) {
+        this.maxAltitudeKm = this.displayAltitudeKm;
+      }
+      if (this.gForce > this.peakGForce) {
+        this.peakGForce = this.gForce;
+      }
+    }
+    this.updatePredictedArc(params);
 
     if (this.phase !== 'STAGE0_RESTACK') {
       if (this.rcsVentTimer > 0) {
@@ -1532,12 +1689,16 @@ export class MechazillaEngine {
             this.rcsVentTimer = 5.2;
             if (isBooster) {
               this.boosterCaught = true;
+              this.boosterFuelAtCatchPct = veh.fuelPct;
+              this.boosterCatchErrorCm = Math.hypot(veh.pos.x, veh.pos.z) * 100;
               this.pushEvent(
                 'success',
                 'ĐÃ BẮT GỌN TẦNG ĐẨY SUPER HEAVY! Mechazilla kẹp giữ ổn định không rung lắc.',
               );
             } else {
               this.shipCaught = true;
+              this.shipFuelAtCatchPct = veh.fuelPct;
+              this.shipCatchErrorCm = Math.hypot(veh.pos.x, veh.pos.z) * 100;
               this.pushEvent(
                 'success',
                 'ĐÃ BẮT GỌN TÀU STARSHIP! Hoàn tất thu hồi trọn vẹn cả 2 tầng tên lửa.',
@@ -1549,7 +1710,8 @@ export class MechazillaEngine {
         }
       } else {
         this.postCatchHoldTimer += dt;
-        const holdTarget = isBooster ? 5.8 : 5.4;
+        // Hold Starship for 10.5s after catch so viewers can clearly inspect Flight 10/11 re-entry scorch marks
+        const holdTarget = isBooster ? 5.8 : 10.5;
         if (this.postCatchHoldTimer >= holdTarget) {
           if (isBooster && this.isFullMission) {
             this.enterPhase('ORBIT_STARLINK', params, false);
@@ -1584,17 +1746,33 @@ export class MechazillaEngine {
       let maxThrottle = 1.0;
       if (isBooster) {
         if (altAbove > 95) {
-          veh.activeEngines = 13;
+          veh.activeEngines = params.failures.engineOut3 ? 10 : 13;
           minThrottle = 0.18;
-          maxThrottle = 0.95;
+          maxThrottle = 0.96;
         } else if (altAbove > 48) {
-          veh.activeEngines = 5;
-          minThrottle = 0.22;
-          maxThrottle = 0.98;
-        } else {
-          veh.activeEngines = 3;
-          minThrottle = 0.15;
+          veh.activeEngines = params.failures.engineOut3 ? 3 : 5;
+          minThrottle = 0.24;
           maxThrottle = 1.0;
+        } else {
+          veh.activeEngines = params.failures.engineOut3 ? 2 : 3;
+          minThrottle = 0.18;
+          maxThrottle = 1.0;
+        }
+        if (params.failures.engineOut3 && !this.engineOutEventPushed && altAbove < 120) {
+          this.engineOutEventPushed = true;
+          this.pushEvent(
+            'warn',
+            'CẢNH BÁO: Tắt đột ngột 3 động cơ Raptor hạ cánh! Bộ điều khiển 6-DOF tăng ga bù lệch.',
+          );
+        }
+        if (
+          params.safetyAbortEnabled &&
+          params.failures.engineOut3 &&
+          altAbove > 42 &&
+          (Math.abs(this.currentWindMs) > 17 || params.pidPos.kp < 0.13 || params.pidAtt.kd < 1.8)
+        ) {
+          this.forceAbort(this.getFailureAbortReason(params));
+          return;
         }
       } else {
         veh.activeEngines = altAbove > 25 ? 3 : 1;
@@ -1968,6 +2146,11 @@ export class MechazillaEngine {
     this.ship.pos.z = 0;
     this.ship.vel.x = (this.ship.pos.x - prevX) / dt;
     this.ship.vel.y = (this.ship.pos.y - prevY) / dt;
+    this.ship.reentryScorch = clamp(
+      this.ship.reentryScorch + this.ship.plasmaIntensity * dt * 0.14,
+      0,
+      1,
+    );
 
     this.ship.pitch = -1.15;
     this.ship.roll = 0.04 * Math.sin(this.phaseTime * 1.4);
@@ -2065,14 +2248,9 @@ export class MechazillaEngine {
     this.focusVehicle = 'STACK';
 
     const olmY = SIM_CONSTANTS.OLM_DECK_Y;
-    const catchShipY = SIM_CONSTANTS.CATCH_TARGET_Y - SIM_CONSTANTS.SHIP_CATCH_PIN_LOCAL_Y;
-    const shipTip = armTipForYaw(STARSHIP_YAW);
     const boosterTip = armTipForYaw(BOOSTER_YAW);
-    const boosterPickupCarriageY = SPMT_DECK_Y + SIM_CONSTANTS.CATCH_PIN_LOCAL_Y;
-    const shipPickupCarriageY = SPMT_DECK_Y + SIM_CONSTANTS.SHIP_CATCH_PIN_LOCAL_Y;
-    const boosterLiftY = 26.0;
-    const shipStackedY = olmY + SIM_CONSTANTS.BOOSTER_HEIGHT;
-    const shipHoverY = 98.0;
+    const stackPickupCarriageY = SPMT_DECK_Y + SIM_CONSTANTS.CATCH_PIN_LOCAL_Y;
+    const stackLiftY = 26.5;
 
     const prevBoosterPos = { ...this.booster.pos };
     const prevShipPos = { ...this.ship.pos };
@@ -2087,6 +2265,7 @@ export class MechazillaEngine {
     this.booster.hotStageGlow = 0;
 
     this.ship.visible = true;
+    this.ship.attachedToBooster = true;
     this.ship.pitch = 0;
     this.ship.roll = 0;
     this.ship.activeEngines = 0;
@@ -2095,222 +2274,122 @@ export class MechazillaEngine {
     this.ship.forwardFlapAngle = 0;
     this.ship.aftFlapAngle = 0;
     this.ship.plasmaIntensity = 0;
+    this.ship.reentryScorch = 0;
 
-    this.spmt1Visible = true;
+    this.spmt1Visible = false;
     this.spmt2Visible = true;
 
-    if (t < 6.0) {
-      // Act 1 (0.0s .. 6.0s): Swing chopsticks with Starship -> lower flush onto SPMT #1 -> release & swing empty toward Booster
+    if (t < 6.5) {
+      // Act 1 (0.0s .. 6.5s): Wheeled SPMT rolls integrated 121m Full Stack smoothly into Mechazilla's reach
       this.restackStage = 'LOWER_BOOSTER';
       this.holdDownClampOpen = 1.0;
       this.qdArmOpen = 1.0;
       this.rcsVentIntensity = 0;
-      this.ship.attachedToBooster = false;
-      this.spmt1Pos = { x: shipTip.x, y: 0, z: shipTip.z };
-      this.spmt2Pos = { x: 40, y: 0, z: boosterTip.z };
-      this.booster.pos = { x: 40, y: SPMT_DECK_Y, z: boosterTip.z };
-
-      if (t < 1.8) {
-        const uSwing = smoothstep(0.0, 1.8, t);
-        this.chopsticksYawRad = lerp(0, STARSHIP_YAW, uSwing);
-        const tip = armTipForYaw(this.chopsticksYawRad);
-        this.ship.pos = { x: tip.x, y: catchShipY, z: tip.z };
-        this.carriageY = catchShipY + SIM_CONSTANTS.SHIP_CATCH_PIN_LOCAL_Y;
-        this.clampProgress = 1.0;
-      } else if (t < 4.6) {
-        const uLower = smoothstep(1.8, 4.6, t);
-        const shipY = lerp(catchShipY, SPMT_DECK_Y, uLower);
-        this.chopsticksYawRad = STARSHIP_YAW;
-        this.ship.pos = { x: shipTip.x, y: shipY, z: shipTip.z };
-        this.carriageY = shipY + SIM_CONSTANTS.SHIP_CATCH_PIN_LOCAL_Y;
-        this.clampProgress = 1.0;
-      } else if (t < 5.0) {
-        this.chopsticksYawRad = STARSHIP_YAW;
-        this.ship.pos = { x: shipTip.x, y: SPMT_DECK_Y, z: shipTip.z };
-        this.carriageY = shipPickupCarriageY;
-        this.clampProgress = lerp(1.0, 0.0, smoothstep(4.6, 5.0, t));
-      } else {
-        const uReturn = smoothstep(5.0, 6.0, t);
-        this.chopsticksYawRad = lerp(STARSHIP_YAW, BOOSTER_YAW, uReturn);
-        this.ship.pos = { x: shipTip.x, y: SPMT_DECK_Y, z: shipTip.z };
-        this.carriageY = lerp(shipPickupCarriageY, boosterPickupCarriageY, uReturn);
-        this.clampProgress = 0.0;
-      }
-      this.displayAltitudeKm = this.ship.pos.y / 1000;
-    } else if (t < 13.0) {
-      // Act 2 (6.0s .. 13.0s): Roll SPMT #2 with Booster into reach, clamp, lift off SPMT #2, swing over OLM, lower & lock 20 clamps
-      this.restackStage = 'LOWER_BOOSTER';
+      const uRoll = smoothstep(0.0, 6.2, t);
+      const sx = lerp(52, boosterTip.x, uRoll);
+      this.spmt2Pos = { x: sx, y: 0, z: boosterTip.z };
+      this.booster.pos = { x: sx, y: SPMT_DECK_Y, z: boosterTip.z };
+      this.chopsticksYawRad = BOOSTER_YAW;
+      this.carriageY = stackPickupCarriageY;
+      this.clampProgress = 0.0;
+    } else if (t < 12.0) {
+      // Act 2 (6.5s .. 12.0s): Chopsticks clamp full 121m stack & lift cleanly off SPMT while SPMT clears away
+      this.restackStage = 'LIFT_SHIP';
       if (this.restackActLogged < 2) {
         this.restackActLogged = 2;
-        this.pushEvent(
-          'info',
-          'Giai đoạn 2/4: Xe SPMT #2 chở Super Heavy tới tầm vươn, càng Mechazilla kẹp nhấc đặt lên vòng OLM.',
-        );
-      }
-      this.qdArmOpen = 1.0;
-      this.rcsVentIntensity = 0;
-      this.ship.attachedToBooster = false;
-      this.spmt1Pos = { x: shipTip.x, y: 0, z: shipTip.z };
-      this.ship.pos = { x: shipTip.x, y: SPMT_DECK_Y, z: shipTip.z };
-
-      if (t < 8.8) {
-        const uRoll = smoothstep(6.0, 8.8, t);
-        const bx = lerp(40, boosterTip.x, uRoll);
-        this.spmt2Pos = { x: bx, y: 0, z: boosterTip.z };
-        this.booster.pos = { x: bx, y: SPMT_DECK_Y, z: boosterTip.z };
-        this.chopsticksYawRad = BOOSTER_YAW;
-        this.carriageY = boosterPickupCarriageY;
-        this.clampProgress = 0.0;
-        this.holdDownClampOpen = 1.0;
-      } else if (t < 9.6) {
-        this.spmt2Pos = { x: boosterTip.x, y: 0, z: boosterTip.z };
-        this.booster.pos = { x: boosterTip.x, y: SPMT_DECK_Y, z: boosterTip.z };
-        this.chopsticksYawRad = BOOSTER_YAW;
-        this.carriageY = boosterPickupCarriageY;
-        this.clampProgress = smoothstep(8.8, 9.6, t);
-        this.holdDownClampOpen = 1.0;
-      } else if (t < 10.4) {
-        const uLift = smoothstep(9.6, 10.4, t);
-        const by = lerp(SPMT_DECK_Y, boosterLiftY, uLift);
-        const uClear2 = smoothstep(9.8, 12.6, t);
-        this.spmt2Pos = {
-          x: lerp(boosterTip.x, 44, uClear2),
-          y: 0,
-          z: lerp(boosterTip.z, -22, uClear2),
-        };
-        this.chopsticksYawRad = BOOSTER_YAW;
-        this.booster.pos = { x: boosterTip.x, y: by, z: boosterTip.z };
-        this.carriageY = by + SIM_CONSTANTS.CATCH_PIN_LOCAL_Y;
-        this.clampProgress = 1.0;
-        this.holdDownClampOpen = 1.0;
-      } else if (t < 11.2) {
-        const uSwing = smoothstep(10.4, 11.2, t);
-        const uClear2 = smoothstep(9.8, 12.6, t);
-        this.spmt2Pos = {
-          x: lerp(boosterTip.x, 44, uClear2),
-          y: 0,
-          z: lerp(boosterTip.z, -22, uClear2),
-        };
-        this.chopsticksYawRad = lerp(BOOSTER_YAW, 0, uSwing);
-        const tip = armTipForYaw(this.chopsticksYawRad);
-        this.booster.pos = { x: tip.x, y: boosterLiftY, z: tip.z };
-        this.carriageY = boosterLiftY + SIM_CONSTANTS.CATCH_PIN_LOCAL_Y;
-        this.clampProgress = 1.0;
-        this.holdDownClampOpen = 1.0;
-      } else {
-        const uSeat = smoothstep(11.2, 12.0, t);
-        const by = lerp(boosterLiftY, olmY, uSeat);
-        const uClear2 = smoothstep(9.8, 12.6, t);
-        this.spmt2Pos = {
-          x: lerp(boosterTip.x, 44, uClear2),
-          y: 0,
-          z: lerp(boosterTip.z, -22, uClear2),
-        };
-        this.chopsticksYawRad = 0;
-        this.booster.pos = { x: 0, y: by, z: 0 };
-        this.carriageY = by + SIM_CONSTANTS.CATCH_PIN_LOCAL_Y;
-        this.holdDownClampOpen = lerp(1.0, 0.0, smoothstep(11.8, 12.5, t));
-        this.clampProgress = lerp(1.0, 0.0, smoothstep(12.2, 13.0, t));
-      }
-      this.displayAltitudeKm = this.booster.pos.y / 1000;
-    } else if (t < 20.5) {
-      // Act 3 (13.0s .. 20.5s): Swing to SPMT #1, clamp Starship, hoist straight to 98m, swing over Booster, lower coaxially to 93m
-      this.restackStage = 'LIFT_SHIP';
-      if (this.restackActLogged < 3) {
-        this.restackActLogged = 3;
         this.restackStageLogged = 'LIFT_SHIP';
         this.pushEvent(
           'info',
-          'Giai đoạn 3/4: Càng xoay kẹp Starship từ SPMT #1, nhấc lên 98 m và chồng khít thành tổ hợp 121 m.',
+          'Giai đoạn 2/4: Càng Mechazilla kẹp gọn nguyên tổ hợp 121 m và nhấc thẳng lên khỏi xe tự hành SPMT.',
         );
       }
-      this.booster.pos = { x: 0, y: olmY, z: 0 };
-      this.spmt2Pos = { x: 44, y: 0, z: -22 };
-      this.holdDownClampOpen = 0;
+      this.holdDownClampOpen = 1.0;
       this.qdArmOpen = 1.0;
       this.rcsVentIntensity = 0;
+      this.chopsticksYawRad = BOOSTER_YAW;
 
-      if (t < 14.6) {
-        const uMove = smoothstep(13.0, 14.0, t);
-        this.chopsticksYawRad = lerp(0, STARSHIP_YAW, uMove);
-        this.carriageY = lerp(
-          olmY + SIM_CONSTANTS.CATCH_PIN_LOCAL_Y,
-          shipPickupCarriageY,
-          uMove,
-        );
-        this.clampProgress = smoothstep(14.0, 14.6, t);
-        this.ship.attachedToBooster = false;
-        this.ship.pos = { x: shipTip.x, y: SPMT_DECK_Y, z: shipTip.z };
-        this.spmt1Pos = { x: shipTip.x, y: 0, z: shipTip.z };
-      } else if (t < 17.6) {
-        const uHoist = smoothstep(14.6, 17.6, t);
-        const shipY = lerp(SPMT_DECK_Y, shipHoverY, uHoist);
-        const uClear1 = smoothstep(14.9, 18.2, t);
-        this.spmt1Pos = {
-          x: lerp(shipTip.x, 32, uClear1),
-          y: 0,
-          z: lerp(shipTip.z, 24, uClear1),
-        };
-        this.chopsticksYawRad = STARSHIP_YAW;
-        this.ship.attachedToBooster = false;
-        this.ship.pos = { x: shipTip.x, y: shipY, z: shipTip.z };
-        this.carriageY = shipY + SIM_CONSTANTS.SHIP_CATCH_PIN_LOCAL_Y;
-        this.clampProgress = 1.0;
-      } else if (t < 19.2) {
-        const uSwing = smoothstep(17.6, 19.2, t);
-        const uClear1 = smoothstep(14.9, 18.2, t);
-        this.spmt1Pos = {
-          x: lerp(shipTip.x, 32, uClear1),
-          y: 0,
-          z: lerp(shipTip.z, 24, uClear1),
-        };
-        this.chopsticksYawRad = lerp(STARSHIP_YAW, 0, uSwing);
-        const tip = armTipForYaw(this.chopsticksYawRad);
-        this.ship.attachedToBooster = false;
-        this.ship.pos = { x: tip.x, y: shipHoverY, z: tip.z };
-        this.carriageY = shipHoverY + SIM_CONSTANTS.SHIP_CATCH_PIN_LOCAL_Y;
-        this.clampProgress = 1.0;
+      if (t < 8.0) {
+        this.clampProgress = smoothstep(6.5, 8.0, t);
+        this.spmt2Pos = { x: boosterTip.x, y: 0, z: boosterTip.z };
+        this.booster.pos = { x: boosterTip.x, y: SPMT_DECK_Y, z: boosterTip.z };
+        this.carriageY = stackPickupCarriageY;
       } else {
-        const uSeat = smoothstep(19.2, 20.2, t);
-        const shipY = lerp(shipHoverY, shipStackedY, uSeat);
-        this.spmt1Pos = { x: 32, y: 0, z: 24 };
-        this.chopsticksYawRad = 0;
-        this.ship.pos = { x: 0, y: shipY, z: 0 };
-        this.carriageY = shipY + SIM_CONSTANTS.SHIP_CATCH_PIN_LOCAL_Y;
+        const uLift = smoothstep(8.0, 11.8, t);
+        const by = lerp(SPMT_DECK_Y, stackLiftY, uLift);
+        const uClear = smoothstep(8.6, 13.5, t);
+        this.spmt2Pos = {
+          x: lerp(boosterTip.x, 56, uClear),
+          y: 0,
+          z: lerp(boosterTip.z, -24, uClear),
+        };
         this.clampProgress = 1.0;
-        this.ship.attachedToBooster = t >= 20.2;
+        this.booster.pos = { x: boosterTip.x, y: by, z: boosterTip.z };
+        this.carriageY = by + SIM_CONSTANTS.CATCH_PIN_LOCAL_Y;
       }
-      this.displayAltitudeKm = this.ship.pos.y / 1000;
+    } else if (t < 18.0) {
+      // Act 3 (12.0s .. 18.0s): Swing entire 121m stack over OLM, lower flush onto deck & lock 20 hold-down clamps
+      this.restackStage = 'LIFT_SHIP';
+      if (this.restackActLogged < 3) {
+        this.restackActLogged = 3;
+        this.pushEvent(
+          'info',
+          'Giai đoạn 3/4: Xoay càng đưa nguyên tổ hợp 121 m vào tâm bệ OLM, hạ khớp và khóa 20 ngàm giữ.',
+        );
+      }
+      this.qdArmOpen = 1.0;
+      this.rcsVentIntensity = 0;
+      const uClear = smoothstep(8.6, 13.5, t);
+      this.spmt2Pos = {
+        x: lerp(boosterTip.x, 56, uClear),
+        y: 0,
+        z: lerp(boosterTip.z, -24, uClear),
+      };
+
+      if (t < 15.2) {
+        const uSwing = smoothstep(12.0, 15.2, t);
+        this.chopsticksYawRad = lerp(BOOSTER_YAW, 0, uSwing);
+        const tip = armTipForYaw(this.chopsticksYawRad);
+        this.booster.pos = { x: tip.x, y: stackLiftY, z: tip.z };
+        this.carriageY = stackLiftY + SIM_CONSTANTS.CATCH_PIN_LOCAL_Y;
+        this.clampProgress = 1.0;
+        this.holdDownClampOpen = 1.0;
+      } else {
+        const uSeat = smoothstep(15.2, 17.2, t);
+        const by = lerp(stackLiftY, olmY, uSeat);
+        this.chopsticksYawRad = 0;
+        this.booster.pos = { x: 0, y: by, z: 0 };
+        this.carriageY = by + SIM_CONSTANTS.CATCH_PIN_LOCAL_Y;
+        this.clampProgress = 1.0;
+        this.holdDownClampOpen = lerp(1.0, 0.0, smoothstep(16.8, 17.9, t));
+      }
     } else {
-      // Act 4 (20.5s .. 24.0s): Open chopsticks, park carriage at 74m, swing QD Arm in, cryo chilldown & refill to 100%
+      // Act 4 (18.0s .. 24.0s): Open chopsticks, park carriage at 74m, connect QD Arm & cryo chilldown refill to 100%
       this.restackStage = 'REFUEL';
       if (this.restackActLogged < 4) {
         this.restackActLogged = 4;
         this.restackStageLogged = 'REFUEL';
         this.pushEvent(
           'success',
-          'Giai đoạn 4/4: Hoàn tất chồng tầng Full Stack 121 m, khớp cần QD và nạp lạnh chuẩn bị phóng.',
+          'Giai đoạn 4/4: Đã cố định tổ hợp Full Stack 121 m trên bệ OLM, khớp cần QD và nạp lạnh chuẩn bị phóng.',
         );
       }
       this.chopsticksYawRad = 0;
-      this.spmt1Pos = { x: 32, y: 0, z: 24 };
-      this.spmt2Pos = { x: 44, y: 0, z: -22 };
+      this.spmt2Visible = false;
       this.booster.pos = { x: 0, y: olmY, z: 0 };
-      this.ship.attachedToBooster = true;
-      this.syncAttachedShip();
-
       this.holdDownClampOpen = 0;
-      this.clampProgress = lerp(1.0, 0.0, smoothstep(20.5, 21.5, t));
-      const stackedCarriageY = shipStackedY + SIM_CONSTANTS.SHIP_CATCH_PIN_LOCAL_Y;
-      this.carriageY = lerp(stackedCarriageY, 74, smoothstep(21.2, dur, t));
+      this.clampProgress = lerp(1.0, 0.0, smoothstep(18.0, 19.4, t));
+      const parkedFromY = olmY + SIM_CONSTANTS.CATCH_PIN_LOCAL_Y;
+      this.carriageY = lerp(parkedFromY, 74, smoothstep(19.0, dur, t));
 
-      const rp = smoothstep(20.5, dur, t);
-      this.qdArmOpen = lerp(1.0, 0.0, smoothstep(20.8, 22.4, t));
-      this.booster.fuelPct = lerp(5, 100, rp);
-      this.ship.fuelPct = lerp(10, 100, rp);
+      const rp = smoothstep(18.0, dur, t);
+      this.qdArmOpen = lerp(1.0, 0.0, smoothstep(18.6, 20.8, t));
+      this.booster.fuelPct = lerp(8, 100, rp);
+      this.ship.fuelPct = lerp(12, 100, rp);
       this.rcsVentIntensity = Math.sin(rp * Math.PI) * 0.85;
-      this.displayAltitudeKm = olmY / 1000;
     }
+
+    this.syncAttachedShip();
+    this.displayAltitudeKm = this.booster.pos.y / 1000;
 
     this.booster.vel = {
       x: (this.booster.pos.x - prevBoosterPos.x) / dt,
@@ -2768,6 +2847,8 @@ export class MechazillaEngine {
       shipCaught: this.shipCaught,
       stormOrbitHold: this.stormOrbitHold,
       stormOutcomeActive: this.stormOutcomeActive,
+      predictedArc: this.predictedArc,
+      missionStats: this.buildMissionStats(),
 
       trajectory: this.trajectory,
       telemetry: this.telemetry,

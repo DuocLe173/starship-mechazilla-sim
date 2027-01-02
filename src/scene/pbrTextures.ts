@@ -1055,3 +1055,108 @@ export function getSolarArrayTextures(): PBRTextureSet | null {
   };
   return cachedSolarArray;
 }
+
+let cachedReentryScorchTex: THREE.CanvasTexture | null = null;
+
+/**
+ * High-contrast procedural SpaceX cooled post-reentry scorch decal texture (BEFORE -> AFTER):
+ * - Cooled dark charcoal soot & ash-grey silica oxidation (NO bright red/orange glow!)
+ * - Crisp silvery-white / pale-ash hypersonic plasma flow streaks streaming along nosecone & belly seams
+ * - Subtle dark weathered rust traces strictly at lower aft flap roots
+ */
+export function getReentryScorchTexture(): THREE.CanvasTexture | null {
+  if (cachedReentryScorchTex) return cachedReentryScorchTex;
+  if (typeof document === 'undefined') return null;
+
+  const w = 512;
+  const h = 1024;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  ctx.clearRect(0, 0, w, h);
+
+  // 1. Cooled dark charcoal carbon-soot & ash-grey plasma haze along windward belly
+  const charGrad = ctx.createRadialGradient(w * 0.5, h * 0.62, w * 0.04, w * 0.5, h * 0.60, w * 0.56);
+  charGrad.addColorStop(0.0, 'rgba(32, 35, 40, 0.78)');
+  charGrad.addColorStop(0.45, 'rgba(58, 62, 68, 0.52)');
+  charGrad.addColorStop(0.8, 'rgba(42, 46, 52, 0.24)');
+  charGrad.addColorStop(1.0, 'rgba(20, 22, 26, 0.0)');
+  ctx.fillStyle = charGrad;
+  ctx.fillRect(0, h * 0.12, w, h * 0.88);
+
+  // Very subtle dark weathered oxidized-iron trace strictly at lower aft skirt flanks (never bright red)
+  const aftRust = ctx.createRadialGradient(w * 0.5, h * 0.84, w * 0.05, w * 0.5, h * 0.82, w * 0.42);
+  aftRust.addColorStop(0.0, 'rgba(116, 58, 32, 0.42)');
+  aftRust.addColorStop(0.55, 'rgba(78, 44, 28, 0.22)');
+  aftRust.addColorStop(1.0, 'rgba(40, 26, 20, 0.0)');
+  ctx.fillStyle = aftRust;
+  ctx.fillRect(0, h * 0.58, w, h * 0.42);
+
+  // 2. Deterministic hypersonic plasma ablation streaks (crisp ash-grey, silvery-white & dark charcoal)
+  let seed = 10112026;
+  const rand = () => {
+    seed = (seed * 16807) % 2147483647;
+    return (seed - 1) / 2147483646;
+  };
+
+  for (let i = 0; i < 210; i++) {
+    const sx = w * (0.08 + rand() * 0.84);
+    const sy = h * (0.06 + rand() * 0.88);
+    const len = 60 + rand() * 210;
+    const width = 1.2 + rand() * 4.4;
+    const drift = (sx - w * 0.5) * 0.09 + (rand() - 0.5) * 12;
+    const tonePick = rand();
+
+    const grad = ctx.createLinearGradient(sx, sy, sx + drift, sy - len);
+    if (tonePick < 0.52) {
+      // Silvery-white / pale-ash silica ablation streaks (Flight 11/12 signature!)
+      const a = 0.26 + rand() * 0.48;
+      grad.addColorStop(0.0, `rgba(214, 220, 228, ${a.toFixed(2)})`);
+      grad.addColorStop(0.45, `rgba(156, 164, 174, ${(a * 0.65).toFixed(2)})`);
+      grad.addColorStop(1.0, 'rgba(120, 128, 138, 0.0)');
+    } else if (tonePick < 0.84) {
+      // Dark carbonized charcoal soot streaks
+      const a = 0.38 + rand() * 0.42;
+      grad.addColorStop(0.0, `rgba(14, 16, 20, ${a.toFixed(2)})`);
+      grad.addColorStop(0.5, `rgba(38, 42, 48, ${(a * 0.55).toFixed(2)})`);
+      grad.addColorStop(1.0, 'rgba(24, 28, 34, 0.0)');
+    } else {
+      // Subtle muted dark burnt-umber oxidation streak
+      const a = 0.22 + rand() * 0.30;
+      grad.addColorStop(0.0, `rgba(132, 68, 38, ${a.toFixed(2)})`);
+      grad.addColorStop(0.55, `rgba(82, 46, 30, ${(a * 0.5).toFixed(2)})`);
+      grad.addColorStop(1.0, 'rgba(44, 28, 22, 0.0)');
+    }
+
+    ctx.strokeStyle = grad;
+    ctx.lineWidth = width;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(sx, sy);
+    ctx.lineTo(sx + drift, sy - len);
+    ctx.stroke();
+  }
+
+  // 3. Subtle pale ash-grey thermal ablation patches near nosecone & mid-belly seams
+  for (let i = 0; i < 28; i++) {
+    const px = w * (0.14 + rand() * 0.72);
+    const py = i < 14 ? h * (0.06 + rand() * 0.26) : h * (0.55 + rand() * 0.35);
+    const pr = 8 + rand() * 22;
+    const g = ctx.createRadialGradient(px, py, 2, px, py, pr);
+    g.addColorStop(0.0, 'rgba(196, 202, 210, 0.42)');
+    g.addColorStop(0.6, 'rgba(136, 144, 154, 0.18)');
+    g.addColorStop(1.0, 'rgba(110, 118, 128, 0.0)');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(px, py, pr, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  cachedReentryScorchTex = configureTexture(canvas, 1, 1, true, 4);
+  cachedReentryScorchTex.wrapS = THREE.ClampToEdgeWrapping;
+  cachedReentryScorchTex.wrapT = THREE.ClampToEdgeWrapping;
+  return cachedReentryScorchTex;
+}

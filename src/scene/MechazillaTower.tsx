@@ -18,7 +18,9 @@ export interface MechazillaTowerProps {
   snapshot: SimSnapshot;
   visuals?: VisualOptions;
   focusedLivePart?: InspectablePartId | null;
+  hoveredLivePart?: InspectablePartId | null;
   onSelectPart?: (id: InspectablePartId) => void;
+  onHoverPart?: (part: InspectablePartId | null) => void;
 }
 
 const TOWER_HALF_W = 5.2;
@@ -250,6 +252,7 @@ interface ChopsticksArmTrussProps {
   showAlignmentLasers: boolean;
   worklightGlow: number;
   onSelectPart?: (id: InspectablePartId) => void;
+  onHoverPart?: (part: InspectablePartId | null) => void;
 }
 
 const ChopsticksArmTruss: React.FC<ChopsticksArmTrussProps> = ({
@@ -260,6 +263,7 @@ const ChopsticksArmTruss: React.FC<ChopsticksArmTrussProps> = ({
   showAlignmentLasers,
   worklightGlow,
   onSelectPart,
+  onHoverPart,
 }) => {
   const armGroupRef = useRef<THREE.Group>(null);
   const trussRef = useRef<THREE.InstancedMesh>(null);
@@ -392,9 +396,11 @@ const ChopsticksArmTruss: React.FC<ChopsticksArmTrussProps> = ({
       onPointerOver={(e) => {
         e.stopPropagation();
         document.body.style.cursor = 'pointer';
+        onHoverPart?.('chopsticks');
       }}
       onPointerOut={() => {
         document.body.style.cursor = 'auto';
+        onHoverPart?.(null);
       }}
     >
       {/* Heavy Steel Pivot Hinge Knuckle & Gusset Collar */}
@@ -818,14 +824,20 @@ export const MechazillaTower: React.FC<MechazillaTowerProps> = ({
   snapshot,
   visuals,
   focusedLivePart = null,
+  hoveredLivePart = null,
   onSelectPart,
+  onHoverPart,
 }) => {
   const latticeRef = useRef<THREE.InstancedMesh>(null);
   const beaconRef = useRef<THREE.MeshStandardMaterial>(null);
   const carriageGroupRef = useRef<THREE.Group>(null);
   const yawPivotRef = useRef<THREE.Group>(null);
   const currentYawRef = useRef(0);
-  usePartHighlight(carriageGroupRef, focusedLivePart === 'chopsticks');
+  usePartHighlight(
+    carriageGroupRef,
+    focusedLivePart === 'chopsticks',
+    hoveredLivePart === 'chopsticks',
+  );
   const upperCableLRef = useRef<THREE.Mesh>(null);
   const upperCableRRef = useRef<THREE.Mesh>(null);
   const lowerCableLRef = useRef<THREE.Mesh>(null);
@@ -1810,6 +1822,7 @@ export const MechazillaTower: React.FC<MechazillaTowerProps> = ({
                 showAlignmentLasers={showAlignmentLasers}
                 worklightGlow={worklightGlow}
                 onSelectPart={onSelectPart}
+                onHoverPart={onHoverPart}
               />
             ))}
 

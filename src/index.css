@@ -386,6 +386,41 @@
     @apply rounded-full border border-white/18 bg-slate-950/55 p-1 backdrop-blur-[22px] backdrop-saturate-[185%] shadow-[inset_0_1px_0_rgba(255,255,255,0.24),0_8px_24px_rgba(0,0,0,0.32)];
   }
 
+  /* Liquid-Glass Specular Pointer Sheen & Tactile Spring Press */
+  .liquid-glass-interactive {
+    position: relative;
+    transition:
+      transform 150ms cubic-bezier(0.22, 1, 0.36, 1),
+      background 200ms ease-out,
+      border-color 200ms ease-out,
+      box-shadow 220ms ease-out,
+      color 180ms ease-out;
+  }
+
+  .liquid-glass-interactive::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    pointer-events: none;
+    opacity: 0;
+    background: radial-gradient(
+      92px circle at var(--mx, 50%) var(--my, 50%),
+      rgba(255, 255, 255, 0.34) 0%,
+      rgba(255, 255, 255, 0.1) 44%,
+      transparent 74%
+    );
+    transition: opacity 200ms ease-out;
+  }
+
+  .liquid-glass-interactive:hover::after {
+    opacity: 1;
+  }
+
+  .liquid-glass-interactive:active {
+    transform: scale(0.94);
+  }
+
   .glass-scroll {
     scrollbar-width: thin;
     scrollbar-color: rgba(255, 255, 255, 0.22) transparent;

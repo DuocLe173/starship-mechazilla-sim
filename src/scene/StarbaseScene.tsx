@@ -32,8 +32,10 @@ export interface StarbaseSceneProps {
   visuals: VisualOptions;
   cameraMode: CameraMode;
   focusedLivePart?: InspectablePartId | null;
+  hoveredLivePart?: InspectablePartId | null;
   onTick?: (delta: number) => void;
   onSelectPart?: (id: InspectablePartId) => void;
+  onHoverPart?: (part: InspectablePartId | null) => void;
   onBackgroundClick?: () => void;
 }
 
@@ -1951,13 +1953,239 @@ const DynamicAtmosphere: React.FC<DynamicAtmosphereProps> = ({
   );
 };
 
+/* ============================================================================
+ * GOLDEN-HOUR VOLUMETRIC GOD RAYS THROUGH MECHAZILLA TOWER LATTICE
+ * Strictly active when timeOfDay === 'golden' && atmosphereFactor > 0.45.
+ * 4 lightweight single-pass additive shafts, Fresnel edge fade, zero NaN traps.
+ * ========================================================================== */
+const GOD_RAY_VERTEX = `
+  #include <common>
+  #include <logdepthbuf_pars_vertex>
+  varying vec2 vUv;
+  varying vec3 vNormalView;
+  varying vec3 vViewDir;
+  void main() {
+    vUv = uv;
+    vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+    vNormalView = normalize(normalMatrix * normal);
+    vViewDir = normalize(-mvPos.xyz);
+    gl_Position = projectionMatrix * mvPos;
+    #include <logdepthbuf_vertex>
+  }
+`;
+
+const GOD_RAY_FRAGMENT = `
+  #include <common>
+  #include <logdepthbuf_pars_fragment>
+  uniform float uTime;
+  uniform float uOpacity;
+  uniform float uSeed;
+  varying vec2 vUv;
+  varying vec3 vNormalView;
+  varying vec3 vViewDir;
+
+  void main() {
+    if (uOpacity < 0.004) discard;
+    float ndotv = abs(dot(normalize(vNormalView), normalize(vViewDir)));
+    // Soft Fresnel fade so flat planes vanish smoothly at grazing angles
+    float fresnel = pow(clamp(ndotv, 0.0, 1.0), 1.45);
+
+    // Smooth lateral & axial shaft feathering
+    float across = sin(clamp(vUv.x, 0.0, 1.0) * 3.14159265);
+    float lateralSoft = pow(max(0.0, across), 1.65);
+    float topFade = smoothstep(1.0, 0.72, vUv.y);
+    float botFade = smoothstep(0.0, 0.42, vUv.y);
+
+    // Subtle tower-lattice crepuscular striations drifting gently in coastal haze
+    float rays = 0.68
+               + 0.22 * sin(vUv.x * 22.0 + uSeed * 3.1 + uTime * 0.28)
+               + 0.14 * cos(vUv.x * 37.0 - uSeed * 1.9 - uTime * 0.19);
+    float dust = 0.85 + 0.15 * sin(vUv.y * 10.0 - uTime * 0.6 + uSeed);
+
+    vec3 sunCol = mix(vec3(1.18, 0.62, 0.22), vec3(1.32, 0.92, 0.48), vUv.y);
+    float alpha = clamp(fresnel * lateralSoft * topFade * botFade * rays * dust * uOpacity, 0.0, 0.32);
+    if (alpha < 0.003) discard;
+
+    #include <logdepthbuf_fragment>
+    gl_FragColor = vec4(sunCol * alpha, alpha);
+  }
+`;
+
+const GOD_RAY_SHAFTS: ReadonlyArray<{
+  pos: [number, number, number];
+  rot: [number, number, number];
+  size: [number, number];
+  seed: number;
+}> = [
+  { pos: [-48, 92, -16], rot: [0.16, 0.54, 1.18], size: [26, 155], seed: 1.1 },
+  { pos: [-52, 68, -22], rot: [0.22, 0.48, 1.22], size: [30, 148], seed: 2.7 },
+  { pos: [-44, 46, -12], rot: [0.12, 0.58, 1.24], size: [24, 138], seed: 4.3 },
+  { pos: [-56, 108, -26], rot: [0.18, 0.52, 1.16], size: [22, 144], seed: 5.9 },
+];
+
+const GoldenHourGodRays: React.FC<{ active: boolean; atmosphereFactor: number }> = ({
+  active,
+  atmosphereFactor,
+}) => {
+  const materials = useMemo(
+    () =>
+      GOD_RAY_SHAFTS.map(
+        (s) =>
+          new THREE.ShaderMaterial({
+            vertexShader: GOD_RAY_VERTEX,
+            fragmentShader: GOD_RAY_FRAGMENT,
+            uniforms: {
+              uTime: { value: 0 },
+              uOpacity: { value: 0 },
+              uSeed: { value: s.seed },
+            },
+            transparent: true,
+            blending: THREE.AdditiveBlending,
+            depthWrite: false,
+            side: THREE.DoubleSide,
+            toneMapped: false,
+          }),
+      ),
+    [],
+  );
+
+  useEffect(() => {
+    return () => {
+      materials.forEach((m) => m.dispose());
+    };
+  }, [materials]);
+
+  useFrame(({ clock }) => {
+    if (!active) return;
+    const t = clock.getElapsedTime();
+    const fade = THREE.MathUtils.smoothstep(atmosphereFactor, 0.45, 0.85) * 0.22;
+    for (let i = 0; i < materials.length; i++) {
+      materials[i].uniforms.uTime.value = t;
+      materials[i].uniforms.uOpacity.value = fade;
+    }
+  });
+
+  if (!active) return null;
+
+  return (
+    <group>
+      {GOD_RAY_SHAFTS.map((s, idx) => (
+        <mesh
+          key={`god-ray-${idx}`}
+          position={s.pos}
+          rotation={s.rot}
+          material={materials[idx]}
+          frustumCulled={false}
+          renderOrder={4}
+        >
+          <planeGeometry args={s.size} />
+        </mesh>
+      ))}
+    </group>
+  );
+};
+
+/* ============================================================================
+ * 3D PREDICTED LANDING ARC (Pre-Allocated Dashed Trajectory Line, Zero GC)
+ * Dynamically colored: safe -> #34d399, compensating -> #fbbf24, abort -> #f87171
+ * ========================================================================== */
+const MAX_PREDICTED_ARC_POINTS = 64;
+const ARC_COLOR_SAFE = new THREE.Color('#34d399');
+const ARC_COLOR_COMP = new THREE.Color('#fbbf24');
+const ARC_COLOR_ABORT = new THREE.Color('#f87171');
+
+const PredictedLandingArc3D: React.FC = () => {
+  const { lineObj, geometry, material, positions, lineDistances } = useMemo(() => {
+    const posArr = new Float32Array(MAX_PREDICTED_ARC_POINTS * 3);
+    const distArr = new Float32Array(MAX_PREDICTED_ARC_POINTS);
+    const geom = new THREE.BufferGeometry();
+    geom.setAttribute('position', new THREE.BufferAttribute(posArr, 3));
+    geom.setAttribute('lineDistance', new THREE.BufferAttribute(distArr, 1));
+    geom.setDrawRange(0, 0);
+
+    const mat = new THREE.LineDashedMaterial({
+      color: '#34d399',
+      dashSize: 3.2,
+      gapSize: 2.0,
+      transparent: true,
+      opacity: 0.88,
+      depthWrite: false,
+      toneMapped: false,
+    });
+
+    const line = new THREE.Line(geom, mat);
+    line.frustumCulled = false;
+    line.visible = false;
+    return {
+      lineObj: line,
+      geometry: geom,
+      material: mat,
+      positions: posArr,
+      lineDistances: distArr,
+    };
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      geometry.dispose();
+      material.dispose();
+    };
+  }, [geometry, material]);
+
+  useFrame(() => {
+    const arc = getLiveSnapshot().predictedArc;
+    if (!arc || arc.points.length < 2) {
+      lineObj.visible = false;
+      return;
+    }
+
+    const count = Math.min(arc.points.length, MAX_PREDICTED_ARC_POINTS);
+    let accumDist = 0;
+    for (let i = 0; i < count; i++) {
+      const pt = arc.points[i];
+      const idx = i * 3;
+      positions[idx] = pt.x;
+      positions[idx + 1] = pt.y;
+      positions[idx + 2] = pt.z;
+      if (i > 0) {
+        const prev = arc.points[i - 1];
+        const dx = pt.x - prev.x;
+        const dy = pt.y - prev.y;
+        const dz = pt.z - prev.z;
+        accumDist += Math.sqrt(dx * dx + dy * dy + dz * dz);
+      }
+      lineDistances[i] = accumDist;
+    }
+
+    const posAttr = geometry.getAttribute('position') as THREE.BufferAttribute;
+    const distAttr = geometry.getAttribute('lineDistance') as THREE.BufferAttribute;
+    posAttr.needsUpdate = true;
+    distAttr.needsUpdate = true;
+    geometry.setDrawRange(0, count);
+
+    if (arc.status === 'abort') {
+      material.color.copy(ARC_COLOR_ABORT);
+    } else if (arc.status === 'compensating') {
+      material.color.copy(ARC_COLOR_COMP);
+    } else {
+      material.color.copy(ARC_COLOR_SAFE);
+    }
+
+    lineObj.visible = true;
+  });
+
+  return <primitive object={lineObj} />;
+};
+
 export const StarbaseScene: React.FC<StarbaseSceneProps> = ({
   snapshot,
   visuals,
   cameraMode,
   focusedLivePart = null,
+  hoveredLivePart = null,
   onTick,
   onSelectPart,
+  onHoverPart,
   onBackgroundClick,
 }) => {
   const timeOfDay = visuals.timeOfDay ?? 'golden';
@@ -2014,6 +2242,15 @@ export const StarbaseScene: React.FC<StarbaseSceneProps> = ({
       {/* Storm Weather VFX: Camera-Wrapped Slanted Rain Streaks + Double-Flash Sheet Lightning */}
       <StormWeatherFX active={isStorm && !isSpaceWorld} />
 
+      {/* Golden-Hour Volumetric God Rays slanting through Mechazilla Tower Lattice */}
+      <GoldenHourGodRays
+        active={timeOfDay === 'golden' && snapshot.atmosphereFactor > 0.45}
+        atmosphereFactor={snapshot.atmosphereFactor}
+      />
+
+      {/* 3D Predicted Landing Trajectory Arc (emerald safe / amber compensating / crimson abort) */}
+      <PredictedLandingArc3D />
+
       <StarbaseTerrain
         snapshot={snapshot}
         timeOfDay={timeOfDay}
@@ -2033,24 +2270,33 @@ export const StarbaseScene: React.FC<StarbaseSceneProps> = ({
         snapshot={snapshot}
         visuals={visuals}
         focusedLivePart={focusedLivePart}
+        hoveredLivePart={hoveredLivePart}
         onSelectPart={onSelectPart}
+        onHoverPart={onHoverPart}
       />
       <SuperHeavyBooster
         snapshot={snapshot}
         visuals={visuals}
         focusedLivePart={focusedLivePart}
+        hoveredLivePart={hoveredLivePart}
         onSelectPart={onSelectPart}
+        onHoverPart={onHoverPart}
       />
       <StarshipUpperStage
         snapshot={snapshot}
         visuals={visuals}
         focusedLivePart={focusedLivePart}
+        hoveredLivePart={hoveredLivePart}
         onSelectPart={onSelectPart}
+        onHoverPart={onHoverPart}
       />
       <GroundSmokePlume snapshot={snapshot} visible={visuals.showExhaustFX} />
       <PostCatchCoolingVentFX visible={visuals.showExhaustFX} />
       <OffshoreExplosionFX visible={visuals.showExhaustFX} />
-      <ProgressiveAerodynamicFX visible={visuals.showExhaustFX} />
+      <ProgressiveAerodynamicFX
+        visible={visuals.showExhaustFX}
+        showAirflow={visuals.showAirflow}
+      />
       <TelemetryOverlay3D snapshot={snapshot} visuals={visuals} />
       <SceneAnnotations
         snapshot={snapshot}

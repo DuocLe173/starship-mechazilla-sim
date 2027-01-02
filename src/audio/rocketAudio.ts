@@ -63,6 +63,136 @@ class RocketAudioEngine {
     }
   }
 
+  private ensureUiReady(): { ctx: AudioContext; master: GainNode } | null {
+    if (!this.enabled) return null;
+    if (!this.ctx || !this.initialized) {
+      this.unlock();
+    }
+    if (!this.ctx || !this.masterGain) return null;
+    if (this.ctx.state === 'suspended') {
+      void this.ctx.resume();
+    }
+    return { ctx: this.ctx, master: this.masterGain };
+  }
+
+  /**
+   * Crisp subtle mechanical switch click (short filtered impulse + 1800 Hz tick, 28ms).
+   */
+  public playUiClick(): void {
+    const ready = this.ensureUiReady();
+    if (!ready) return;
+    const { ctx, master } = ready;
+    const t0 = ctx.currentTime + 0.002;
+
+    const osc = ctx.createOscillator();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(1800, t0);
+    osc.frequency.exponentialRampToValueAtTime(1150, t0 + 0.028);
+
+    const oscGain = ctx.createGain();
+    oscGain.gain.setValueAtTime(0.0001, t0);
+    oscGain.gain.linearRampToValueAtTime(0.14, t0 + 0.003);
+    oscGain.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.028);
+
+    osc.connect(oscGain);
+    oscGain.connect(master);
+    osc.onended = () => {
+      osc.disconnect();
+      oscGain.disconnect();
+    };
+    osc.start(t0);
+    osc.stop(t0 + 0.03);
+
+    if (this.noiseBuffer) {
+      const src = ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(2400, t0);
+      bp.Q.value = 2.0;
+
+      const nGain = ctx.createGain();
+      nGain.gain.setValueAtTime(0.0001, t0);
+      nGain.gain.linearRampToValueAtTime(0.18, t0 + 0.002);
+      nGain.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.022);
+
+      src.connect(bp);
+      bp.connect(nGain);
+      nGain.connect(master);
+      src.onended = () => {
+        src.disconnect();
+        bp.disconnect();
+        nGain.disconnect();
+      };
+      src.start(t0, Math.random() * 1.5, 0.026);
+    }
+  }
+
+  /**
+   * Clean dual-tone avionics confirmation beep (880 Hz -> 1320 Hz, 65ms).
+   */
+  public playUiConfirm(): void {
+    const ready = this.ensureUiReady();
+    if (!ready) return;
+    const { ctx, master } = ready;
+    const t0 = ctx.currentTime + 0.002;
+
+    const osc = ctx.createOscillator();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(880, t0);
+    osc.frequency.setValueAtTime(1320, t0 + 0.032);
+
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.0001, t0);
+    gain.gain.linearRampToValueAtTime(0.14, t0 + 0.005);
+    gain.gain.setValueAtTime(0.13, t0 + 0.048);
+    gain.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.065);
+
+    osc.connect(gain);
+    gain.connect(master);
+    osc.onended = () => {
+      osc.disconnect();
+      gain.disconnect();
+    };
+    osc.start(t0);
+    osc.stop(t0 + 0.068);
+  }
+
+  /**
+   * Soft silky bandpass air-whoosh (240 Hz -> 780 Hz, 140ms) for drawers & inspector.
+   */
+  public playUiWhoosh(): void {
+    const ready = this.ensureUiReady();
+    if (!ready || !this.noiseBuffer) return;
+    const { ctx, master } = ready;
+    const t0 = ctx.currentTime + 0.002;
+
+    const src = ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(240, t0);
+    bp.frequency.exponentialRampToValueAtTime(780, t0 + 0.14);
+    bp.Q.value = 1.6;
+
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.0001, t0);
+    gain.gain.linearRampToValueAtTime(0.12, t0 + 0.045);
+    gain.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.14);
+
+    src.connect(bp);
+    bp.connect(gain);
+    gain.connect(master);
+    src.onended = () => {
+      src.disconnect();
+      bp.disconnect();
+      gain.disconnect();
+    };
+    src.start(t0, Math.random() * 1.5, 0.15);
+  }
+
   public unlock(): void {
     if (typeof window === 'undefined') return;
     try {
@@ -514,11 +644,11 @@ class RocketAudioEngine {
 
     const speedOfSound = 295 + 48 * atmoClamped; // ~343 m/s sea level -> ~295 m/s stratosphere
     const safeDist = Math.max(12, Math.min(2500, Number.isFinite(cameraDistM) ? cameraDistM : 120));
-    const delaySec = Math.max(0.04, Math.min(4.5, safeDist / speedOfSound));
-    const distAtten = Math.max(0.38, Math.min(1.35, 190 / (safeDist + 45)));
+    const delaySec = Math.max(0.03, Math.min(1.25, safeDist / speedOfSound));
+    const distAtten = Math.max(0.58, Math.min(1.42, 240 / (safeDist + 40)));
 
-    this.engineDelay?.delayTime.setTargetAtTime(delaySec, now, 0.14);
-    this.engineDistanceGain?.gain.setTargetAtTime(distAtten, now, 0.12);
+    this.engineDelay?.delayTime.setTargetAtTime(delaySec, now, 0.10);
+    this.engineDistanceGain?.gain.setTargetAtTime(distAtten, now, 0.10);
     const boosterThrottle =
       snap.booster.visible && snap.booster.activeEngines > 0
         ? snap.booster.throttle
@@ -565,47 +695,58 @@ class RocketAudioEngine {
       Math.max(boosterThrottle * boosterWeight, shipThrottle * shipWeight),
     );
     const atmo = Math.max(0, Math.min(1, snap.atmosphereFactor));
-    // Sound becomes deeper/more muffled in upper atmosphere & space
-    const atmoPresence = 0.32 + 0.68 * atmo;
+    // Sound becomes deeper/more muffled in upper atmosphere & space, while remaining clearly audible
+    const atmoPresence = 0.48 + 0.52 * atmo;
 
-    // 1. Deep Raptor roar + sub-bass + crackle
-    const targetRoarGain = combinedThrust * 0.92 * atmoPresence;
-    const targetRoarFreq = 70 + combinedThrust * 190 * (0.45 + 0.55 * atmo);
-    const targetSubGain = combinedThrust * 0.48 * (0.55 + 0.45 * atmo);
-    const targetSubFreq = 40 + combinedThrust * 12;
+    // 1. Deep Raptor roar + sub-bass + supersonic crackle (+ Water Deluge thunderous pad wash during ignition)
+    const delugeRoar = snap.waterDelugeIntensity * 0.62;
+    const delugeSub = snap.waterDelugeIntensity * 0.34;
+    const targetRoarGain = Math.max(combinedThrust * 1.05 * atmoPresence, delugeRoar);
+    const targetRoarFreq =
+      combinedThrust > 0.05
+        ? 85 + combinedThrust * 225 * (0.45 + 0.55 * atmo)
+        : 140 + snap.waterDelugeIntensity * 130;
+    const targetSubGain = Math.max(combinedThrust * 0.56 * (0.6 + 0.4 * atmo), delugeSub);
+    const targetSubFreq = 42 + combinedThrust * 14;
     const targetCrackleGain =
-      combinedThrust * combinedThrust * 0.42 * atmo * (snap.booster.activeEngines >= 10 ? 1.0 : 0.65);
-    const targetCrackleFreq = 900 + combinedThrust * 900;
+      Math.max(
+        combinedThrust * combinedThrust * 0.52 * atmo * (snap.booster.activeEngines >= 10 ? 1.0 : 0.72),
+        snap.waterDelugeIntensity * 0.18,
+      );
+    const targetCrackleFreq = 920 + combinedThrust * 950;
 
-    this.roarGain?.gain.setTargetAtTime(targetRoarGain, now, 0.07);
-    this.roarFilter?.frequency.setTargetAtTime(targetRoarFreq, now, 0.08);
-    this.subGain?.gain.setTargetAtTime(targetSubGain, now, 0.08);
-    this.subOsc?.frequency.setTargetAtTime(targetSubFreq, now, 0.12);
-    this.crackleGain?.gain.setTargetAtTime(targetCrackleGain, now, 0.06);
-    this.crackleFilter?.frequency.setTargetAtTime(targetCrackleFreq, now, 0.09);
-    this.crackleModGain?.gain.setTargetAtTime(0.65 + combinedThrust * 0.25, now, 0.08);
+    this.roarGain?.gain.setTargetAtTime(targetRoarGain, now, 0.06);
+    this.roarFilter?.frequency.setTargetAtTime(targetRoarFreq, now, 0.07);
+    this.subGain?.gain.setTargetAtTime(targetSubGain, now, 0.07);
+    this.subOsc?.frequency.setTargetAtTime(targetSubFreq, now, 0.10);
+    this.crackleGain?.gain.setTargetAtTime(targetCrackleGain, now, 0.05);
+    this.crackleFilter?.frequency.setTargetAtTime(targetCrackleFreq, now, 0.08);
+    this.crackleModGain?.gain.setTargetAtTime(0.68 + combinedThrust * 0.28, now, 0.07);
 
-    // 2. Atmospheric re-entry & supersonic wind rush
+    // 2. Atmospheric ascent, supersonic wind rush ("xé gió") & re-entry plasma roar
     const reentryHeat = Math.max(0, Math.min(1, snap.ship.plasmaIntensity));
-    const speedFactor = Math.max(0, Math.min(1, snap.displaySpeedKmh / 4200));
+    const machRush = Math.max(0, Math.min(1, (snap.machNumber || 0) / 2.2)) * atmo;
+    const speedFactor = Math.max(0, Math.min(1, snap.displaySpeedKmh / 2400));
     const aeroWind =
       Math.max(
-        reentryHeat * 0.95,
-        speedFactor * atmo * 0.55,
-        snap.phase === 'SHIP_BELLYFLOP_FLIP' ? 0.34 : 0,
+        reentryHeat * 1.0,
+        machRush * 0.88,
+        speedFactor * atmo * 0.76,
+        snap.phase === 'SHIP_BELLYFLOP_FLIP' ? 0.58 : 0,
+        snap.phase === 'BOOSTER_BOOSTBACK' ? 0.45 * atmo : 0,
       );
-    const targetWindGain = aeroWind * 0.46;
-    const targetWindFreq = 340 + reentryHeat * 920 + speedFactor * 420 * atmo;
+    const targetWindGain = aeroWind * 0.68;
+    const targetWindFreq = 380 + reentryHeat * 980 + machRush * 680 + speedFactor * 420 * atmo;
 
-    this.windGain?.gain.setTargetAtTime(targetWindGain, now, 0.11);
-    this.windFilter?.frequency.setTargetAtTime(targetWindFreq, now, 0.12);
+    this.windGain?.gain.setTargetAtTime(targetWindGain, now, 0.09);
+    this.windFilter?.frequency.setTargetAtTime(targetWindFreq, now, 0.10);
 
-    // 3. Cold-gas RCS vent hiss (+ water deluge steam hiss on pad)
+    // 3. Cold-gas RCS vent hiss (+ water deluge high-pressure steam hiss on pad)
     const ventLevel = Math.max(
       snap.rcsVentIntensity,
-      snap.waterDelugeIntensity * 0.62,
+      snap.waterDelugeIntensity * 0.75,
     );
-    const targetRcsGain = Math.max(0, Math.min(1, ventLevel)) * 0.34;
+    const targetRcsGain = Math.max(0, Math.min(1, ventLevel)) * 0.42;
     const targetRcsFreq = snap.rcsVentIntensity > 0.05 ? 2200 : 1650;
 
     this.rcsGain?.gain.setTargetAtTime(targetRcsGain, now, 0.06);

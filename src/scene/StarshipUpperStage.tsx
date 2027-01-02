@@ -11,6 +11,7 @@ import { getLiveSnapshot } from '../store/useSimStore';
 import { ShipExhaustFX } from './ExhaustFX';
 import {
   getRealPBRTextures,
+  getReentryScorchTexture,
   getSolarArrayTextures,
   getSteel304LTextures,
   getTPSTileTextures,
@@ -21,7 +22,9 @@ export interface StarshipUpperStageProps {
   snapshot: SimSnapshot;
   visuals: VisualOptions;
   focusedLivePart?: InspectablePartId | null;
+  hoveredLivePart?: InspectablePartId | null;
   onSelectPart?: (id: InspectablePartId) => void;
+  onHoverPart?: (part: InspectablePartId | null) => void;
 }
 
 const R = SIM_CONSTANTS.SHIP_RADIUS; // 4.5 m
@@ -512,7 +515,9 @@ export const StarshipUpperStage: React.FC<StarshipUpperStageProps> = ({
   snapshot,
   visuals,
   focusedLivePart = null,
+  hoveredLivePart = null,
   onSelectPart,
+  onHoverPart,
 }) => {
   const { ship } = snapshot;
 
@@ -528,16 +533,26 @@ export const StarshipUpperStage: React.FC<StarshipUpperStageProps> = ({
   const flaps4Ref = useRef<THREE.Group>(null);
   const raptorVacRef = useRef<THREE.Group>(null);
 
-  usePartHighlight(pezStarlinkRef, focusedLivePart === 'pez_starlink');
-  usePartHighlight(heatshieldRef, focusedLivePart === 'heatshield');
-  usePartHighlight(flaps4Ref, focusedLivePart === 'flaps4');
-  usePartHighlight(raptorVacRef, focusedLivePart === 'raptor_vac');
+  usePartHighlight(pezStarlinkRef, focusedLivePart === 'pez_starlink', hoveredLivePart === 'pez_starlink');
+  usePartHighlight(heatshieldRef, focusedLivePart === 'heatshield', hoveredLivePart === 'heatshield');
+  usePartHighlight(flaps4Ref, focusedLivePart === 'flaps4', hoveredLivePart === 'flaps4');
+  usePartHighlight(raptorVacRef, focusedLivePart === 'raptor_vac', hoveredLivePart === 'raptor_vac');
   const aftHullMatRef = useRef<THREE.MeshPhysicalMaterial>(null);
   const upperHullMatRef = useRef<THREE.MeshPhysicalMaterial>(null);
+  const tpsBarrelMatRef = useRef<THREE.MeshStandardMaterial>(null);
+  const tpsNoseMatRef = useRef<THREE.MeshStandardMaterial>(null);
+  const scorchOverlayBarrelMatRef = useRef<THREE.MeshStandardMaterial>(null);
+  const scorchOverlayNoseMatRef = useRef<THREE.MeshStandardMaterial>(null);
+  const flapTpsMatRefs = useRef<Array<THREE.MeshStandardMaterial | null>>([]);
+  const reentryScorchTex = useMemo(() => getReentryScorchTexture(), []);
   const sootLevelRef = useRef(0);
   const cleanSteelColor = useMemo(() => new THREE.Color('#adb8c4'), []);
   const aftSootColor = useMemo(() => new THREE.Color('#7e6a58'), []);
   const upperSootColor = useMemo(() => new THREE.Color('#9e958b'), []);
+  const cleanTpsColor = useMemo(() => new THREE.Color('#e2e7ee'), []);
+  // Cooled post-reentry dark charcoal / ash-grey tint (NEVER solid red/brown!)
+  const scorchTpsColor = useMemo(() => new THREE.Color('#b4bac2'), []);
+  const scorchTpsColorNoTex = useMemo(() => new THREE.Color('#23262b'), []);
   const seamScorchMat = useMemo(
     () =>
       new THREE.MeshStandardMaterial({
@@ -1137,19 +1152,29 @@ export const StarshipUpperStage: React.FC<StarshipUpperStageProps> = ({
       }
     }
 
-    // Dynamic Re-entry Thermal Soot / Heat Discoloration (SHIP_REENTRY -> SHIP_BELLYFLOP_FLIP -> SHIP_CATCH, clean reset on PAD_IGNITION)
-    let sootTarget = 0;
+    // Dynamic Re-entry Thermal Soot & Cooled Post-Reentry TPS Scorch
+    // Active during SHIP_REENTRY -> SHIP_BELLYFLOP_FLIP -> SHIP_CATCH; ZERO on fresh next-flight stack (PAD_IGNITION / STAGE0_RESTACK / MISSION_COMPLETE)
+    const isFreshStackPhase =
+      liveSnap.phase === 'PAD_IGNITION' ||
+      liveSnap.phase === 'STAGE0_RESTACK' ||
+      liveSnap.phase === 'MISSION_COMPLETE';
+    const liveReentryScorch = isFreshStackPhase
+      ? 0
+      : THREE.MathUtils.clamp(liveSnap.ship.reentryScorch ?? 0, 0, 1);
+    let sootTarget = liveReentryScorch;
     if (liveSnap.phase === 'SHIP_REENTRY') {
-      sootTarget = THREE.MathUtils.clamp(liveSnap.phaseProgress * 0.9 + livePlasma * 0.15, 0, 0.92);
+      sootTarget = Math.max(
+        liveReentryScorch,
+        THREE.MathUtils.clamp(liveSnap.phaseProgress * 0.9 + livePlasma * 0.15, 0, 0.92),
+      );
     } else if (
       liveSnap.phase === 'SHIP_BELLYFLOP_FLIP' ||
-      liveSnap.phase === 'SHIP_CATCH' ||
-      liveSnap.phase === 'MISSION_COMPLETE'
+      liveSnap.phase === 'SHIP_CATCH'
     ) {
-      sootTarget = 1.0;
+      sootTarget = Math.max(liveReentryScorch, 1.0);
     }
 
-    if (liveSnap.phase === 'PAD_IGNITION') {
+    if (isFreshStackPhase) {
       sootLevelRef.current = 0;
     } else {
       sootLevelRef.current = THREE.MathUtils.lerp(sootLevelRef.current, sootTarget, 0.08);
@@ -1157,13 +1182,13 @@ export const StarshipUpperStage: React.FC<StarshipUpperStageProps> = ({
 
     const soot = sootLevelRef.current;
     const isWet = (visuals.timeOfDay as string) === 'storm' && liveAtmo > 0.5;
-    const baseSteelRough = isWet ? 0.13 : 0.18;
-    const wetClearcoat = isWet ? 0.42 : 0.04;
-    const wetClearcoatRough = isWet ? 0.08 : 0.28;
+    const baseSteelRough = isWet ? 0.14 : 0.18;
+    const wetClearcoat = isWet ? 0.44 : 0.08;
+    const wetClearcoatRough = isWet ? 0.08 : 0.24;
     if (aftHullMatRef.current) {
       aftHullMatRef.current.color.copy(cleanSteelColor).lerp(aftSootColor, soot);
       aftHullMatRef.current.roughness = THREE.MathUtils.lerp(baseSteelRough, 0.44, soot);
-      aftHullMatRef.current.metalness = THREE.MathUtils.lerp(0.95, 0.78, soot);
+      aftHullMatRef.current.metalness = THREE.MathUtils.lerp(0.92, 0.78, soot);
       aftHullMatRef.current.clearcoat = wetClearcoat;
       aftHullMatRef.current.clearcoatRoughness = wetClearcoatRough;
     }
@@ -1174,6 +1199,41 @@ export const StarshipUpperStage: React.FC<StarshipUpperStageProps> = ({
       upperHullMatRef.current.clearcoatRoughness = wetClearcoatRough;
     }
     seamScorchMat.opacity = visuals.showXRay ? 0 : soot * 0.58;
+
+    // Persistent SpaceX Flight 10/11 burnt orange-rust & white silica plasma streaks on TPS heatshield
+    const tpsScorchBlend = liveReentryScorch > 0.05
+      ? THREE.MathUtils.smoothstep(liveReentryScorch, 0.05, 1.0)
+      : 0;
+    const overlayOpacity = visuals.showXRay ? 0 : tpsScorchBlend * 0.94;
+    if (scorchOverlayBarrelMatRef.current) {
+      scorchOverlayBarrelMatRef.current.opacity = overlayOpacity;
+    }
+    if (scorchOverlayNoseMatRef.current) {
+      scorchOverlayNoseMatRef.current.opacity = overlayOpacity * 0.88;
+    }
+    const targetTpsTint = tpsTex?.map ? scorchTpsColor : scorchTpsColorNoTex;
+    const tpsRough = THREE.MathUtils.lerp(0.68, 0.86, tpsScorchBlend);
+    const tpsMetal = THREE.MathUtils.lerp(0.2, 0.11, tpsScorchBlend);
+    if (tpsBarrelMatRef.current) {
+      tpsBarrelMatRef.current.color.copy(cleanTpsColor).lerp(targetTpsTint, tpsScorchBlend);
+      tpsBarrelMatRef.current.roughness = tpsRough;
+      tpsBarrelMatRef.current.metalness = tpsMetal;
+      // Glow red-orange ONLY while plasma > 0 during re-entry; cools completely to 0 during catch
+      tpsBarrelMatRef.current.emissiveIntensity = livePlasma * 0.55;
+    }
+    if (tpsNoseMatRef.current) {
+      tpsNoseMatRef.current.color.copy(cleanTpsColor).lerp(targetTpsTint, tpsScorchBlend);
+      tpsNoseMatRef.current.roughness = tpsRough;
+      tpsNoseMatRef.current.metalness = tpsMetal;
+      tpsNoseMatRef.current.emissiveIntensity = livePlasma * 0.62;
+    }
+    for (let i = 0; i < flapTpsMatRefs.current.length; i++) {
+      const fMat = flapTpsMatRefs.current[i];
+      if (!fMat) continue;
+      fMat.color.copy(cleanTpsColor).lerp(targetTpsTint, tpsScorchBlend);
+      fMat.roughness = tpsRough;
+      fMat.metalness = tpsMetal;
+    }
 
     // Imperative 60-144 FPS transform sync directly from liveSnapshot (zero React stutter!)
     if (liveSnap.ship.attachedToBooster) {
@@ -1273,9 +1333,9 @@ export const StarshipUpperStage: React.FC<StarshipUpperStageProps> = ({
   const pezOpen = THREE.MathUtils.clamp(ship.pezDoorOpen, 0, 1);
   const showXRay = visuals.showXRay;
   const isWetSteel = (visuals.timeOfDay as string) === 'storm' && snapshot.atmosphereFactor > 0.5;
-  const steelRoughness = isWetSteel ? 0.13 : 0.18;
-  const steelClearcoat = isWetSteel ? 0.42 : 0.04;
-  const steelClearcoatRoughness = isWetSteel ? 0.08 : 0.28;
+  const steelRoughness = isWetSteel ? 0.14 : 0.18;
+  const steelClearcoat = isWetSteel ? 0.44 : 0.08;
+  const steelClearcoatRoughness = isWetSteel ? 0.08 : 0.24;
   const shipFuelFrac = THREE.MathUtils.clamp(ship.fuelPct / 100, 0.03, 1);
   const shipLoxH = 10.2 * shipFuelFrac;
   const shipCh4H = 9.0 * shipFuelFrac;
@@ -1356,12 +1416,12 @@ export const StarshipUpperStage: React.FC<StarshipUpperStageProps> = ({
           roughnessMap={steelTex?.roughnessMap}
           bumpMap={steelTex?.bumpMap}
           bumpScale={0.018}
-          metalness={0.95}
+          metalness={0.92}
           roughness={steelRoughness}
           clearcoat={steelClearcoat}
           clearcoatRoughness={steelClearcoatRoughness}
-          anisotropy={0.55}
-          envMapIntensity={1.15}
+          anisotropy={0.58}
+          envMapIntensity={1.55}
           transparent={showXRay}
           opacity={showXRay ? 0.22 : 1}
           depthWrite={!showXRay}
@@ -1380,12 +1440,12 @@ export const StarshipUpperStage: React.FC<StarshipUpperStageProps> = ({
           roughnessMap={steelTex?.roughnessMap}
           bumpMap={steelTex?.bumpMap}
           bumpScale={0.018}
-          metalness={0.95}
+          metalness={0.92}
           roughness={steelRoughness}
           clearcoat={steelClearcoat}
           clearcoatRoughness={steelClearcoatRoughness}
-          anisotropy={0.55}
-          envMapIntensity={1.15}
+          anisotropy={0.58}
+          envMapIntensity={1.55}
           transparent={showXRay}
           opacity={showXRay ? 0.22 : 1}
           depthWrite={!showXRay}
@@ -1627,12 +1687,12 @@ export const StarshipUpperStage: React.FC<StarshipUpperStageProps> = ({
           roughnessMap={steelTex?.roughnessMap}
           bumpMap={steelTex?.bumpMap}
           bumpScale={0.018}
-          metalness={0.95}
+          metalness={0.92}
           roughness={steelRoughness}
           clearcoat={steelClearcoat}
           clearcoatRoughness={steelClearcoatRoughness}
-          anisotropy={0.55}
-          envMapIntensity={1.15}
+          anisotropy={0.58}
+          envMapIntensity={1.55}
           transparent={showXRay}
           opacity={showXRay ? 0.22 : 1}
           depthWrite={!showXRay}
@@ -1785,14 +1845,17 @@ export const StarshipUpperStage: React.FC<StarshipUpperStageProps> = ({
         onPointerOver={(e) => {
           e.stopPropagation();
           document.body.style.cursor = 'pointer';
+          onHoverPart?.('heatshield');
         }}
         onPointerOut={() => {
           document.body.style.cursor = 'auto';
+          onHoverPart?.(null);
         }}
       >
         <mesh position={[0, BARREL_H / 2, 0]} castShadow={!showXRay} receiveShadow={!showXRay}>
           <cylinderGeometry args={[R + 0.055, R + 0.055, BARREL_H, 32, 1, true, 0, Math.PI]} />
           <meshStandardMaterial
+            ref={tpsBarrelMatRef}
             color="#e2e7ee"
             map={tpsTex?.map}
             normalMap={tpsTex?.normalMap}
@@ -1812,12 +1875,32 @@ export const StarshipUpperStage: React.FC<StarshipUpperStageProps> = ({
           />
         </mesh>
 
+        {/* Flight 10/11 Burnt Orange-Rust & White Silica Re-entry Scorch Overlay (Barrel) */}
+        {reentryScorchTex && (
+          <mesh position={[0, BARREL_H / 2, 0]} renderOrder={2}>
+            <cylinderGeometry args={[R + 0.072, R + 0.072, BARREL_H, 32, 1, true, 0, Math.PI]} />
+            <meshStandardMaterial
+              ref={scorchOverlayBarrelMatRef}
+              map={reentryScorchTex}
+              transparent
+              opacity={0}
+              roughness={0.82}
+              metalness={0.08}
+              depthWrite={false}
+              polygonOffset
+              polygonOffsetFactor={-1}
+              side={THREE.FrontSide}
+            />
+          </mesh>
+        )}
+
         <mesh
           geometry={heatshieldNoseGeo}
           position={[0, BARREL_H, 0]}
           castShadow={!showXRay}
         >
           <meshStandardMaterial
+            ref={tpsNoseMatRef}
             color="#e2e7ee"
             map={tpsTex?.map}
             normalMap={tpsTex?.normalMap}
@@ -1836,6 +1919,29 @@ export const StarshipUpperStage: React.FC<StarshipUpperStageProps> = ({
             side={THREE.DoubleSide}
           />
         </mesh>
+
+        {/* Flight 10/11 Burnt Orange-Rust & White Silica Re-entry Scorch Overlay (Nosecone) */}
+        {reentryScorchTex && (
+          <mesh
+            geometry={heatshieldNoseGeo}
+            position={[0, BARREL_H, 0]}
+            scale={[1.004, 1.001, 1.004]}
+            renderOrder={2}
+          >
+            <meshStandardMaterial
+              ref={scorchOverlayNoseMatRef}
+              map={reentryScorchTex}
+              transparent
+              opacity={0}
+              roughness={0.84}
+              metalness={0.06}
+              depthWrite={false}
+              polygonOffset
+              polygonOffsetFactor={-1}
+              side={THREE.FrontSide}
+            />
+          </mesh>
+        )}
       </group>
 
       {/* ===================== 4 ARTICULATED FLAPS (2 FORWARD + 2 AFT, Clickable -> 'flaps4') ===================== */}
@@ -1848,9 +1954,11 @@ export const StarshipUpperStage: React.FC<StarshipUpperStageProps> = ({
         onPointerOver={(e) => {
           e.stopPropagation();
           document.body.style.cursor = 'pointer';
+          onHoverPart?.('flaps4');
         }}
         onPointerOut={() => {
           document.body.style.cursor = 'auto';
+          onHoverPart?.(null);
         }}
       >
         {([-1, 1] as const).map((side) => {
@@ -1915,14 +2023,17 @@ export const StarshipUpperStage: React.FC<StarshipUpperStageProps> = ({
                     roughnessMap={steelTex?.roughnessMap}
                     bumpMap={steelTex?.bumpMap}
                     bumpScale={0.018}
-                    metalness={0.95}
+                    metalness={0.92}
                     roughness={0.18}
-                    envMapIntensity={1.15}
+                    envMapIntensity={1.55}
                   />
                 </mesh>
                 <mesh position={[0.12, 0, side * 1.9]}>
                   <boxGeometry args={[0.14, 5.3, 3.72]} />
                   <meshStandardMaterial
+                    ref={(el) => {
+                      flapTpsMatRefs.current[side === -1 ? 0 : 1] = el;
+                    }}
                     color="#e2e7ee"
                     map={tpsTex?.map}
                     normalMap={tpsTex?.normalMap}
@@ -2001,14 +2112,17 @@ export const StarshipUpperStage: React.FC<StarshipUpperStageProps> = ({
                     roughnessMap={steelTex?.roughnessMap}
                     bumpMap={steelTex?.bumpMap}
                     bumpScale={0.018}
-                    metalness={0.95}
+                    metalness={0.92}
                     roughness={0.18}
-                    envMapIntensity={1.15}
+                    envMapIntensity={1.55}
                   />
                 </mesh>
                 <mesh position={[0.16, 0, side * 2.85]}>
                   <boxGeometry args={[0.16, 12.85, 5.6]} />
                   <meshStandardMaterial
+                    ref={(el) => {
+                      flapTpsMatRefs.current[side === -1 ? 2 : 3] = el;
+                    }}
                     color="#e2e7ee"
                     map={tpsTex?.map}
                     normalMap={tpsTex?.normalMap}
@@ -2084,9 +2198,11 @@ export const StarshipUpperStage: React.FC<StarshipUpperStageProps> = ({
           onPointerOver={(e) => {
             e.stopPropagation();
             document.body.style.cursor = 'pointer';
+            onHoverPart?.('pez_starlink');
           }}
           onPointerOut={() => {
             document.body.style.cursor = 'auto';
+            onHoverPart?.(null);
           }}
         >
           {/* Outer dark metallic bezel frame flush on -X dorsal hull */}
@@ -2206,9 +2322,11 @@ export const StarshipUpperStage: React.FC<StarshipUpperStageProps> = ({
               onPointerOver={(e) => {
                 e.stopPropagation();
                 document.body.style.cursor = 'pointer';
+                onHoverPart?.('pez_starlink');
               }}
               onPointerOut={() => {
                 document.body.style.cursor = 'auto';
+                onHoverPart?.(null);
               }}
             >
               {/* Machined Aerospace Alloy Flat-Pack Bus Chassis (2.35 x 0.22 x 3.35 m) */}
@@ -2360,9 +2478,11 @@ export const StarshipUpperStage: React.FC<StarshipUpperStageProps> = ({
         onPointerOver={(e) => {
           e.stopPropagation();
           document.body.style.cursor = 'pointer';
+          onHoverPart?.('raptor_vac');
         }}
         onPointerOut={() => {
           document.body.style.cursor = 'auto';
+          onHoverPart?.(null);
         }}
       >
         {/* Aft Bulkhead & Central Thrust-Puck Thermal Heat Shield */}

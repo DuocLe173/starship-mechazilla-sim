@@ -60,6 +60,12 @@ function formatMissionClock(seconds: number): string {
   return `T+${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
 }
 
+function handleSpecularMove(e: React.PointerEvent<HTMLElement>): void {
+  const rect = e.currentTarget.getBoundingClientRect();
+  e.currentTarget.style.setProperty('--mx', `${e.clientX - rect.left}px`);
+  e.currentTarget.style.setProperty('--my', `${e.clientY - rect.top}px`);
+}
+
 export const TopMissionBar: React.FC<TopMissionBarProps> = ({
   snapshot,
   isControlOpen,
@@ -86,6 +92,7 @@ export const TopMissionBar: React.FC<TopMissionBarProps> = ({
   const setVisuals = useSimStore((s) => s.setVisuals);
 
   const handleToggleControl = () => {
+    rocketAudio.playUiWhoosh();
     if (!isControlOpen) {
       setExpanded(false);
     }
@@ -97,11 +104,19 @@ export const TopMissionBar: React.FC<TopMissionBarProps> = ({
     rocketAudio.unlock();
     rocketAudio.setEnabled(next);
     setSoundEnabled(next);
+    if (next) {
+      rocketAudio.playUiConfirm();
+    }
   };
 
   const handleCycleTimeOfDay = () => {
     const idx = TIME_OF_DAY_OPTIONS.findIndex((opt) => opt.id === timeOfDay);
     const next = TIME_OF_DAY_OPTIONS[(idx + 1) % TIME_OF_DAY_OPTIONS.length];
+    if (next.id === 'storm' || timeOfDay === 'storm') {
+      rocketAudio.playUiConfirm();
+    } else {
+      rocketAudio.playUiClick();
+    }
     setVisuals({ timeOfDay: next.id as TimeOfDay });
   };
 
@@ -167,7 +182,10 @@ export const TopMissionBar: React.FC<TopMissionBarProps> = ({
       label: 'Cấu tạo 3D',
       tooltip: 'Cấu tạo 3D chi tiết',
       icon: Box,
-      onClick: onOpenInspector,
+      onClick: () => {
+        rocketAudio.playUiWhoosh();
+        onOpenInspector();
+      },
     },
     {
       id: 'control',
@@ -186,7 +204,10 @@ export const TopMissionBar: React.FC<TopMissionBarProps> = ({
       icon: Thermometer,
       active: thermalMode,
       badge: thermalMode ? 'FLIR' : undefined,
-      onClick: () => setVisuals({ thermalMode: !thermalMode }),
+      onClick: () => {
+        rocketAudio.playUiConfirm();
+        setVisuals({ thermalMode: !thermalMode });
+      },
     },
     {
       id: 'sound',
@@ -221,11 +242,15 @@ export const TopMissionBar: React.FC<TopMissionBarProps> = ({
       {/* Elastic Expand / Collapse Rim Badge Toggle */}
       <button
         type="button"
-        onClick={() => setExpanded((prev) => !prev)}
+        onClick={() => {
+          rocketAudio.playUiClick();
+          setExpanded((prev) => !prev);
+        }}
+        onPointerMove={handleSpecularMove}
         aria-expanded={expanded}
         aria-label={expanded ? 'Thu gọn thanh bên' : 'Mở rộng thanh bên'}
         title={expanded ? 'Thu gọn thanh bên' : 'Mở rộng thanh bên'}
-        className={`absolute top-4 -right-3 z-40 flex h-6 w-6 items-center justify-center rounded-full border backdrop-blur-xl transition-all duration-200 ease-out active:scale-90 focus-visible:outline-none focus-visible:ring-2 ${
+        className={`liquid-glass-interactive absolute top-4 -right-3 z-40 flex h-6 w-6 items-center justify-center rounded-full border backdrop-blur-xl transition-transform duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-[0.94] focus-visible:outline-none focus-visible:ring-2 ${
           isDarkSky
             ? 'border-white/30 bg-slate-900/80 text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.42),0_4px_14px_rgba(0,0,0,0.45)] hover:border-white/55 hover:bg-slate-800/90 focus-visible:ring-white/80'
             : 'border-white/75 bg-white/70 text-slate-900 shadow-[inset_0_1px_0_rgba(255,255,255,0.95),0_4px_14px_rgba(15,23,42,0.18)] hover:border-white hover:bg-white/90 focus-visible:ring-slate-900/70'
@@ -346,12 +371,13 @@ export const TopMissionBar: React.FC<TopMissionBarProps> = ({
               }}
               type="button"
               onClick={item.onClick}
+              onPointerMove={handleSpecularMove}
               onMouseEnter={() => setHoveredId(item.id)}
               onFocus={() => setHoveredId(item.id)}
               onBlur={() => setHoveredId(null)}
               aria-pressed={item.active}
               aria-label={item.label}
-              className={`group relative z-10 flex h-10 w-full items-center rounded-2xl transition-colors duration-200 active:scale-[0.97] focus-visible:outline-none ${
+              className={`liquid-glass-interactive group relative z-10 flex h-10 w-full items-center rounded-2xl transition-transform duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-[0.94] focus-visible:outline-none ${
                 expanded ? 'gap-2.5 px-3' : 'justify-center px-0'
               } ${
                 item.muted ? 'opacity-65 hover:opacity-100' : ''
@@ -445,11 +471,19 @@ export const TopMissionBar: React.FC<TopMissionBarProps> = ({
                 <button
                   key={id}
                   type="button"
-                  onClick={() => setVisuals({ timeOfDay: id as TimeOfDay })}
+                  onClick={() => {
+                    if (id === 'storm' || timeOfDay === 'storm') {
+                      rocketAudio.playUiConfirm();
+                    } else {
+                      rocketAudio.playUiClick();
+                    }
+                    setVisuals({ timeOfDay: id as TimeOfDay });
+                  }}
+                  onPointerMove={handleSpecularMove}
                   aria-pressed={active}
                   aria-label={label}
                   title={label}
-                  className={`flex h-8 flex-col items-center justify-center rounded-xl transition-all duration-200 ease-out active:scale-95 focus-visible:outline-none focus-visible:ring-1 ${
+                  className={`liquid-glass-interactive flex h-8 flex-col items-center justify-center rounded-xl transition-transform duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-[0.94] focus-visible:outline-none focus-visible:ring-1 ${
                     active
                       ? isDarkSky
                         ? 'bg-white text-slate-950 shadow-[inset_0_1px_0_rgba(255,255,255,0.98),0_2px_10px_rgba(255,255,255,0.28)] [text-shadow:none] focus-visible:ring-white/80'
@@ -469,8 +503,9 @@ export const TopMissionBar: React.FC<TopMissionBarProps> = ({
             <button
               type="button"
               onClick={handleCycleTimeOfDay}
+              onPointerMove={handleSpecularMove}
               aria-label={`Đổi thời điểm và thời tiết (hiện tại: ${currentTimeOption.label})`}
-              className={`flex h-10 w-10 items-center justify-center rounded-full border transition-all duration-200 ease-out active:scale-92 focus-visible:outline-none focus-visible:ring-2 ${
+              className={`liquid-glass-interactive flex h-10 w-10 items-center justify-center rounded-full border transition-transform duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-[0.94] focus-visible:outline-none focus-visible:ring-2 ${
                 isDarkSky
                   ? 'border-white/22 bg-white/12 text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.34)] hover:border-white/45 hover:bg-white/22 focus-visible:ring-white/80'
                   : 'border-white/65 bg-white/42 text-slate-900 shadow-[inset_0_1px_0_rgba(255,255,255,0.85)] hover:border-white hover:bg-white/65 focus-visible:ring-slate-900/70'

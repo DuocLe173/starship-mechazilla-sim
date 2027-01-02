@@ -87,12 +87,13 @@ void main() {
 
   // Sea-level: tight paraboloid compression with Mach collar; Vacuum: wide under-expanded bell bloom
   float atmoClamped = clamp(uAtmosphere, 0.0, 1.0);
-  float jellyZone = smoothstep(0.02, 0.26, atmoClamped) * (1.0 - smoothstep(0.26, 0.62, atmoClamped));
-  float atmoShape = mix(1.0 + 0.24 * sin(min(t * 2.6, 1.0) * 3.14159), 0.30, pow(t, 1.28));
-  float vacShape = 1.0 + pow(t, 0.78) * (uIsCore > 0.5 ? 0.92 : 1.85);
+  float jellyZone = smoothstep(0.02, 0.11, atmoClamped) * (1.0 - smoothstep(0.24, 0.42, atmoClamped));
+  float tSafe = max(t, 0.0001);
+  float atmoShape = mix(1.0 + 0.24 * sin(min(t * 2.6, 1.0) * 3.14159), 0.30, pow(tSafe, 1.28));
+  float vacShape = 1.0 + pow(tSafe, 0.78) * (uIsCore > 0.5 ? 0.92 : 1.85);
   float radialProfile = mix(atmoShape, vacShape, smoothstep(0.0, 1.0, vac));
-  // Dramatic upper-atmosphere Space Jellyfish lateral expansion (40-60 km)
-  radialProfile += jellyZone * pow(t, 0.65) * (uIsCore > 0.5 ? 0.75 : 1.95);
+  // Dramatic upper-atmosphere Space Jellyfish lateral expansion (40-60 km, atmosphereFactor 0.04..0.28)
+  radialProfile += jellyZone * pow(tSafe, 0.56) * (uIsCore > 0.5 ? 1.05 : 2.65);
   pos.xz *= radialProfile;
 
   // Animated roaring flame sway & flutter along plume tail (anchored at nozzle t = 0)
@@ -168,16 +169,18 @@ void main() {
   float tailFade = smoothstep(0.0, mix(0.46, 0.62, vac), vUv.y + tailErosion);
   float axialEnvelope = nozzleFade * tailFade;
 
-  // Sharp pulsing Methalox Mach Shock Diamonds along inner blue-white core (fades cleanly in vacuum)
+  // Sharp pulsing Methalox Mach Shock Diamonds along inner blue-violet core (crispest at sea level > 0.75)
   float machJitter = sin(uTime * 38.0) * 0.24 + cos(uTime * 61.0) * 0.12;
-  float machPulse = 0.86 + 0.14 * sin(uTime * 46.0 + vUv.y * 9.0);
-  float machCoord = (1.0 - vUv.y) * 32.0 - machJitter;
-  float machNodePrimary = pow(0.5 + 0.5 * cos(machCoord), 13.0);
-  float machNodeHalo = pow(0.5 + 0.5 * cos(machCoord), 3.6) * 0.42;
-  float machAtmoVis = smoothstep(0.16, 0.72, atmo);
-  float machEnvelope = smoothstep(0.16, 0.90, vUv.y) * smoothstep(0.99, 0.91, vUv.y) * machAtmoVis;
-  float machWave = (machNodePrimary + machNodeHalo) * machEnvelope * machPulse;
-  float machBoost = machWave * (uIsCore > 0.5 ? 2.15 : 0.32);
+  float machPulse = 0.88 + 0.12 * sin(uTime * 46.0 + vUv.y * 9.0);
+  float machCoord = (1.0 - vUv.y) * 34.0 - machJitter;
+  float machCos = max(0.0, 0.5 + 0.5 * cos(machCoord));
+  float machNodePrimary = pow(machCos, 16.0);
+  float machNodeHalo = pow(machCos, 4.2) * 0.48;
+  float machAtmoVis = smoothstep(0.22, 0.76, atmo);
+  float seaLevelCrisp = 1.0 + smoothstep(0.72, 0.94, atmo) * 0.55;
+  float machEnvelope = smoothstep(0.14, 0.92, vUv.y) * smoothstep(0.99, 0.91, vUv.y) * machAtmoVis;
+  float machWave = (machNodePrimary + machNodeHalo) * machEnvelope * machPulse * seaLevelCrisp;
+  float machBoost = machWave * (uIsCore > 0.5 ? 2.45 : 0.36);
 
   // Layer 1 (Core): Sharp Blue-White Methalox Core (#d8f3ff -> #ffffff)
   // Layer 2 (Outer): Turbulent Torn-Edge Golden-Orange Fire Shell
@@ -218,23 +221,23 @@ void main() {
   float vacEdgeShimmer = pow(1.0 - clamp(ndotv, 0.0, 1.0), 1.6) * vac * smoothstep(0.15, 0.85, vUv.y);
   vacColor += vec3(0.55, 0.85, 1.65) * vacEdgeShimmer * 0.45;
 
-  // Space Jellyfish luminous cyan-violet-magenta bloom in upper atmosphere (40-60 km)
-  float jellyZone = smoothstep(0.02, 0.26, atmo) * (1.0 - smoothstep(0.26, 0.62, atmo));
-  float jellyRim = pow(1.0 - clamp(ndotv, 0.0, 1.0), 1.35);
-  vec3 jellyCyan    = vec3(0.62, 1.88, 2.92);
-  vec3 jellyViolet  = vec3(1.52, 0.68, 2.85);
-  vec3 jellyMagenta = vec3(2.18, 0.48, 2.38);
-  vec3 jellyTint = mix(jellyMagenta, jellyViolet, smoothstep(0.12, 0.55, vUv.y));
-  jellyTint = mix(jellyTint, jellyCyan, smoothstep(0.52, 0.92, vUv.y));
+  // Space Jellyfish luminous cyan-violet-magenta bloom in upper atmosphere (40-60 km, atmosphereFactor 0.04..0.28)
+  float jellyZone = smoothstep(0.02, 0.11, atmo) * (1.0 - smoothstep(0.24, 0.42, atmo));
+  float jellyRim = pow(max(0.0, 1.0 - clamp(ndotv, 0.0, 1.0)), 1.3);
+  vec3 jellyCyan    = vec3(0.52, 2.08, 3.15);
+  vec3 jellyViolet  = vec3(1.62, 0.64, 3.05);
+  vec3 jellyMagenta = vec3(2.38, 0.46, 2.55);
+  vec3 jellyTint = mix(jellyMagenta, jellyViolet, smoothstep(0.10, 0.54, vUv.y));
+  jellyTint = mix(jellyTint, jellyCyan, smoothstep(0.50, 0.92, vUv.y));
 
   float colorBlend = smoothstep(0.08, 0.92, vac);
   vec3 color = mix(atmoColor, vacColor, colorBlend);
-  color = mix(color, jellyTint * (0.88 + 0.32 * fbm), jellyZone * (uIsCore > 0.5 ? 0.48 : 0.72));
-  color += jellyTint * jellyZone * jellyRim * 0.65 * smoothstep(0.06, 0.88, vUv.y);
+  color = mix(color, jellyTint * (0.90 + 0.35 * fbm), jellyZone * (uIsCore > 0.5 ? 0.56 : 0.82));
+  color += jellyTint * jellyZone * jellyRim * 0.78 * smoothstep(0.05, 0.88, vUv.y);
   color *= flicker;
 
   // Add crisp incandescent blue-violet Methalox Mach shock diamond standing nodes at sea level
-  vec3 machColor = vec3(1.45, 1.88, 3.25);
+  vec3 machColor = vec3(1.55, 1.98, 3.65);
   color += machColor * machBoost * fresnel;
 
   // Break up outer sheath with roaring torn-edge fire tongues (softer gaseous veil in vacuum)
@@ -283,6 +286,138 @@ export function createRocketPlumeMaterial(options: {
     toneMapped: false,
   });
 }
+
+/* ============================================================================
+ * 1A. RAPTOR HEAT SHIMMER VOLUME (Single-Pass Additive Thermal Distortion Ripples)
+ *     Active right beneath the 33 Raptor nozzles during pad standby/ignition & catch.
+ *     Zero EffectComposer, zero pow(neg), zero per-frame allocations.
+ * ========================================================================== */
+const HEAT_SHIMMER_VERTEX = /* glsl */ `
+#include <common>
+#include <logdepthbuf_pars_vertex>
+uniform float uTime;
+varying vec2 vUv;
+varying vec3 vNormalView;
+varying vec3 vViewDir;
+
+void main() {
+  vUv = uv;
+  vec3 pos = position;
+  float wave = sin(uv.y * 16.0 - uTime * 9.5 + uv.x * 12.566) * 0.14
+             + cos(uv.y * 25.0 - uTime * 14.0 - uv.x * 6.283) * 0.08;
+  pos.xz *= (1.0 + wave * (1.0 - uv.y * 0.55));
+  vec4 mvPosition = modelViewMatrix * vec4(pos, 1.0);
+  vNormalView = normalize(normalMatrix * normal);
+  vViewDir = normalize(-mvPosition.xyz);
+  gl_Position = projectionMatrix * mvPosition;
+  #include <logdepthbuf_vertex>
+}
+`;
+
+const HEAT_SHIMMER_FRAGMENT = /* glsl */ `
+#include <common>
+#include <logdepthbuf_pars_fragment>
+uniform float uTime;
+uniform float uIntensity;
+varying vec2 vUv;
+varying vec3 vNormalView;
+varying vec3 vViewDir;
+
+${GLSL_NOISE_3D}
+
+void main() {
+  if (uIntensity < 0.005) discard;
+  float ndotv = abs(dot(normalize(vNormalView), normalize(vViewDir)));
+  float fresnel = pow(clamp(ndotv, 0.0, 1.0), 1.65);
+
+  float angle = vUv.x * 6.2831853;
+  vec2 ring = vec2(cos(angle), sin(angle));
+  // Rising thermal convection shimmer ripples beneath 33 Raptor bells
+  float n1 = fbm3(vec3(ring * 2.8, vUv.y * 6.5 - uTime * 4.8));
+  float n2 = noise3D(vec3(ring * 5.6, vUv.y * 13.0 - uTime * 8.2));
+  float ripple = smoothstep(0.32, 0.84, n1 * 0.65 + n2 * 0.35);
+
+  float topFade = smoothstep(1.0, 0.82, vUv.y);
+  float botFade = smoothstep(0.0, 0.38, vUv.y);
+  float envelope = topFade * botFade * fresnel;
+
+  vec3 warmHaze = mix(vec3(0.95, 0.72, 0.45), vec3(1.25, 1.08, 0.88), n2);
+  float alpha = clamp(envelope * ripple * 0.24 * uIntensity, 0.0, 0.38);
+  if (alpha < 0.004) discard;
+
+  #include <logdepthbuf_fragment>
+  gl_FragColor = vec4(warmHaze * alpha, alpha);
+}
+`;
+
+const RaptorHeatShimmerVolume: React.FC<{ visible: boolean }> = ({ visible }) => {
+  const meshRef = useRef<THREE.Mesh>(null);
+  const shimmerMat = useMemo(
+    () =>
+      new THREE.ShaderMaterial({
+        vertexShader: HEAT_SHIMMER_VERTEX,
+        fragmentShader: HEAT_SHIMMER_FRAGMENT,
+        uniforms: {
+          uTime: { value: 0 },
+          uIntensity: { value: 0 },
+        },
+        transparent: true,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+        toneMapped: false,
+      }),
+    [],
+  );
+
+  useEffect(() => {
+    return () => {
+      shimmerMat.dispose();
+    };
+  }, [shimmerMat]);
+
+  useFrame(({ clock }) => {
+    const mesh = meshRef.current;
+    if (!mesh) return;
+    const live = getLiveSnapshot();
+    const nearGround = live.atmosphereFactor > 0.45 && live.booster.pos.y < 145;
+    const isStandbyOrIgn = !live.hasLaunched || live.phase === 'PAD_IGNITION';
+    const isCatchOrRestack =
+      live.phase === 'BOOSTER_CATCH' ||
+      live.phase === 'STAGE0_RESTACK' ||
+      live.phase === 'MISSION_COMPLETE';
+    const active = visible && nearGround && (isStandbyOrIgn || isCatchOrRestack);
+
+    if (!active) {
+      mesh.visible = false;
+      shimmerMat.uniforms.uIntensity.value = 0;
+      return;
+    }
+
+    mesh.visible = true;
+    shimmerMat.uniforms.uTime.value = clock.getElapsedTime();
+    const baseLevel = isStandbyOrIgn
+      ? live.booster.activeEngines > 0
+        ? 0.95
+        : 0.48
+      : live.booster.activeEngines > 0
+        ? 0.9
+        : 0.55;
+    shimmerMat.uniforms.uIntensity.value = baseLevel * THREE.MathUtils.clamp(live.atmosphereFactor, 0, 1);
+  });
+
+  return (
+    <mesh
+      ref={meshRef}
+      position={[0, -7.2, 0]}
+      material={shimmerMat}
+      visible={false}
+      frustumCulled={false}
+    >
+      <cylinderGeometry args={[4.3, 5.4, 13.5, 24, 12, true]} />
+    </mesh>
+  );
+};
 
 /* ============================================================================
  * 1. BOOSTER EXHAUST FX (Dual-Shell Volumetric GLSL Methalox Raptor Plumes)
@@ -519,13 +654,16 @@ export const BoosterExhaustFX: React.FC<BoosterExhaustFXProps> = ({
     }
   });
 
-  if (!isActive) return null;
+  if (!isActive) {
+    return visible ? <RaptorHeatShimmerVolume visible={visible} /> : null;
+  }
 
   const effGimbalPitch = isFullStack ? gimbalPitch * 0.35 : gimbalPitch;
   const effGimbalRoll = isFullStack ? gimbalRoll * 0.35 : gimbalRoll;
 
   return (
     <group position={[0, -0.3, 0]} rotation={[effGimbalRoll, 0, effGimbalPitch]}>
+      <RaptorHeatShimmerVolume visible={visible} />
       {/* Radial Nozzle Glow Discs (ensures blazing fire is visible even looking 90° straight down from tower_top!) */}
       <mesh
         ref={disc1Ref}
@@ -3429,6 +3567,135 @@ void main() {
 }
 `;
 
+const MAXQ_COLLAR_VERTEX_SHADER = /* glsl */ `
+#include <common>
+#include <logdepthbuf_pars_vertex>
+uniform float uTime;
+varying vec2 vUv;
+varying vec3 vNormalView;
+varying vec3 vViewDir;
+
+void main() {
+  vUv = uv;
+  vec3 pos = position;
+  float ripple = sin(uv.x * 18.8495 + uTime * 18.0) * 0.12 * (1.0 - uv.y);
+  pos.xz *= (1.0 + ripple * 0.08);
+  vec4 mvPosition = modelViewMatrix * vec4(pos, 1.0);
+  vNormalView = normalize(normalMatrix * normal);
+  vViewDir = normalize(-mvPosition.xyz);
+  gl_Position = projectionMatrix * mvPosition;
+  #include <logdepthbuf_vertex>
+}
+`;
+
+const MAXQ_COLLAR_FRAGMENT_SHADER = /* glsl */ `
+#include <common>
+#include <logdepthbuf_pars_fragment>
+uniform float uTime;
+uniform float uIntensity;
+varying vec2 vUv;
+varying vec3 vNormalView;
+varying vec3 vViewDir;
+
+${GLSL_NOISE_3D}
+
+void main() {
+  if (uIntensity < 0.005) discard;
+  float ndotv = abs(dot(normalize(vNormalView), normalize(vViewDir)));
+  float fresnel = pow(clamp(ndotv, 0.0, 1.0), 1.35);
+
+  float angle = vUv.x * 6.2831853;
+  vec2 ring = vec2(cos(angle), sin(angle));
+  float mist = fbm3(vec3(ring * 3.6, vUv.y * 5.8 + uTime * 19.0));
+  float apexFade = smoothstep(1.0, 0.80, vUv.y);
+  float skirtFade = smoothstep(0.0, 0.56, vUv.y + (mist - 0.45) * 0.32);
+
+  vec3 col = mix(vec3(0.84, 0.94, 1.12), vec3(1.22, 1.26, 1.32), smoothstep(0.28, 0.78, mist));
+  float alpha = clamp(fresnel * apexFade * skirtFade * (0.40 + mist * 0.80) * 0.58 * uIntensity, 0.0, 0.72);
+  if (alpha < 0.004) discard;
+
+  #include <logdepthbuf_fragment>
+  gl_FragColor = vec4(col, alpha);
+}
+`;
+
+const AIRFLOW_RIBBON_COUNT = 48;
+
+const AIRFLOW_RIBBON_VERTEX_SHADER = /* glsl */ `
+#include <common>
+#include <logdepthbuf_pars_vertex>
+
+attribute float aPressure;
+attribute float aAlpha;
+attribute float aBendSign;
+
+uniform float uTime;
+uniform float uBendAmount;
+
+varying vec2 vUv;
+varying float vPressure;
+varying float vAlpha;
+
+void main() {
+  vUv = uv;
+  vPressure = aPressure;
+  vAlpha = aAlpha;
+
+  vec3 pos = position;
+  // Bend dynamically along ribbon length with live forwardFlapAngle / aftFlapAngle / gridFinAngle
+  float t = uv.y;
+  float curve = t * t * uBendAmount * aBendSign;
+  pos.x += curve * 2.8 + sin(t * 7.0 - uTime * 12.0 + aBendSign) * 0.24 * t;
+  pos.z += sin(t * 5.0 - uTime * 9.5 + aPressure * 6.283) * 0.18 * t;
+
+  vec4 mvPosition;
+  #ifdef USE_INSTANCING
+    mvPosition = modelViewMatrix * instanceMatrix * vec4(pos, 1.0);
+  #else
+    mvPosition = modelViewMatrix * vec4(pos, 1.0);
+  #endif
+
+  gl_Position = projectionMatrix * mvPosition;
+  #include <logdepthbuf_vertex>
+}
+`;
+
+const AIRFLOW_RIBBON_FRAGMENT_SHADER = /* glsl */ `
+#include <common>
+#include <logdepthbuf_pars_fragment>
+
+uniform float uTime;
+
+varying vec2 vUv;
+varying float vPressure;
+varying float vAlpha;
+
+void main() {
+  if (vAlpha <= 0.004) discard;
+
+  float headFade = smoothstep(0.0, 0.18, vUv.y);
+  float tailFade = smoothstep(1.0, 0.20, vUv.y);
+  float across = pow(max(0.0, 1.0 - abs(vUv.x * 2.0 - 1.0)), 1.6);
+
+  // Flowing streamline pulse moving along ribbon
+  float pulse = 0.65 + 0.35 * sin(vUv.y * 16.0 - uTime * 22.0 + vPressure * 6.283);
+
+  // Cool blue (low pressure leeward/dorsal) -> cyan-white -> fiery red-orange (high compression windward/belly)
+  vec3 lowPressureCol  = vec3(0.22, 0.74, 1.05);
+  vec3 midPressureCol  = vec3(0.95, 0.85, 0.42);
+  vec3 highPressureCol = vec3(1.45, 0.36, 0.12);
+
+  vec3 col = mix(lowPressureCol, midPressureCol, smoothstep(0.15, 0.58, vPressure));
+  col = mix(col, highPressureCol, smoothstep(0.55, 0.92, vPressure));
+
+  float alpha = clamp(headFade * tailFade * across * pulse * vAlpha, 0.0, 0.85);
+  if (alpha < 0.004) discard;
+
+  #include <logdepthbuf_fragment>
+  gl_FragColor = vec4(col, alpha);
+}
+`;
+
 interface AeroStreakSeed {
   angle: number;
   radius: number; // strictly 5.4..10.5m outside 4.5m hull
@@ -3441,11 +3708,16 @@ interface AeroStreakSeed {
   activationThreshold: number; // 0..1 for progressive count buildup ("từ từ rồi nhiều")
 }
 
-export const ProgressiveAerodynamicFX: React.FC<{ visible: boolean }> = ({ visible }) => {
+export const ProgressiveAerodynamicFX: React.FC<{ visible: boolean; showAirflow?: boolean }> = ({
+  visible,
+  showAirflow = false,
+}) => {
   const rootRef = useRef<THREE.Group>(null);
   const comPivotRef = useRef<THREE.Group>(null);
   const localBodyRef = useRef<THREE.Group>(null);
   const streakMeshRef = useRef<THREE.InstancedMesh>(null);
+  const airflowMeshRef = useRef<THREE.InstancedMesh>(null);
+  const maxQCollarRef = useRef<THREE.Mesh>(null);
   const wispGroupRefs = useRef<Array<THREE.Group | null>>([null, null, null, null]);
 
   const dummy = useMemo(() => new THREE.Object3D(), []);
@@ -3455,6 +3727,9 @@ export const ProgressiveAerodynamicFX: React.FC<{ visible: boolean }> = ({ visib
   const spinQuatTmp = useMemo(() => new THREE.Quaternion(), []);
 
   const streakAlphaArray = useMemo(() => new Float32Array(AERO_STREAK_COUNT), []);
+  const airflowPressureArray = useMemo(() => new Float32Array(AIRFLOW_RIBBON_COUNT), []);
+  const airflowAlphaArray = useMemo(() => new Float32Array(AIRFLOW_RIBBON_COUNT), []);
+  const airflowBendSignArray = useMemo(() => new Float32Array(AIRFLOW_RIBBON_COUNT), []);
 
   // Crossed 2-plane ribbon geometry so streaks stay smoothly visible from every camera orbit angle
   const streakGeometry = useMemo(() => {
@@ -3555,6 +3830,64 @@ export const ProgressiveAerodynamicFX: React.FC<{ visible: boolean }> = ({ visib
     }));
   }, []);
 
+  const maxQCollarGeometry = useMemo(() => {
+    const pts: THREE.Vector2[] = [];
+    const steps = 16;
+    for (let i = 0; i <= steps; i++) {
+      const f = i / steps;
+      const y = -8.5 + f * 14.5;
+      const flare = Math.pow(Math.max(0, 1 - f), 1.15);
+      const r = 4.75 + flare * 7.2;
+      pts.push(new THREE.Vector2(r, y));
+    }
+    return new THREE.LatheGeometry(pts, 40);
+  }, []);
+
+  const maxQCollarMaterial = useMemo(
+    () =>
+      new THREE.ShaderMaterial({
+        vertexShader: MAXQ_COLLAR_VERTEX_SHADER,
+        fragmentShader: MAXQ_COLLAR_FRAGMENT_SHADER,
+        uniforms: {
+          uTime: { value: 0 },
+          uIntensity: { value: 0 },
+        },
+        transparent: true,
+        blending: THREE.NormalBlending,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+        toneMapped: false,
+      }),
+    [],
+  );
+
+  const airflowGeometry = useMemo(() => {
+    const geom = new THREE.PlaneGeometry(0.42, 1, 1, 10);
+    geom.translate(0, 0.5, 0);
+    geom.setAttribute('aPressure', new THREE.InstancedBufferAttribute(airflowPressureArray, 1));
+    geom.setAttribute('aAlpha', new THREE.InstancedBufferAttribute(airflowAlphaArray, 1));
+    geom.setAttribute('aBendSign', new THREE.InstancedBufferAttribute(airflowBendSignArray, 1));
+    return geom;
+  }, [airflowPressureArray, airflowAlphaArray, airflowBendSignArray]);
+
+  const airflowMaterial = useMemo(
+    () =>
+      new THREE.ShaderMaterial({
+        vertexShader: AIRFLOW_RIBBON_VERTEX_SHADER,
+        fragmentShader: AIRFLOW_RIBBON_FRAGMENT_SHADER,
+        uniforms: {
+          uTime: { value: 0 },
+          uBendAmount: { value: 0 },
+        },
+        transparent: true,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+        toneMapped: false,
+      }),
+    [],
+  );
+
   useEffect(() => {
     const sMesh = streakMeshRef.current;
     if (sMesh) {
@@ -3567,32 +3900,81 @@ export const ProgressiveAerodynamicFX: React.FC<{ visible: boolean }> = ({ visib
       }
       sMesh.instanceMatrix.needsUpdate = true;
     }
+    const aMesh = airflowMeshRef.current;
+    if (aMesh) {
+      dummy.position.set(0, -600, 0);
+      dummy.scale.setScalar(0.001);
+      dummy.updateMatrix();
+      for (let i = 0; i < AIRFLOW_RIBBON_COUNT; i++) {
+        aMesh.setMatrixAt(i, dummy.matrix);
+        airflowAlphaArray[i] = 0;
+        airflowPressureArray[i] = 0.2;
+        airflowBendSignArray[i] = i % 2 === 0 ? 1 : -1;
+      }
+      aMesh.instanceMatrix.needsUpdate = true;
+    }
     return () => {
       streakGeometry.dispose();
       streakMaterial.dispose();
       wispGeometry.dispose();
       wispMaterials.forEach((m) => m.dispose());
+      maxQCollarGeometry.dispose();
+      maxQCollarMaterial.dispose();
+      airflowGeometry.dispose();
+      airflowMaterial.dispose();
     };
-  }, [streakGeometry, streakMaterial, wispGeometry, wispMaterials, streakAlphaArray, dummy]);
+  }, [
+    streakGeometry,
+    streakMaterial,
+    wispGeometry,
+    wispMaterials,
+    maxQCollarGeometry,
+    maxQCollarMaterial,
+    airflowGeometry,
+    airflowMaterial,
+    streakAlphaArray,
+    airflowAlphaArray,
+    airflowPressureArray,
+    airflowBendSignArray,
+    dummy,
+  ]);
 
   useFrame(({ clock }) => {
     const live = getLiveSnapshot();
 
-    // STRICTLY ZERO visibility when stationary on pad (v < 160 km/h) or during explosion
+    // STRICTLY ZERO visibility when stationary on pad or during explosion
     const speedKmh = live.displaySpeedKmh ?? 0;
     const atmo = live.atmosphereFactor ?? 0;
+    const mach = live.machNumber ?? 0;
     const aeroFactor =
       THREE.MathUtils.smoothstep(speedKmh, 160, 2200) *
       THREE.MathUtils.smoothstep(atmo, 0.05, 0.45);
 
-    const isActive =
+    const maxQActive =
+      visible &&
+      live.hasLaunched &&
+      !live.offshoreExplosion &&
+      atmo > 0.2 &&
+      mach >= 0.92 &&
+      mach <= 1.18;
+
+    const airflowActive =
+      showAirflow &&
+      live.hasLaunched &&
+      !live.offshoreExplosion &&
+      atmo > 0.05 &&
+      live.phase !== 'ORBIT_STARLINK' &&
+      live.phase !== 'STAGE0_RESTACK' &&
+      live.phase !== 'MISSION_COMPLETE';
+
+    const streaksActive =
       visible &&
       live.hasLaunched &&
       !live.offshoreExplosion &&
       speedKmh >= 160 &&
       aeroFactor > 0.004;
 
-    if (!isActive) {
+    if (!streaksActive && !maxQActive && !airflowActive) {
       if (rootRef.current) rootRef.current.visible = false;
       return;
     }
@@ -3649,6 +4031,9 @@ export const ProgressiveAerodynamicFX: React.FC<{ visible: boolean }> = ({ visib
     // ---- Layer A: 72 Soft Slipstream Wind Streaks (progressive count, length & opacity) ----
     const sMesh = streakMeshRef.current;
     if (sMesh) {
+      sMesh.visible = streaksActive;
+    }
+    if (sMesh && streaksActive) {
       // Smooth progressive density buildup ("từ từ rồi nhiều")
       const densityFrac = THREE.MathUtils.lerp(0.08, 1.0, Math.pow(aeroFactor, 0.72));
       const speedMult = THREE.MathUtils.lerp(0.85, 2.95, aeroFactor);
@@ -3759,6 +4144,102 @@ export const ProgressiveAerodynamicFX: React.FC<{ visible: boolean }> = ({ visib
         mat.uniforms.uCurveZ.value = Math.sin(finAzim) * 0.65;
       }
     }
+
+    // ---- Layer C: Crisp Brief Max-Q Condensation Vapor Collar (Mach 0.92..1.18) ----
+    if (maxQCollarRef.current) {
+      maxQCollarRef.current.visible = maxQActive;
+      if (maxQActive) {
+        const machNorm = THREE.MathUtils.clamp((mach - 0.92) / 0.26, 0, 1);
+        const bell = Math.sin(machNorm * Math.PI);
+        maxQCollarMaterial.uniforms.uTime.value = t;
+        maxQCollarMaterial.uniforms.uIntensity.value = bell * THREE.MathUtils.smoothstep(atmo, 0.2, 0.55);
+        maxQCollarRef.current.position.set(0, vehHeight - 16, 0);
+      } else {
+        maxQCollarMaterial.uniforms.uIntensity.value = 0;
+      }
+    }
+
+    // ---- Layer D: Toggleable GPU Airflow Streamline Ribbons (visuals.showAirflow) ----
+    const aMesh = airflowMeshRef.current;
+    if (aMesh) {
+      aMesh.visible = airflowActive;
+      if (airflowActive) {
+        airflowMaterial.uniforms.uTime.value = t;
+        // Dynamic aerodynamic deflection driven by live flaps & grid fins
+        const controlBend = trackShip
+          ? (live.ship.forwardFlapAngle * 0.55 + live.ship.aftFlapAngle * 0.75) * 1.45
+          : live.booster.gridFinAngle * 1.85;
+        airflowMaterial.uniforms.uBendAmount.value = controlBend;
+
+        const speedFactor = THREE.MathUtils.clamp(speedKmh / 1400, 0.35, 2.2);
+        const ribbonLen = THREE.MathUtils.lerp(10.0, 22.0, THREE.MathUtils.clamp(speedKmh / 2400, 0, 1));
+
+        for (let i = 0; i < AIRFLOW_RIBBON_COUNT; i++) {
+          const ringIdx = i % 16;
+          const layerIdx = Math.floor(i / 16); // 0, 1, 2
+          const ang = (ringIdx / 16) * Math.PI * 2 + layerIdx * 0.22;
+          const u = (t * (0.62 + layerIdx * 0.14) * speedFactor + i / AIRFLOW_RIBBON_COUNT) % 1.0;
+
+          let px: number;
+          let py: number;
+          let pz: number;
+          let pressure = 0.18;
+
+          if (isBellyflop) {
+            // Windward (+X belly) = high compression red-orange; leeward (-X dorsal) = cool blue
+            const spanY = 4.0 + ((i * 37) % 100) / 100 * (vehHeight - 8.0);
+            const zSpan = Math.sin(ang) * (5.2 + layerIdx * 1.65);
+            const windwardBias = Math.cos(ang); // +1 on windward belly, -1 on dorsal
+            const travelX = THREE.MathUtils.lerp(9.5, -20.0, u);
+            px = travelX + windwardBias * 1.4;
+            py = spanY - u * 4.5;
+            pz = zSpan;
+            pressure = THREE.MathUtils.clamp(
+              0.55 + windwardBias * 0.42 + (1 - u) * 0.22 + live.ship.plasmaIntensity * 0.35,
+              0.05,
+              1.0,
+            );
+            airflowBendSignArray[i] = zSpan >= 0 ? 1 : -1;
+          } else {
+            // Ascent or vertical catch descent: streamlines wrap hull & compress at leading/control surfaces
+            const r = 5.3 + layerIdx * 1.45;
+            const span = vehHeight + 22;
+            const yCoord = isAscent ? vehHeight + 10 - u * span : -10 + u * span;
+            px = Math.cos(ang) * r;
+            py = yCoord;
+            pz = Math.sin(ang) * r;
+            const noseOrSkirtProx = isAscent
+              ? THREE.MathUtils.smoothstep(yCoord, vehHeight * 0.55, vehHeight)
+              : THREE.MathUtils.smoothstep(yCoord, 28, 0);
+            pressure = THREE.MathUtils.clamp(
+              0.16 + noseOrSkirtProx * 0.62 + Math.abs(controlBend) * 0.28 + (mach > 0.85 ? 0.22 : 0),
+              0.08,
+              1.0,
+            );
+            airflowBendSignArray[i] = Math.cos(ang) >= 0 ? 1 : -1;
+          }
+
+          dummy.position.set(px, py, pz);
+          spinQuatTmp.setFromAxisAngle(upAxis, ang);
+          dummy.quaternion.copy(flowQuatTmp).multiply(spinQuatTmp);
+          dummy.scale.set(1.0, ribbonLen, 1.0);
+          dummy.updateMatrix();
+          aMesh.setMatrixAt(i, dummy.matrix);
+
+          const lifeEnv = Math.sin(u * Math.PI);
+          airflowPressureArray[i] = pressure;
+          airflowAlphaArray[i] = lifeEnv * (0.42 + pressure * 0.36) * THREE.MathUtils.smoothstep(atmo, 0.05, 0.35);
+        }
+
+        aMesh.instanceMatrix.needsUpdate = true;
+        const pAttr = airflowGeometry.getAttribute('aPressure') as THREE.InstancedBufferAttribute;
+        const aAttr = airflowGeometry.getAttribute('aAlpha') as THREE.InstancedBufferAttribute;
+        const bAttr = airflowGeometry.getAttribute('aBendSign') as THREE.InstancedBufferAttribute;
+        if (pAttr) pAttr.needsUpdate = true;
+        if (aAttr) aAttr.needsUpdate = true;
+        if (bAttr) bAttr.needsUpdate = true;
+      }
+    }
   });
 
   return (
@@ -3794,6 +4275,23 @@ export const ProgressiveAerodynamicFX: React.FC<{ visible: boolean }> = ({ visib
               />
             </group>
           ))}
+
+          {/* Layer C: Crisp Brief Max-Q Supersonic Condensation Vapor Collar (Mach 0.92..1.18) */}
+          <mesh
+            ref={maxQCollarRef}
+            geometry={maxQCollarGeometry}
+            material={maxQCollarMaterial}
+            visible={false}
+            frustumCulled={false}
+          />
+
+          {/* Layer D: Toggleable GPU Airflow Streamline Ribbons (cool blue -> red-orange pressure) */}
+          <instancedMesh
+            ref={airflowMeshRef}
+            args={[airflowGeometry, airflowMaterial, AIRFLOW_RIBBON_COUNT]}
+            visible={false}
+            frustumCulled={false}
+          />
         </group>
       </group>
     </group>

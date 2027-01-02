@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useSimStore } from './store/useSimStore';
 import { StarbaseScene } from './scene/StarbaseScene';
 import { TopMissionBar } from './components/TopMissionBar';
@@ -7,8 +7,33 @@ import { ControlLabPanel } from './components/ControlLabPanel';
 import { PrinciplesModal } from './components/PrinciplesModal';
 import { ComponentInspectorModal } from './components/ComponentInspectorModal';
 import { LivePartGlassCard } from './components/LivePartGlassCard';
+import { MissionScorecardModal } from './components/MissionScorecardModal';
 import { EventFeed } from './components/EventFeed';
-import type { CameraMode, MissionPhase, SimSnapshot } from './sim/types';
+import type {
+  CameraMode,
+  InspectablePartId,
+  MissionPhase,
+  SimSnapshot,
+} from './sim/types';
+
+const PART_HOVER_LABELS: Record<InspectablePartId, string> = {
+  raptor33: 'Cụm 33 động cơ Raptor',
+  holddown20: 'Bệ phóng và 20 ngàm kẹp',
+  hotstage: 'Vành thoát lửa tách tầng nóng',
+  gridfins: '4 cánh lưới thép không gỉ',
+  fueltanks: 'Bồn nhiên liệu LOX và Methane',
+  chopsticks: 'Cánh tay gắp và chốt đỡ',
+  pez_starlink: 'Khoang thả vệ tinh Starlink V3',
+  heatshield: '18.000 gạch chắn nhiệt lục giác',
+  flaps4: '4 cánh tà khí động Starship',
+  raptor_vac: 'Cụm 6 động cơ tàu Starship',
+  header_tanks: 'Bình nhiên liệu đỉnh mũi',
+  deluge_plate: 'Tấm thép phun nước chống sốc âm',
+  qd_arm: 'Cánh tay tiếp nhiên liệu nhanh',
+  drawworks: 'Hệ thống tời cáp và ròng rọc',
+  flap_actuators: 'Truyền động điện cánh lướt',
+  avionics_starlink: 'Khoang điện tử bay và ăng-ten',
+};
 
 const CAMERA_SHORTCUTS: Record<string, CameraMode> = {
   '1': 'overview',
@@ -66,6 +91,10 @@ export function App() {
 
   // 10 Hz HUD throttle (100ms steady-state, immediate flush on phase/Starlink/state cuts)
   const [snapshot, setHudSnapshot] = useState<SimSnapshot>(rawSnapshot);
+  const [hoveredLivePart, setHoveredLivePart] = useState<InspectablePartId | null>(null);
+  const [scorecardDismissed, setScorecardDismissed] = useState(false);
+  const pointerPosRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+  const hoverBadgeRef = useRef<HTMLDivElement | null>(null);
   const lastHudFlushMsRef = useRef<number>(0);
   const lastHudMetaRef = useRef<{
     phase: MissionPhase;
@@ -148,6 +177,44 @@ export function App() {
       }
     };
   }, []);
+
+  // Reset Mission Scorecard dismissal cleanly whenever leaving MISSION_COMPLETE
+  useEffect(() => {
+    if (snapshot.phase !== 'MISSION_COMPLETE') {
+      setScorecardDismissed(false);
+    }
+  }, [snapshot.phase]);
+
+  // Position 3D hover cursor badge immediately when appearing without re-rendering Canvas
+  const showHoverBadge =
+    hoveredLivePart !== null &&
+    focusedLivePart === null &&
+    inspectedPart === null &&
+    !isPrinciplesOpen;
+
+  useLayoutEffect(() => {
+    if (!showHoverBadge || !hoverBadgeRef.current) return;
+    const { x, y } = pointerPosRef.current;
+    const clampedX = Math.min(x + 16, Math.max(12, window.innerWidth - 260));
+    const clampedY = Math.min(y + 16, Math.max(12, window.innerHeight - 64));
+    hoverBadgeRef.current.style.transform = `translate3d(${clampedX}px, ${clampedY}px, 0)`;
+  }, [showHoverBadge, hoveredLivePart]);
+
+  const handleViewportPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    pointerPosRef.current.x = e.clientX;
+    pointerPosRef.current.y = e.clientY;
+    if (hoverBadgeRef.current) {
+      const clampedX = Math.min(e.clientX + 16, Math.max(12, window.innerWidth - 260));
+      const clampedY = Math.min(e.clientY + 16, Math.max(12, window.innerHeight - 64));
+      hoverBadgeRef.current.style.transform = `translate3d(${clampedX}px, ${clampedY}px, 0)`;
+    }
+  };
+
+  const handleReplayFromScorecard = () => {
+    setScorecardDismissed(false);
+    reset();
+    launchMission();
+  };
 
   // Auto-clear thunderstorm to post-storm daylight before Booster/Ship recovery catch
   useEffect(() => {
@@ -293,7 +360,10 @@ export function App() {
         : -183;
 
   return (
-    <div className="relative h-[100dvh] w-screen overflow-hidden bg-[#05070b] text-slate-100 select-none">
+    <div
+      onPointerMove={handleViewportPointerMove}
+      className="relative h-[100dvh] w-screen overflow-hidden bg-[#05070b] text-slate-100 select-none"
+    >
       {/* 0.65s Cinematic Broadcast Phase Transition Veil Keyframes */}
       <style>{`
         @keyframes cinematicVeilDip {
@@ -350,7 +420,9 @@ export function App() {
           visuals={visuals}
           cameraMode={cameraMode}
           focusedLivePart={focusedLivePart}
+          hoveredLivePart={hoveredLivePart}
           onTick={tick}
+          onHoverPart={setHoveredLivePart}
           onSelectPart={(partId) => setFocusedLivePart(partId)}
           onBackgroundClick={() => {
             setFocusedLivePart(null);
@@ -582,6 +654,33 @@ export function App() {
         partId={inspectedPart}
         onSelectPart={(id) => setInspectedPart(id)}
         onClose={() => setInspectedPart(null)}
+      />
+
+      {/* 3D Hover Cursor Badge (Zero-Re-render Pointer Tracking) */}
+      {showHoverBadge && hoveredLivePart && (
+        <div
+          ref={hoverBadgeRef}
+          aria-hidden="true"
+          className="liquid-glass-bar-dark pointer-events-none fixed top-0 left-0 z-50 rounded-2xl border border-white/28 px-3 py-1.5 shadow-[0_12px_32px_rgba(0,0,0,0.45)] will-change-transform"
+        >
+          <div className="flex items-center gap-1.5">
+            <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-sky-300 shadow-[0_0_6px_rgba(125,211,252,0.9)]" />
+            <span className="font-display text-[11.5px] font-bold whitespace-nowrap text-white">
+              {PART_HOVER_LABELS[hoveredLivePart]}
+            </span>
+          </div>
+          <div className="mt-0.5 pl-3 text-[10px] font-medium whitespace-nowrap text-slate-300/90">
+            Nhấn để xem 3D
+          </div>
+        </div>
+      )}
+
+      {/* End-of-Mission Telemetry Scorecard Modal */}
+      <MissionScorecardModal
+        isOpen={snapshot.phase === 'MISSION_COMPLETE' && !scorecardDismissed}
+        stats={snapshot.missionStats}
+        onReplay={handleReplayFromScorecard}
+        onClose={() => setScorecardDismissed(true)}
       />
 
       {/* Engineering Principles & Algorithm Lab Modal */}

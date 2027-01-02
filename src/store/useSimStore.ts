@@ -51,6 +51,7 @@ const DEFAULT_VISUALS: VisualOptions = {
   showTrajectory: false,
   showCatchEnvelope: false,
   showExhaustFX: true,
+  showAirflow: false,
   showXRay: false,
   showAnnotations: false,
   thermalMode: false,

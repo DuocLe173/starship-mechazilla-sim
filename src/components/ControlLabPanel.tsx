@@ -25,6 +25,7 @@ import {
   type TelemetryPoint,
   type VisualOptions,
 } from '../sim/types';
+import { rocketAudio } from '../audio/rocketAudio';
 
 type StormLaunchOutcome = 'auto' | 'ascent_explosion' | 'off_nominal_orbit';
 
@@ -406,19 +407,22 @@ export const ControlLabPanel: React.FC<ControlLabPanelProps> = ({
   const hasAnyFailure =
     params.failures.softwareGlitch ||
     params.failures.crosswind80 ||
-    params.failures.stuckGridFin;
+    params.failures.stuckGridFin ||
+    params.failures.engineOut3;
 
   const stormLaunchOutcome: StormLaunchOutcome =
     (params as SimParams & { stormLaunchOutcome?: StormLaunchOutcome })
       .stormLaunchOutcome ?? 'auto';
 
   const setStormLaunchOutcome = (outcome: StormLaunchOutcome) => {
+    rocketAudio.playUiClick();
     onUpdateParams({
       stormLaunchOutcome: outcome,
     } as Partial<SimParams>);
   };
 
   const toggleFailure = (key: keyof FailureInjection) => {
+    rocketAudio.playUiConfirm();
     onUpdateParams({
       failures: {
         ...params.failures,
@@ -428,16 +432,19 @@ export const ControlLabPanel: React.FC<ControlLabPanelProps> = ({
   };
 
   const clearFailures = () => {
+    rocketAudio.playUiClick();
     onUpdateParams({
       failures: {
         softwareGlitch: false,
         crosswind80: false,
         stuckGridFin: false,
+        engineOut3: false,
       },
     });
   };
 
   const resetPidDefaults = () => {
+    rocketAudio.playUiClick();
     onUpdateParams({
       pidPos: { ...DEFAULT_PARAMS.pidPos },
       pidAtt: { ...DEFAULT_PARAMS.pidAtt },
@@ -468,7 +475,10 @@ export const ControlLabPanel: React.FC<ControlLabPanelProps> = ({
         </div>
         <button
           type="button"
-          onClick={onClose}
+          onClick={() => {
+            rocketAudio.playUiWhoosh();
+            onClose();
+          }}
           aria-label="Đóng bảng kỹ thuật"
           className="liquid-glass-pill h-7 w-7 p-0"
         >
@@ -487,7 +497,10 @@ export const ControlLabPanel: React.FC<ControlLabPanelProps> = ({
             type="button"
             role="tab"
             aria-selected={drawerMode === 'control'}
-            onClick={() => setDrawerMode('control')}
+            onClick={() => {
+              rocketAudio.playUiClick();
+              setDrawerMode('control');
+            }}
             className={`flex items-center justify-center gap-1 rounded-full py-1.5 text-[11px] font-semibold transition-all duration-200 ease-out active:scale-[0.95] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-white/80 ${
               drawerMode === 'control'
                 ? 'bg-white text-slate-950 shadow-[inset_0_1px_0_rgba(255,255,255,0.98)] [text-shadow:none]'
@@ -502,7 +515,10 @@ export const ControlLabPanel: React.FC<ControlLabPanelProps> = ({
             type="button"
             role="tab"
             aria-selected={drawerMode === 'telemetry'}
-            onClick={() => setDrawerMode('telemetry')}
+            onClick={() => {
+              rocketAudio.playUiClick();
+              setDrawerMode('telemetry');
+            }}
             className={`flex items-center justify-center gap-1 rounded-full py-1.5 text-[11px] font-semibold transition-all duration-200 ease-out active:scale-[0.95] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-white/80 ${
               drawerMode === 'telemetry'
                 ? 'bg-white text-slate-950 shadow-[inset_0_1px_0_rgba(255,255,255,0.98)] [text-shadow:none]'
@@ -515,7 +531,10 @@ export const ControlLabPanel: React.FC<ControlLabPanelProps> = ({
 
           <button
             type="button"
-            onClick={onOpenPrinciples}
+            onClick={() => {
+              rocketAudio.playUiWhoosh();
+              onOpenPrinciples();
+            }}
             className="flex items-center justify-center gap-1 rounded-full py-1.5 text-[11px] font-semibold text-slate-100/90 transition-all duration-200 ease-out hover:bg-white/[0.16] hover:text-white active:scale-[0.95] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-white/80"
           >
             <BookOpen className="h-3 w-3 shrink-0" />
@@ -541,7 +560,10 @@ export const ControlLabPanel: React.FC<ControlLabPanelProps> = ({
                   type="button"
                   role="tab"
                   aria-selected={active}
-                  onClick={() => setActiveTab(id)}
+                  onClick={() => {
+                    rocketAudio.playUiClick();
+                    setActiveTab(id);
+                  }}
                   className={`flex items-center justify-center gap-1.5 rounded-full py-1.5 text-[11px] font-medium transition-all duration-200 ease-out active:scale-[0.95] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-white/80 ${
                     active
                       ? 'bg-white text-slate-950 shadow-[inset_0_1px_0_rgba(255,255,255,0.98)] [text-shadow:none]'
@@ -553,6 +575,51 @@ export const ControlLabPanel: React.FC<ControlLabPanelProps> = ({
                 </button>
               );
             })}
+          </div>
+        </div>
+      )}
+
+      {/* Live Stage 0 Safety Margin Pill (Active during landing approach) */}
+      {snapshot.predictedArc && (
+        <div className="border-b border-white/14 bg-white/[0.04] px-3.5 py-2">
+          <div className="flex items-center justify-between gap-2 text-[11px]">
+            <div className="flex min-w-0 items-center gap-1.5">
+              <span
+                className={`h-2 w-2 shrink-0 rounded-full ${
+                  snapshot.predictedArc.status === 'safe'
+                    ? 'bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.85)]'
+                    : snapshot.predictedArc.status === 'compensating'
+                      ? 'bg-amber-400 shadow-[0_0_8px_rgba(251,191,36,0.85)]'
+                      : 'animate-pulse bg-rose-400 shadow-[0_0_8px_rgba(251,113,133,0.9)]'
+                }`}
+              />
+              <span className="truncate font-semibold text-slate-100">
+                Biên độ Stage 0
+              </span>
+            </div>
+
+            <div className="flex shrink-0 items-center gap-1.5">
+              <span
+                className={`rounded-full border px-2 py-0.5 text-[10px] font-bold ${
+                  snapshot.predictedArc.status === 'safe'
+                    ? 'border-emerald-400/45 bg-emerald-500/20 text-emerald-200'
+                    : snapshot.predictedArc.status === 'compensating'
+                      ? 'border-amber-400/45 bg-amber-500/20 text-amber-200'
+                      : 'border-rose-400/50 bg-rose-500/25 text-rose-200'
+                }`}
+              >
+                {snapshot.predictedArc.status === 'safe'
+                  ? 'An toàn'
+                  : snapshot.predictedArc.status === 'compensating'
+                    ? 'Đang bù PID'
+                    : 'Vượt ngưỡng hủy bắt'}
+              </span>
+            </div>
+          </div>
+
+          <div className="font-mono-tech mt-1 flex items-center justify-between text-[10.5px] text-slate-300 tabular-nums">
+            <span>Dự phòng: {Math.round(snapshot.predictedArc.marginPct)}%</span>
+            <span>Sai lệch ngang: {snapshot.predictedArc.lateralErrorM.toFixed(1)} m</span>
           </div>
         </div>
       )}
@@ -721,8 +788,18 @@ export const ControlLabPanel: React.FC<ControlLabPanelProps> = ({
                       key: 'stuckGridFin',
                       label: 'Kẹt cánh lưới 15°',
                     },
-                  ] as const
-                ).map(({ key, label }) => {
+                    {
+                      key: 'engineOut3',
+                      label: 'Tắt đột ngột 3 động cơ Raptor lúc hạ cánh',
+                      description:
+                        'PID 6 bậc tự do nỗ lực bù lực đẩy vào cánh tay Mechazilla nếu còn biên độ an toàn, hoặc tự chuyển hướng ra ngoài khơi khi kết hợp gió mạnh hay lệch tham số.',
+                    },
+                  ] as Array<{
+                    key: keyof FailureInjection;
+                    label: string;
+                    description?: string;
+                  }>
+                ).map(({ key, label, description }) => {
                   const active = params.failures[key];
                   return (
                     <button
@@ -730,22 +807,29 @@ export const ControlLabPanel: React.FC<ControlLabPanelProps> = ({
                       type="button"
                       onClick={() => toggleFailure(key)}
                       aria-pressed={active}
-                      className={`flex w-full items-center justify-between gap-2 rounded-xl border px-3 py-2 text-left text-[11px] font-medium transition-all duration-200 ease-out active:scale-[0.98] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-rose-300 ${
+                      className={`flex w-full flex-col gap-1 rounded-xl border px-3 py-2 text-left text-[11px] font-medium transition-all duration-200 ease-out active:scale-[0.98] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-rose-300 ${
                         active
                           ? 'border-rose-400/60 bg-rose-500/24 text-rose-50 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)]'
                           : 'border-white/14 bg-white/[0.05] text-slate-100/90 hover:border-white/28 hover:bg-white/[0.11]'
                       }`}
                     >
-                      <span className="truncate">{label}</span>
-                      <span
-                        className={`shrink-0 rounded-full px-2 py-0.5 font-mono-tech text-[10px] font-semibold ${
-                          active
-                            ? 'bg-rose-400/90 text-slate-950'
-                            : 'bg-white/10 text-slate-300'
-                        }`}
-                      >
-                        {active ? 'Bật' : 'Tắt'}
-                      </span>
+                      <div className="flex w-full items-center justify-between gap-2">
+                        <span className="leading-snug">{label}</span>
+                        <span
+                          className={`shrink-0 rounded-full px-2 py-0.5 font-mono-tech text-[10px] font-semibold ${
+                            active
+                              ? 'bg-rose-400/90 text-slate-950'
+                              : 'bg-white/10 text-slate-300'
+                          }`}
+                        >
+                          {active ? 'Bật' : 'Tắt'}
+                        </span>
+                      </div>
+                      {description && (
+                        <p className="text-[10px] leading-relaxed font-normal text-slate-300/85">
+                          {description}
+                        </p>
+                      )}
                     </button>
                   );
                 })}
@@ -800,7 +884,10 @@ export const ControlLabPanel: React.FC<ControlLabPanelProps> = ({
                 {onStepOnce && (
                   <button
                     type="button"
-                    onClick={onStepOnce}
+                    onClick={() => {
+                      rocketAudio.playUiClick();
+                      onStepOnce();
+                    }}
                     title="Tiến thêm 1 bước mô phỏng"
                     className="liquid-glass-pill h-6 px-2.5 text-[10px] font-medium"
                   >
@@ -810,6 +897,39 @@ export const ControlLabPanel: React.FC<ControlLabPanelProps> = ({
                 )}
               </div>
 
+              {/* GPU Airflow Streamlines Toggle Switch */}
+              <button
+                type="button"
+                role="switch"
+                aria-checked={visuals.showAirflow}
+                onClick={() => {
+                  rocketAudio.playUiConfirm();
+                  onUpdateVisuals({ showAirflow: !visuals.showAirflow });
+                }}
+                className={`flex w-full items-center justify-between gap-2 rounded-xl border px-3 py-2 text-left text-[11px] font-medium transition-all duration-200 ease-out active:scale-[0.98] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-sky-300 ${
+                  visuals.showAirflow
+                    ? 'border-sky-300/60 bg-sky-400/20 text-sky-50 shadow-[inset_0_1px_0_rgba(255,255,255,0.24)]'
+                    : 'border-white/14 bg-white/[0.05] text-slate-100/90 hover:border-white/28 hover:bg-white/[0.11]'
+                }`}
+              >
+                <span className="flex min-w-0 items-center gap-2">
+                  <Wind className="h-3.5 w-3.5 shrink-0 text-sky-300" />
+                  <span className="truncate">Luồng khí động học GPU (Airflow)</span>
+                </span>
+                <span
+                  aria-hidden="true"
+                  className={`relative inline-flex h-4 w-7 shrink-0 items-center rounded-full transition-colors duration-200 ${
+                    visuals.showAirflow ? 'bg-sky-300' : 'bg-white/20'
+                  }`}
+                >
+                  <span
+                    className={`inline-block h-3 w-3 transform rounded-full bg-slate-950 transition-transform duration-200 ${
+                      visuals.showAirflow ? 'translate-x-3.5' : 'translate-x-0.5'
+                    }`}
+                  />
+                </span>
+              </button>
+
               <div className="grid grid-cols-2 gap-1.5">
                 {VISUAL_TOGGLES.map(({ key, label, icon: Icon }) => {
                   const enabled = visuals[key];
@@ -817,7 +937,10 @@ export const ControlLabPanel: React.FC<ControlLabPanelProps> = ({
                     <button
                       key={key}
                       type="button"
-                      onClick={() => onUpdateVisuals({ [key]: !enabled })}
+                      onClick={() => {
+                        rocketAudio.playUiClick();
+                        onUpdateVisuals({ [key]: !enabled });
+                      }}
                       aria-pressed={enabled}
                       className={`${
                         enabled ? 'liquid-glass-active' : 'liquid-glass-pill'
@@ -1033,7 +1156,10 @@ export const ControlLabPanel: React.FC<ControlLabPanelProps> = ({
       <div className="grid grid-cols-2 gap-2 border-t border-white/16 bg-white/[0.04] p-3">
         <button
           type="button"
-          onClick={onTriggerGust}
+          onClick={() => {
+            rocketAudio.playUiConfirm();
+            onTriggerGust();
+          }}
           className="inline-flex h-8 items-center justify-center gap-1.5 rounded-full border border-amber-300/40 bg-amber-400/18 px-3 text-[11px] font-medium text-amber-100 shadow-[inset_0_1px_0_rgba(255,255,255,0.28)] transition-all duration-200 ease-out hover:-translate-y-[0.5px] hover:bg-amber-400/28 active:translate-y-0 active:scale-[0.95] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-amber-300"
         >
           <Wind className="h-3.5 w-3.5 shrink-0" />
@@ -1042,7 +1168,10 @@ export const ControlLabPanel: React.FC<ControlLabPanelProps> = ({
 
         <button
           type="button"
-          onClick={onTriggerAbort}
+          onClick={() => {
+            rocketAudio.playUiConfirm();
+            onTriggerAbort();
+          }}
           className="inline-flex h-8 items-center justify-center gap-1.5 rounded-full border border-rose-400/45 bg-rose-500/20 px-3 text-[11px] font-medium text-rose-100 shadow-[inset_0_1px_0_rgba(255,255,255,0.28)] transition-all duration-200 ease-out hover:-translate-y-[0.5px] hover:bg-rose-500/32 active:translate-y-0 active:scale-[0.95] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-rose-300"
         >
           <ShieldAlert className="h-3.5 w-3.5 shrink-0" />

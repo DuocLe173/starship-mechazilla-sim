@@ -16,7 +16,9 @@ export interface SuperHeavyBoosterProps {
   snapshot: SimSnapshot;
   visuals: VisualOptions;
   focusedLivePart?: InspectablePartId | null;
+  hoveredLivePart?: InspectablePartId | null;
   onSelectPart?: (id: InspectablePartId) => void;
+  onHoverPart?: (part: InspectablePartId | null) => void;
 }
 
 const COM_Y = 26; // True Center of Mass height from booster bottom (m)
@@ -205,7 +207,9 @@ export const SuperHeavyBooster: React.FC<SuperHeavyBoosterProps> = ({
   snapshot,
   visuals,
   focusedLivePart = null,
+  hoveredLivePart = null,
   onSelectPart,
+  onHoverPart,
 }) => {
   const { booster } = snapshot;
   const rcsPlumeRef = useRef<THREE.Group>(null);
@@ -230,10 +234,10 @@ export const SuperHeavyBooster: React.FC<SuperHeavyBoosterProps> = ({
     return arr;
   }, []);
 
-  usePartHighlight(raptor33Ref, focusedLivePart === 'raptor33');
-  usePartHighlight(hotStageRef, focusedLivePart === 'hotstage');
-  usePartHighlight(gridFinsRef, focusedLivePart === 'gridfins');
-  usePartHighlight(fuelTanksRef, focusedLivePart === 'fueltanks');
+  usePartHighlight(raptor33Ref, focusedLivePart === 'raptor33', hoveredLivePart === 'raptor33');
+  usePartHighlight(hotStageRef, focusedLivePart === 'hotstage', hoveredLivePart === 'hotstage');
+  usePartHighlight(gridFinsRef, focusedLivePart === 'gridfins', hoveredLivePart === 'gridfins');
+  usePartHighlight(fuelTanksRef, focusedLivePart === 'fueltanks', hoveredLivePart === 'fueltanks');
 
   // Accurate 33-Raptor layout: 20 outer + 10 middle + 3 center gimbaling
   const raptors = useMemo<RaptorPos[]>(() => {
@@ -401,9 +405,9 @@ export const SuperHeavyBooster: React.FC<SuperHeavyBoosterProps> = ({
 
   const showXRay = visuals.showXRay;
   const isWetSteel = (visuals.timeOfDay as string) === 'storm' && snapshot.atmosphereFactor > 0.5;
-  const steelRoughness = isWetSteel ? 0.13 : 0.18;
-  const steelClearcoat = isWetSteel ? 0.42 : 0.04;
-  const steelClearcoatRoughness = isWetSteel ? 0.08 : 0.28;
+  const steelRoughness = isWetSteel ? 0.14 : 0.18;
+  const steelClearcoat = isWetSteel ? 0.44 : 0.08;
+  const steelClearcoatRoughness = isWetSteel ? 0.08 : 0.24;
   const fuelFrac = THREE.MathUtils.clamp(booster.fuelPct / 100, 0.03, 1);
   const loxLiquidH = 26 * fuelFrac;
   const ch4LiquidH = 22 * fuelFrac;
@@ -433,9 +437,11 @@ export const SuperHeavyBooster: React.FC<SuperHeavyBoosterProps> = ({
             onPointerOver={(e) => {
               e.stopPropagation();
               document.body.style.cursor = 'pointer';
+              onHoverPart?.('fueltanks');
             }}
             onPointerOut={() => {
               document.body.style.cursor = 'auto';
+              onHoverPart?.(null);
             }}
           >
             {/* Lower Thermal Section (y = 0..20m) */}
@@ -449,12 +455,12 @@ export const SuperHeavyBooster: React.FC<SuperHeavyBoosterProps> = ({
                 roughnessMap={steelTex?.roughnessMap}
                 bumpMap={steelTex?.bumpMap}
                 bumpScale={0.02}
-                metalness={0.95}
+                metalness={0.92}
                 roughness={steelRoughness}
                 clearcoat={steelClearcoat}
                 clearcoatRoughness={steelClearcoatRoughness}
-                anisotropy={0.55}
-                envMapIntensity={1.15}
+                anisotropy={0.58}
+                envMapIntensity={1.55}
                 transparent={showXRay}
                 opacity={showXRay ? 0.2 : 1}
                 depthWrite={!showXRay}
@@ -472,12 +478,12 @@ export const SuperHeavyBooster: React.FC<SuperHeavyBoosterProps> = ({
                 roughnessMap={steelTex?.roughnessMap}
                 bumpMap={steelTex?.bumpMap}
                 bumpScale={0.02}
-                metalness={0.95}
+                metalness={0.92}
                 roughness={steelRoughness}
                 clearcoat={steelClearcoat}
                 clearcoatRoughness={steelClearcoatRoughness}
-                anisotropy={0.55}
-                envMapIntensity={1.15}
+                anisotropy={0.58}
+                envMapIntensity={1.55}
                 transparent={showXRay}
                 opacity={showXRay ? 0.2 : 1}
                 depthWrite={!showXRay}
@@ -641,9 +647,11 @@ export const SuperHeavyBooster: React.FC<SuperHeavyBoosterProps> = ({
             onPointerOver={(e) => {
               e.stopPropagation();
               document.body.style.cursor = 'pointer';
+              onHoverPart?.('raptor33');
             }}
             onPointerOut={() => {
               document.body.style.cursor = 'auto';
+              onHoverPart?.(null);
             }}
           >
             <mesh position={[0, 1.4, 0]} castShadow={!showXRay} receiveShadow={!showXRay}>
@@ -747,11 +755,11 @@ export const SuperHeavyBooster: React.FC<SuperHeavyBoosterProps> = ({
                   bumpMap={steelTex?.bumpMap}
                   bumpScale={0.018}
                   metalness={0.92}
-                  roughness={isWetSteel ? 0.16 : 0.22}
+                  roughness={isWetSteel ? 0.16 : 0.2}
                   clearcoat={steelClearcoat}
                   clearcoatRoughness={steelClearcoatRoughness}
-                  anisotropy={0.5}
-                  envMapIntensity={1.1}
+                  anisotropy={0.52}
+                  envMapIntensity={1.5}
                   transparent={showXRay}
                   opacity={showXRay ? 0.25 : 1}
                   depthWrite={!showXRay}
@@ -867,9 +875,11 @@ export const SuperHeavyBooster: React.FC<SuperHeavyBoosterProps> = ({
             onPointerOver={(e) => {
               e.stopPropagation();
               document.body.style.cursor = 'pointer';
+              onHoverPart?.('hotstage');
             }}
             onPointerOut={() => {
               document.body.style.cursor = 'auto';
+              onHoverPart?.(null);
             }}
           >
             {/* Lower Reinforced Steel Flange Ring */}
@@ -1039,9 +1049,11 @@ export const SuperHeavyBooster: React.FC<SuperHeavyBoosterProps> = ({
             onPointerOver={(e) => {
               e.stopPropagation();
               document.body.style.cursor = 'pointer';
+              onHoverPart?.('gridfins');
             }}
             onPointerOut={() => {
               document.body.style.cursor = 'auto';
+              onHoverPart?.(null);
             }}
           >
             {gridFinAngles.map((angle, idx) => (
@@ -1229,9 +1241,11 @@ export const SuperHeavyBooster: React.FC<SuperHeavyBoosterProps> = ({
             onPointerOver={(e) => {
               e.stopPropagation();
               document.body.style.cursor = 'pointer';
+              onHoverPart?.('raptor33');
             }}
             onPointerOut={() => {
               document.body.style.cursor = 'auto';
+              onHoverPart?.(null);
             }}
           >
             {/* Aft Engine Bulkhead Thermal Shield & Concentric Thrust-Puck Baffle Rings */}

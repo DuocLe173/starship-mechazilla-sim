@@ -21,6 +21,25 @@ export interface FailureInjection {
   softwareGlitch: boolean;
   crosswind80: boolean;
   stuckGridFin: boolean;
+  engineOut3: boolean;
+}
+
+export interface PredictedLandingArc {
+  points: Vec3[];
+  status: 'safe' | 'compensating' | 'abort';
+  lateralErrorM: number;
+  marginPct: number;
+}
+
+export interface MissionScorecardStats {
+  maxAltitudeKm: number;
+  peakGForce: number;
+  boosterFuelAtCatchPct: number;
+  shipFuelAtCatchPct: number;
+  boosterCatchErrorCm: number;
+  shipCatchErrorCm: number;
+  outcomeLabel: string;
+  recoveredCleanly: boolean;
 }
 
 export type ActiveFocusVehicle = 'STACK' | 'BOOSTER' | 'SHIP';
@@ -104,6 +123,7 @@ export interface VisualOptions {
   showTrajectory: boolean;
   showCatchEnvelope: boolean;
   showExhaustFX: boolean;
+  showAirflow: boolean;
   showXRay: boolean;
   showAnnotations: boolean;
   thermalMode: boolean;
@@ -191,6 +211,7 @@ export interface SimSnapshot {
     forwardFlapAngle: number;
     aftFlapAngle: number;
     plasmaIntensity: number; // 0..1 re-entry plasma
+    reentryScorch: number; // 0..1 persistent reddish-brown TPS scorch after re-entry
     pezDoorOpen: number; // 0..1 payload bay door
     starlinks: StarlinkSatState[];
     deployedStarlinkCount: number;
@@ -237,6 +258,8 @@ export interface SimSnapshot {
   shipCaught: boolean;
   stormOrbitHold: boolean;
   stormOutcomeActive: 'none' | 'ascent_explosion' | 'off_nominal_orbit';
+  predictedArc: PredictedLandingArc | null;
+  missionStats: MissionScorecardStats;
 
   // History
   trajectory: Vec3[];
@@ -387,6 +410,7 @@ export const DEFAULT_PARAMS: SimParams = {
     softwareGlitch: false,
     crosswind80: false,
     stuckGridFin: false,
+    engineOut3: false,
   },
   stormWeather: false,
   stormLaunchOutcome: 'auto',
