@@ -59,7 +59,7 @@ class RocketAudioEngine {
     this.enabled = enabled;
     if (this.ctx && this.masterGain) {
       const now = this.ctx.currentTime;
-      this.masterGain.gain.setTargetAtTime(enabled ? 0.82 : 0, now, 0.06);
+      this.masterGain.gain.setTargetAtTime(enabled ? 1.35 : 0, now, 0.06);
     }
   }
 
@@ -86,7 +86,7 @@ class RocketAudioEngine {
 
       if (this.ctx && this.masterGain) {
         const now = this.ctx.currentTime;
-        this.masterGain.gain.setTargetAtTime(this.enabled ? 0.82 : 0, now, 0.08);
+        this.masterGain.gain.setTargetAtTime(this.enabled ? 1.35 : 0, now, 0.08);
       }
     } catch {
       // Ignore audio initialization failures in restricted environments
@@ -128,14 +128,14 @@ class RocketAudioEngine {
 
   private buildGraph(ctx: AudioContext): void {
     const compressor = ctx.createDynamicsCompressor();
-    compressor.threshold.value = -10;
-    compressor.knee.value = 18;
+    compressor.threshold.value = -6;
+    compressor.knee.value = 12;
     compressor.ratio.value = 6;
-    compressor.attack.value = 0.006;
+    compressor.attack.value = 0.004;
     compressor.release.value = 0.14;
 
     const masterGain = ctx.createGain();
-    masterGain.gain.value = this.enabled ? 0.82 : 0;
+    masterGain.gain.value = this.enabled ? 1.35 : 0;
     masterGain.connect(compressor);
     compressor.connect(ctx.destination);
     this.masterGain = masterGain;
@@ -347,8 +347,8 @@ class RocketAudioEngine {
 
     const gain = ctx.createGain();
     gain.gain.setValueAtTime(0.0001, t0);
-    gain.gain.linearRampToValueAtTime(0.16 * amp, t0 + 0.32);
-    gain.gain.linearRampToValueAtTime(0.11 * amp, t0 + 1.05);
+    gain.gain.linearRampToValueAtTime(0.44 * amp, t0 + 0.28);
+    gain.gain.linearRampToValueAtTime(0.28 * amp, t0 + 1.05);
     gain.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
 
     src.connect(lp);
@@ -393,8 +393,8 @@ class RocketAudioEngine {
 
       const oscGain = ctx.createGain();
       oscGain.gain.setValueAtTime(0.0001, t0);
-      oscGain.gain.linearRampToValueAtTime(0.72 * pulseScale, t0 + 0.006);
-      oscGain.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.24);
+      oscGain.gain.linearRampToValueAtTime(1.05 * pulseScale, t0 + 0.005);
+      oscGain.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.25);
 
       osc.connect(oscGain);
       oscGain.connect(master);
@@ -414,8 +414,8 @@ class RocketAudioEngine {
 
         const crackGain = ctx.createGain();
         crackGain.gain.setValueAtTime(0.0001, t0);
-        crackGain.gain.linearRampToValueAtTime(0.55 * pulseScale, t0 + 0.004);
-        crackGain.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.18);
+        crackGain.gain.linearRampToValueAtTime(0.88 * pulseScale, t0 + 0.004);
+        crackGain.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.19);
 
         crackSrc.connect(crackFilter);
         crackFilter.connect(crackGain);
@@ -448,8 +448,8 @@ class RocketAudioEngine {
 
     const boomGain = ctx.createGain();
     boomGain.gain.setValueAtTime(0.0001, t0);
-    boomGain.gain.linearRampToValueAtTime(0.92, t0 + 0.018);
-    boomGain.gain.exponentialRampToValueAtTime(0.0001, t0 + 2.4);
+    boomGain.gain.linearRampToValueAtTime(1.28, t0 + 0.016);
+    boomGain.gain.exponentialRampToValueAtTime(0.0001, t0 + 2.45);
 
     boomOsc.connect(boomGain);
     boomGain.connect(master);
@@ -470,8 +470,8 @@ class RocketAudioEngine {
 
       const roarGain = ctx.createGain();
       roarGain.gain.setValueAtTime(0.0001, t0);
-      roarGain.gain.linearRampToValueAtTime(0.85, t0 + 0.025);
-      roarGain.gain.exponentialRampToValueAtTime(0.0001, t0 + 2.4);
+      roarGain.gain.linearRampToValueAtTime(1.18, t0 + 0.022);
+      roarGain.gain.exponentialRampToValueAtTime(0.0001, t0 + 2.45);
 
       roarSrc.connect(lpFilter);
       lpFilter.connect(roarGain);
@@ -495,7 +495,7 @@ class RocketAudioEngine {
       this.enabled && (this.stormActive || snapTimeOfDay === 'storm') && atmoClamped > 0.4;
     if (isStormOnSurface) {
       const surfaceBlend = Math.min(1, Math.max(0, (atmoClamped - 0.4) / 0.45));
-      this.rainGain?.gain.setTargetAtTime(0.11 * surfaceBlend, now, 0.25);
+      this.rainGain?.gain.setTargetAtTime(0.24 * surfaceBlend, now, 0.25);
       if (this.rainFilter) {
         const rainPitch = 1550 + Math.sin(now * 0.35) * 180;
         this.rainFilter.frequency.setTargetAtTime(rainPitch, now, 0.4);
@@ -515,7 +515,7 @@ class RocketAudioEngine {
     const speedOfSound = 295 + 48 * atmoClamped; // ~343 m/s sea level -> ~295 m/s stratosphere
     const safeDist = Math.max(12, Math.min(2500, Number.isFinite(cameraDistM) ? cameraDistM : 120));
     const delaySec = Math.max(0.04, Math.min(4.5, safeDist / speedOfSound));
-    const distAtten = Math.max(0.18, Math.min(1.15, 120 / (safeDist + 55)));
+    const distAtten = Math.max(0.38, Math.min(1.35, 190 / (safeDist + 45)));
 
     this.engineDelay?.delayTime.setTargetAtTime(delaySec, now, 0.14);
     this.engineDistanceGain?.gain.setTargetAtTime(distAtten, now, 0.12);
@@ -569,12 +569,12 @@ class RocketAudioEngine {
     const atmoPresence = 0.32 + 0.68 * atmo;
 
     // 1. Deep Raptor roar + sub-bass + crackle
-    const targetRoarGain = combinedThrust * 0.58 * atmoPresence;
+    const targetRoarGain = combinedThrust * 0.92 * atmoPresence;
     const targetRoarFreq = 70 + combinedThrust * 190 * (0.45 + 0.55 * atmo);
-    const targetSubGain = combinedThrust * 0.28 * (0.55 + 0.45 * atmo);
+    const targetSubGain = combinedThrust * 0.48 * (0.55 + 0.45 * atmo);
     const targetSubFreq = 40 + combinedThrust * 12;
     const targetCrackleGain =
-      combinedThrust * combinedThrust * 0.24 * atmo * (snap.booster.activeEngines >= 10 ? 1.0 : 0.65);
+      combinedThrust * combinedThrust * 0.42 * atmo * (snap.booster.activeEngines >= 10 ? 1.0 : 0.65);
     const targetCrackleFreq = 900 + combinedThrust * 900;
 
     this.roarGain?.gain.setTargetAtTime(targetRoarGain, now, 0.07);
@@ -594,18 +594,18 @@ class RocketAudioEngine {
         speedFactor * atmo * 0.55,
         snap.phase === 'SHIP_BELLYFLOP_FLIP' ? 0.34 : 0,
       );
-    const targetWindGain = aeroWind * 0.26;
+    const targetWindGain = aeroWind * 0.46;
     const targetWindFreq = 340 + reentryHeat * 920 + speedFactor * 420 * atmo;
 
     this.windGain?.gain.setTargetAtTime(targetWindGain, now, 0.11);
     this.windFilter?.frequency.setTargetAtTime(targetWindFreq, now, 0.12);
 
-    // 3. Cold-gas RCS vent hiss (+ subtle water deluge steam hiss on pad)
+    // 3. Cold-gas RCS vent hiss (+ water deluge steam hiss on pad)
     const ventLevel = Math.max(
       snap.rcsVentIntensity,
-      snap.waterDelugeIntensity * 0.38,
+      snap.waterDelugeIntensity * 0.62,
     );
-    const targetRcsGain = Math.max(0, Math.min(1, ventLevel)) * 0.17;
+    const targetRcsGain = Math.max(0, Math.min(1, ventLevel)) * 0.34;
     const targetRcsFreq = snap.rcsVentIntensity > 0.05 ? 2200 : 1650;
 
     this.rcsGain?.gain.setTargetAtTime(targetRcsGain, now, 0.06);
